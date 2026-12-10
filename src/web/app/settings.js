@@ -1,0 +1,578 @@
+  // ---------- Settings (D32, D58): Wallets · Node · Privacy · Security · Data ----------
+  const SECTIONS = ["wallets", "node", "privacy", "security", "data"];
+  function showSection(name) {
+    S.cfg.section = name;
+    for (const s of SECTIONS) {
+      $(`set-${s}`).hidden = s !== name;
+      $(`sub-${s}`).setAttribute("aria-pressed", String(s === name));
+    }
+    if (name === "data") { renderLabelsSection(); loadLabelCounts(); }
+    if (name === "node" || name === "wallets") renderLightningSettings();
+  }
+
+  async function loadConfig() {
+    S.stale.cfg = false;
+    try {
+      const r = await api("/api/config");
+      if (r.status === 401) return goHome();
+      if (!r.ok) throw new Error((await r.text()) || `error ${r.status}`);
+      const c = await r.json();
+      S.cfg.server = c;
+      S.cfg.draft = (c.wallets || []).map(w => ({
+        id: w.id ?? "", name: w.name, descriptor: w.descriptor, origin: walletOrigin(w.origin), kind: w.kind,
+        source: w.source ?? null, chain: w.chain ?? null,
+        multisig: !!w.multisig, first_address: w.first_address, orig: { name: w.name, descriptor: w.descriptor }, editing: false,
+      }));
+      fillConnectionForm(c);
+      $("s-autolock").value = c.auto_lock_minutes ?? 15;
+      $("p-dust").value = c.dust_threshold_sats ?? 1000;
+      $("p-next").checked = c.check_next_spends !== false;
+      fillLightningForm(c);
+      showError("cfg-load-error", "");
+      renderWalletRows();
+      renderLightningSettings();
+    } catch (e) {
+      S.stale.cfg = true;
+      showError("cfg-load-error", `Couldn't load your settings: ${e.message}`);
+    }
+  }
+  function fillConnectionForm(c) {
+    $("c-tor").value = c.tor_proxy ?? "";
+    $("c-onion").value = c.electrum_onion ?? "";
+    $("c-port").value = c.electrum_port ?? "";
+    $("c-gap").value = c.gap_limit ?? 20;
+  }
+  // The node's address only: its macaroon and certificate never come back (D45).
+  function fillLightningForm(c) {
+    $("ln-onion").value = c.lightning?.onion ?? "";
+    $("ln-port").value = c.lightning?.port ?? "";
+  }
+
+  // Keep what is typed in rows being edited before a re-render.
+  function syncDraft() {
+    S.cfg.draft.forEach((w, i) => {
+      if (!w.editing) return;
+      const name = $(`w-name-${i}`), desc = $(`w-desc-${i}`), origin = $(`w-origin-${i}`);
+      if (name) w.name = name.value;
+      if (desc) w.descriptor = desc.value;
+      if (origin) w.origin = walletOrigin(origin.value);
+    });
+  }
+
+  // A wallet in force as a config save sends it back (pure): every stored field, unchanged.
+  const savedWallet = w => ({ name: w.name, descriptor: w.descriptor, origin: walletOrigin(w.origin) || null,
+                              source: w.source ?? null, chain: w.chain ?? null });
+  // A wallet's default origin as the config spells it: "kyc", "non_kyc", or "" for none.
+  const walletOrigin = v => v === "kyc" || v === "non_kyc" ? v : "";
+  const WALLET_ORIGINS = [["", "Unknown"], ["kyc", "KYC"], ["non_kyc", "non-KYC"]];
+  // The Origin selector of wallet row `i` (pure).
+  function walletOriginField(i, current) {
+    const options = WALLET_ORIGINS
+      .map(([v, t]) => `<option value="${v}"${v === walletOrigin(current) ? " selected" : ""}>${t}</option>`).join("");
+    return `<div class="field"><label for="w-origin-${i}">Origin</label>
+              <select id="w-origin-${i}" aria-describedby="w-origin-hint-${i}">${options}</select>
+              <span class="hint field-hint" id="w-origin-hint-${i}">For this wallet's coins whose labels have no #kyc or #nokyc tag.</span></div>`;
+  }
+  // The danger area at the bottom of a wallet's editor (pure): Remove, confirmed inline.
+  function walletDangerHTML(w, i) {
+    const name = esc(walletLabel(w.name, i));
+    const what = w.orig ? "When you save, its stored history and its labels are deleted from this device."
+                        : "It isn't saved yet: nothing else is deleted.";
+    if (!w.removeAsk) {
+      return `<div class="danger">
+          <p><b>Remove this wallet</b> <span class="muted">${what}</span></p>
+          <button type="button" class="btn-sm btn-danger" data-act="w-remove-ask" data-i="${i}">Remove wallet…</button>
+        </div>`;
+    }
+    return `<div class="danger">
+        <div class="confirm" role="alertdialog" aria-labelledby="w-rm-q-${i}">
+          <p id="w-rm-q-${i}">Remove <bdi>'${name}'</bdi>? ${what}</p>
+          <div class="actions">
+            <button type="button" class="btn-sm btn-danger" id="w-rm-yes-${i}" data-act="w-remove" data-i="${i}">Remove</button>
+            <button type="button" class="btn-sm" data-act="w-remove-no" data-i="${i}">Cancel</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function renderWalletRows() {
+    const rows = S.cfg.draft;
+    $("w-list").innerHTML = rows.length ? rows.map((w, i) => {
+      if (w.editing) {
+        return `
+          <div class="wrow editing">
+            <div class="field"><label for="w-name-${i}">Name</label>
+              <input type="text" id="w-name-${i}" autocomplete="off" value="${esc(w.name)}" placeholder="e.g. Savings"></div>
+            <div class="field"><label for="w-desc-${i}">Descriptor</label>
+              <input type="text" id="w-desc-${i}" class="mono" autocomplete="off" spellcheck="false" value="${esc(w.descriptor)}" placeholder="wpkh([fingerprint/84h/0h/0h]xpub…/&lt;0;1&gt;/*)"></div>
+            ${walletOriginField(i, w.origin)}
+            <div class="actions">
+              <button type="button" class="btn-sm" data-act="w-done" data-i="${i}">Done</button>
+            </div>
+            ${walletDangerHTML(w, i)}
+          </div>`;
+      }
+      const changed = w.orig && (w.orig.descriptor.trim() !== w.descriptor.trim());
+      const first = w.first_address && !changed
+        ? `<div class="wrow-line"><span class="muted">${w.chain === "change" ? "First change address" : "First receive address"}</span> <code>${esc(w.first_address)}</code>` +
+          (w.multisig ? ` <span class="warn-inline">verify it on your coordinator</span>` : "") + `</div>` : "";
+      return `
+        <div class="wrow">
+          <div class="wrow-head"><span class="wname">${esc(walletLabel(w.name, i))}${w.source === "node" && !changed ? ` <span class="tag">Lightning node</span>` : ""}</span>${w.kind && !changed ? `<span class="kind">${esc(w.kind)}</span>` : ""}</div>
+          <div class="wrow-line"><code class="desc" title="${esc(w.descriptor)}">${esc(w.descriptor.length > 72 ? `${w.descriptor.slice(0, 48)}…${w.descriptor.slice(-20)}` : w.descriptor)}</code></div>
+          ${first}
+          ${w.origin ? `<div class="wrow-line"><span class="muted">Origin</span> ${ORIGIN_NAMES[w.origin]}</div>` : ""}
+          <div class="actions">
+            <button type="button" class="btn-sm" data-act="w-edit" data-i="${i}">Edit</button>
+          </div>
+        </div>`;
+    }).join("") : `<p class="msg">No wallets — add one.</p>`;
+  }
+
+  // A draft row's wallet id as the server will see it: the loaded id while the descriptor text
+  // is untouched, else the id the server computed for the new text (`newId`, see resolveIds) —
+  // undefined until asked, which counts as a different wallet (the safe side: ask first).
+  const draftId = r => r.orig && r.descriptor.trim() === r.orig.descriptor.trim() ? r.id
+    : (r.idFor === r.descriptor.trim() ? r.newId : undefined);
+  // Wallets this save would forget (pure), decided like the server decides (D21): a loaded
+  // wallet whose id no draft row has any more — removed, or its descriptor changed into another
+  // wallet. A descriptor re-typed in an equivalent form keeps its id, so its history stays.
+  // [{ name, changed, id }].
+  function walletsToForget(server, draft) {
+    const kept = new Set(draft.map(draftId).filter(Boolean));
+    return (server?.wallets || []).flatMap((w, i) => {
+      if (!w.id || kept.has(w.id)) return [];
+      return [{ name: walletLabel(w.name, i), changed: draft.some(r => r.id === w.id), id: w.id }];
+    });
+  }
+  // Ask the server for the id of every draft row whose descriptor text changed (or is new).
+  // Returns an error message, or "" when every row has its id.
+  async function resolveIds(draft) {
+    for (const [i, r] of draft.entries()) {
+      const d = r.descriptor.trim();
+      if ((r.orig && d === r.orig.descriptor.trim()) || r.idFor === d) continue;
+      const resp = await api("/api/wallet-id", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ descriptor: d }),
+      });
+      if (resp.status === 401) { goHome(); return "locked"; }
+      if (!resp.ok) return `${walletLabel(r.name.trim(), i)}: ${(await failure(resp)).message}`;
+      r.newId = (await resp.json()).id;
+      r.idFor = d;
+    }
+    return "";
+  }
+  // What a wallets save changes, in words (pure): "'Spending' renamed to 'Daily'", "'Old'
+  // removed", … — in the order of the list, the removed ones last.
+  function walletChanges(server, draft) {
+    const loaded = (server?.wallets || []).map((w, i) => ({ w, i }));
+    const out = [];
+    const kept = new Set();
+    draft.forEach((r, j) => {
+      const name = walletLabel(r.name.trim(), j);
+      const o = r.orig && r.id ? loaded.find(x => x.w.id === r.id) : null;
+      if (!o) { out.push(`'${name}' added`); return; }
+      kept.add(r.id);
+      if (r.name.trim() !== o.w.name) out.push(`'${walletLabel(o.w.name, o.i)}' renamed to '${name}'`);
+      if (r.descriptor.trim() !== o.w.descriptor.trim()) out.push(`'${name}' given a new descriptor`);
+      if (walletOrigin(r.origin) !== walletOrigin(o.w.origin)) out.push(`'${name}' set to ${ORIGIN_NAMES[walletOrigin(r.origin)] || "Unknown"} origin`);
+    });
+    for (const { w, i } of loaded) if (!kept.has(w.id)) out.push(`'${walletLabel(w.name, i)}' removed`);
+    return out;
+  }
+
+  // The body for POST /config (pure): the server's current config with only `section`'s
+  // fields changed — so saving one section never touches another. `lightning` is sent only by
+  // its own section (absent = the server keeps the node, its macaroon and certificate: the page
+  // never has them to send back).
+  function sectionPayload(server, section, values, passphrase) {
+    const body = {
+      passphrase,
+      wallets: (server.wallets || []).map(savedWallet),
+      tor_proxy: server.tor_proxy,
+      electrum_onion: server.electrum_onion,
+      electrum_port: server.electrum_port,
+      gap_limit: server.gap_limit,
+      auto_lock_minutes: server.auto_lock_minutes,
+      dust_threshold_sats: server.dust_threshold_sats,
+      check_next_spends: server.check_next_spends !== false,
+    };
+    if (section === "wallets" || section === "lnacc") body.wallets = values.wallets;
+    if (section === "connection") {
+      body.tor_proxy = values.tor_proxy;
+      body.electrum_onion = values.electrum_onion;
+      body.electrum_port = values.electrum_port;
+      body.gap_limit = values.gap_limit;
+    }
+    if (section === "security") body.auto_lock_minutes = values.auto_lock_minutes;
+    if (section === "privacy") {
+      body.dust_threshold_sats = values.dust_threshold_sats;
+      body.check_next_spends = values.check_next_spends;
+    }
+    if (section === "lightning") body.lightning = values.lightning;
+    return body;
+  }
+
+  // Collect a section's fields from the form.
+  function sectionValues(section) {
+    if (section === "wallets") {
+      syncDraft();
+      // A wallet's markers stay while it is the same wallet (its id); a new descriptor drops them.
+      return { wallets: S.cfg.draft.map(w => {
+        const same = !!w.id && draftId(w) === w.id;
+        return { name: w.name.trim(), descriptor: w.descriptor.trim(), origin: walletOrigin(w.origin) || null,
+                 source: same ? w.source ?? null : null, chain: same ? w.chain ?? null : null };
+      }) };
+    }
+    if (section === "connection") {
+      return { tor_proxy: $("c-tor").value.trim(), electrum_onion: $("c-onion").value.trim(),
+               electrum_port: Number($("c-port").value), gap_limit: Number($("c-gap").value) };
+    }
+    if (section === "privacy") return { dust_threshold_sats: Number($("p-dust").value), check_next_spends: $("p-next").checked };
+    if (section === "lightning") {
+      // Only what was entered: a macaroon or certificate left empty is kept by the server.
+      const ln = { onion: $("ln-onion").value.trim(), port: Number($("ln-port").value || 8080) };
+      const mac = S.ln.macaroon || $("ln-mac-hex").value.replace(/\s+/g, "");
+      if (mac) ln.macaroon = mac;
+      const cert = $("ln-cert").value.trim();
+      if (cert) ln.cert = cert;
+      return { lightning: ln };
+    }
+    return { auto_lock_minutes: Number($("s-autolock").value) };
+  }
+
+  // Each section's elements: `ask` is the prefix of its passphrase confirm (openAsk); `fields`
+  // what the user edits in it (an edit clears the saved confirmation and closes an open ask,
+  // which would save what it said before the edit).
+  const SECTION_IDS = {
+    wallets: { ask: "w", error: "w-error", save: "w-save", saved: "w-saved", fields: ["w-list"] },
+    connection: { ask: "c", error: "c-error", save: "c-save", saved: "c-saved", fields: ["c-tor", "c-port", "c-onion", "c-gap"] },
+    security: { ask: "s", error: "s-error", save: "s-save", saved: "s-saved", fields: ["s-autolock"] },
+    privacy: { ask: "p", error: "p-error", save: "p-save", saved: "p-saved", fields: ["p-dust", "p-next"] },
+    lightning: { ask: "ln", error: "ln-error", save: "ln-save", saved: "ln-saved", fields: ["ln-onion", "ln-port", "ln-cert", "ln-mac-hex"] },
+    lnacc: { ask: "lnacc", error: "ln-acc-error", save: "ln-acc-save", saved: "ln-acc-saved", fields: [] },
+  };
+  // Every save restarts the connection to your node with the config just saved (the server
+  // stops it before writing the vault and starts it again after), whichever section it was.
+  const SAVED_NEXT = {
+    wallets: "reconnecting to your node with your wallets as saved.",
+    connection: "reconnecting to your node with the new settings.",
+    security: "reconnecting to your node.",
+    privacy: "reconnecting to your node.",
+    lightning: "connecting to your Lightning node.",
+    lnacc: "watching your node's wallet; reconnecting to your node.",
+  };
+  // The confirmation shown next to a section's Save button after a save (pure).
+  function savedText(section, when) {
+    const two = n => String(n).padStart(2, "0");
+    return `Saved at ${two(when.getHours())}:${two(when.getMinutes())} — ${SAVED_NEXT[section]}`;
+  }
+  // Show or clear a section's saved confirmation; it stays until the section is edited or saved again.
+  function showSaved(section, text) {
+    const el = $(SECTION_IDS[section].saved);
+    el.innerHTML = text ? `<span aria-hidden="true">✓</span> ${esc(text)}` : "";
+  }
+
+  // ---------- the passphrase, asked when Save is pressed (D58) ----------
+  // An ask is an inline confirm under its form (markup in index.html, ids `<k>-ask`,
+  // `<k>-ask-text`, `<k>-pass`, `<k>-ok`, `<k>-ask-no`, `<k>-ask-error`): one sentence saying
+  // what will be saved, the passphrase field (focused), Save and Cancel. One is open at a time.
+  // `run(passphrase)` makes the request and returns "" when done, else the error to show — the
+  // confirm then stays open. The field is emptied before every attempt, right or wrong, so a
+  // passphrase never stays in the page.
+  const ASKS = ["w", "lnacc", "c", "ln", "lnrm", "p", "s", "lbl"];
+  function openAsk(key, section, text, run, okLabel = "Save") {
+    closeAsk();
+    S.cfg.ask = { key, section, run, busy: false };
+    $(`${key}-ask-text`).textContent = `${text} Enter your passphrase to confirm.`;
+    $(`${key}-ask-error`).textContent = "";
+    $(`${key}-pass`).value = "";
+    $(`${key}-ok`).textContent = okLabel;
+    $(`${key}-ask`).hidden = false;
+    $(`${key}-pass`).focus();
+  }
+  // Close the open ask (if `key`, only that one). `back` = Cancel: focus returns to the
+  // button that opened it.
+  function closeAsk(key = null, back = false) {
+    const a = S.cfg.ask;
+    if (!a || (key && a.key !== key)) return;
+    $(`${a.key}-pass`).value = "";
+    $(`${a.key}-ask`).hidden = true;
+    if (a.key === "w") $("w-forget").hidden = true;
+    S.cfg.ask = null;
+    if (back) $(ASK_OPENER[a.key])?.focus();
+  }
+  const ASK_OPENER = { w: "w-save", lnacc: "ln-acc-save", c: "c-save", ln: "ln-save", lnrm: "ln-remove",
+                       p: "p-save", s: "s-save", lbl: "lbl-export" };
+  async function submitAsk(key) {
+    const a = S.cfg.ask;
+    if (!a || a.key !== key || a.busy) return;
+    const field = $(`${key}-pass`), err = $(`${key}-ask-error`), ok = $(`${key}-ok`);
+    const passphrase = field.value;
+    field.value = "";
+    err.textContent = "";
+    if (!passphrase) { err.textContent = "Enter your passphrase."; field.focus(); return; }
+    // The save can take a few seconds: the connection to your node stops and starts again.
+    const label = ok.textContent;
+    a.busy = true;
+    ok.disabled = true;
+    ok.textContent = key === "lbl" ? "Exporting…" : key === "lnrm" ? "Removing…" : "Saving…";
+    let error;
+    try { error = await a.run(passphrase); } catch (e) { error = `Couldn't reach the app: ${e.message}`; }
+    ok.disabled = false;
+    ok.textContent = label;
+    a.busy = false;
+    if (S.cfg.ask !== a) return; // closed meanwhile (a 401, a reload)
+    if (!error) { closeAsk(key); return; }
+    err.textContent = error;
+    field.focus();
+  }
+
+  // What a section's save will change, in one sentence (pure over the values).
+  function askText(section, values, server) {
+    if (section === "wallets") {
+      const ch = walletChanges(server, S.cfg.draft);
+      return ch.length ? `Save ${plural(ch.length, "change", "changes")} to your wallets: ${ch.join(", ")}.` : "Save your wallets as they are.";
+    }
+    if (section === "lnacc") return `Save ${plural(values.changes, "change", "changes")} to your wallets: the node's wallets you ticked.`;
+    if (section === "connection") {
+      return `Save the Electrum connection: ${shortOnion(values.electrum_onion)}:${values.electrum_port} through the Tor proxy ${values.tor_proxy}, gap limit ${values.gap_limit}.`;
+    }
+    if (section === "lightning") {
+      const ln = values.lightning;
+      if (ln.remove) return "Remove your Lightning node from this app? Its address, macaroon and certificate are deleted from the vault; nothing changes on your node.";
+      return `Save your Lightning node: ${shortOnion(ln.onion)}:${ln.port}${ln.macaroon ? ", a new macaroon" : ""}${ln.cert ? ", a pinned certificate" : ""}.`;
+    }
+    if (section === "privacy") {
+      return `Save privacy settings: possible dust below ${fmtNum(values.dust_threshold_sats)} sats; checking how your payments were spent next ${values.check_next_spends ? "on" : "off"}.`;
+    }
+    return `Save auto-lock: lock after ${plural(values.auto_lock_minutes, "minute", "minutes")} without activity.`;
+  }
+
+  // Save one section: check what can be checked here, then ask for the passphrase. `preset`:
+  // the values (the node's wallets, a removal) instead of the form's; `key`: another ask than
+  // the section's own (the removal of the Lightning node).
+  async function saveSection(section, preset = null, key = SECTION_IDS[section].ask) {
+    const ids = SECTION_IDS[section];
+    const err = $(ids.error);
+    err.textContent = "";
+    showSaved(section, "");
+    closeAsk();
+    if (!S.cfg.server) { err.textContent = "Settings are still loading."; return; }
+    const values = preset || sectionValues(section);
+    if (section === "lightning" && !values.lightning.remove) {
+      const ln = values.lightning;
+      if (!ln.onion) { err.textContent = "Enter your node's onion address."; $("ln-onion").focus(); return; }
+      if (!S.cfg.server.lightning && !ln.macaroon) { err.textContent = "Add the macaroon (the file or its hex)."; return; }
+    }
+    let okLabel = section === "lightning" && values.lightning.remove ? "Remove" : "Save";
+    let forgetting = [];
+    if (section === "wallets") {
+      if (!values.wallets.length) { err.textContent = "Add at least one wallet."; return; }
+      if (values.wallets.some(w => !w.descriptor)) { err.textContent = "Every wallet needs a descriptor."; return; }
+      // The server forgets these only after checking the passphrase; say so first — about the
+      // wallets the server would really forget, by their ids.
+      let unresolved;
+      try { unresolved = await resolveIds(S.cfg.draft); } catch (e) { unresolved = `Couldn't reach the app: ${e.message}`; }
+      if (unresolved) { err.textContent = unresolved === "locked" ? "" : unresolved; return; }
+      forgetting = walletsToForget(S.cfg.server, S.cfg.draft);
+      if (forgetting.length) okLabel = "Delete history, labels & save";
+    }
+    openAsk(key, section, askText(section, values, S.cfg.server), pass => postSection(section, values, pass), okLabel);
+    if (forgetting.length) showForget(forgetting);
+  }
+
+  // The request of a save (today's: the same endpoint and payload). "" when saved, else the
+  // error to show in the ask.
+  async function postSection(section, values, passphrase) {
+    const r = await api("/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(sectionPayload(S.cfg.server, section, values, passphrase)),
+    });
+    if (r.status === 401) { closeAsk(); goHome(); return ""; }
+    // 400: invalid descriptor, onion, proxy, gap limit… — the server's text says which.
+    if (r.status !== 200) return (await failure(r, "Wrong passphrase.")).message;
+    closeAsk();
+    if (section === "connection") S.cfg.change.c = false;
+    if (section === "lightning") { S.cfg.change.ln = false; clearLightningForm(); loadLightning(); }
+    showSaved(section, savedText(section, new Date()));
+    S.stale.history = S.stale.recent = S.stale.tx = true;
+    if (S.labels.preview) resetImport(); // a saved config drops a waiting labels import
+    if (section === "lnacc") { S.ln.acc = { loading: false, data: null, error: "", ticked: new Set() }; renderAccounts(); }
+    S.recv = { wallet: S.recv.wallet, data: null, error: "", gen: S.recv.gen + 1, editing: false };
+    await loadConfig();
+    await loadPortfolio();
+    return "";
+  }
+
+  // One line of the removal confirmation (pure). `n` = { transactions, labels } once known.
+  function forgetLine(w, n) {
+    const what = w.changed
+      ? `Changing the descriptor of '${w.name}' removes the old wallet: it permanently deletes its history and labels from this device`
+      : `Removing '${w.name}' permanently deletes its history and labels from this device`;
+    const counts = n ? ` (${plural(n.transactions, "transaction", "transactions")}, ${plural(n.labels, "label", "labels")})` : "";
+    return `${what}${counts}. Your coins are not affected — only this app's record of them.`;
+  }
+  // Inside the wallets' ask: what the save deletes, wallet by wallet.
+  function showForget(wallets) {
+    // textContent, never innerHTML: names are user text.
+    const items = wallets.map(w => {
+      const li = document.createElement("li");
+      li.textContent = forgetLine(w, null);
+      return li;
+    });
+    $("w-confirm-list").replaceChildren(...items);
+    $("w-forget").hidden = false;
+    // What each removal would delete, counted by the server without deleting anything.
+    wallets.forEach(async (w, i) => {
+      if (!w.id) return;
+      try {
+        const r = await api(`/api/labels/forget-preview?wallet=${encodeURIComponent(w.id)}`);
+        if (r.ok) items[i].textContent = forgetLine(w, await r.json());
+      } catch (_) { /* the line without counts stays */ }
+    });
+  }
+
+  function walletAction(act, i) {
+    syncDraft();
+    const rows = S.cfg.draft;
+    if (act === "w-edit" && rows[i]) rows[i].editing = true;
+    if (act === "w-done" && rows[i]) { rows[i].editing = false; rows[i].removeAsk = false; }
+    if (act === "w-remove-ask" && rows[i]) rows[i].removeAsk = true;
+    if (act === "w-remove-no" && rows[i]) rows[i].removeAsk = false;
+    if (act === "w-remove") rows.splice(i, 1);
+    closeAsk("w"); // the list changed: an open confirm is stale
+    renderWalletRows();
+    if (act === "w-edit") $(`w-name-${i}`)?.focus();
+    if (act === "w-remove-ask") $(`w-rm-yes-${i}`)?.focus();
+    if (act === "w-remove") $("w-save").focus();
+  }
+  function addWallet() {
+    syncDraft();
+    S.cfg.draft.push({ id: "", name: "", descriptor: "", origin: "", kind: null, multisig: false, first_address: null, orig: null, editing: true });
+    closeAsk("w");
+    renderWalletRows();
+    $(`w-name-${S.cfg.draft.length - 1}`)?.focus();
+  }
+
+  // ---------- Settings → Node: a summary line once set up, the form behind Change ----------
+  // An onion address shortened for a summary (pure): its start and the end of its name.
+  const shortOnion = a => { const t = String(a ?? ""); return t.length > 28 ? `${t.slice(0, 10)}…${t.slice(-12)}` : t; };
+  // The Electrum connection as one line of Settings (pure).
+  const electrumText = c => `${shortOnion(c.electrum_onion)}:${c.electrum_port} · Tor ${c.tor_proxy} · gap limit ${c.gap_limit}`;
+  // The connection's state in a word or two, for the summary lines (pure).
+  const ELECTRUM_STATE = { live: "Live", connecting: "Connecting", catching_up: "Catching up", offline: "Offline",
+                           failed: "Sync stopped", too_many_addresses: "Sync paused" };
+  const LN_STATE = { connected: "Connected", connecting: "Connecting", syncing: "Syncing", offline: "Offline",
+                     refused: "Macaroon refused" };
+  const stateTone = s => s === "Live" || s === "Connected" ? "t-live" : s === "Connecting" || s === "Catching up" ? "" : "t-warn";
+  function renderNodeSummaries() {
+    const c = S.cfg.server;
+    const cSet = !!c?.electrum_onion;
+    $("c-summary-box").hidden = !cSet || S.cfg.change.c;
+    $("c-form").hidden = cSet && !S.cfg.change.c;
+    $("c-cancel").hidden = !cSet;
+    if (cSet) $("c-summary").textContent = electrumText(c);
+    const cs = S.live.view ? ELECTRUM_STATE[S.live.view.phase] || "" : "";
+    $("c-state").textContent = cs;
+    $("c-state").className = `sum-state ${stateTone(cs)}`;
+    const ln = c?.lightning ?? null;
+    $("ln-summary-box").hidden = !ln || S.cfg.change.ln;
+    $("ln-form").hidden = !!ln && !S.cfg.change.ln;
+    $("ln-cancel").hidden = !ln;
+    $("ln-remove-box").hidden = !ln;
+    const ls = ln && S.ln.view ? LN_STATE[S.ln.view.state] || "" : "";
+    $("ln-state").textContent = ls;
+    $("ln-state").className = `sum-state ${stateTone(ls)}`;
+    $("ln-acc-box").hidden = !ln;
+  }
+  // Change opens the form; Cancel closes it with the stored values back in.
+  function changeNode(which) {
+    S.cfg.change[which] = true;
+    renderNodeSummaries();
+    $(which === "c" ? "c-tor" : "ln-link").focus();
+  }
+  function cancelNode(which) {
+    S.cfg.change[which] = false;
+    closeAsk(which);
+    if (which === "c") { fillConnectionForm(S.cfg.server); $("c-error").textContent = ""; }
+    else { fillLightningForm(S.cfg.server); clearLightningForm(); $("ln-error").textContent = ""; }
+    renderNodeSummaries();
+    $(which === "c" ? "c-change" : "ln-change").focus();
+  }
+
+  // ---------- change passphrase (re-encrypts the vault only; the session stays) ----------
+  // Its own three fields: the current passphrase is its confirmation, so nothing more is asked.
+  const MIN_PASS = 12; // same minimum as the server (access.rs MIN_PASSPHRASE_CHARS)
+  async function changePassphrase() {
+    const err = $("pw-error");
+    err.textContent = "";
+    const current = $("pw-current").value;
+    const next = $("pw-new").value;
+    if (!current) { err.textContent = "Enter your current passphrase."; $("pw-current").focus(); return; }
+    if ([...next].length < MIN_PASS) {
+      err.textContent = `Choose a new passphrase of at least ${MIN_PASS} characters.`;
+      $("pw-new").focus(); return;
+    }
+    if (next !== $("pw-confirm").value) {
+      err.textContent = "The new passphrase and its confirmation don't match.";
+      $("pw-confirm").focus(); return;
+    }
+    const btn = $("pw-change");
+    btn.disabled = true;
+    try {
+      const r = await api("/passphrase", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ current, new: next }),
+      });
+      if (r.status === 200) {
+        for (const id of ["pw-current", "pw-new", "pw-confirm"]) $(id).value = "";
+        toast("Passphrase changed — use the new one next time you unlock");
+      } else if (r.status === 401) {
+        goHome();
+      } else {
+        // 400: the server's own reason (e.g. the new passphrase is too short).
+        const f = await failure(r, "Current passphrase is wrong.");
+        err.textContent = f.message;
+        if (f.wrong) { $("pw-current").value = ""; $("pw-current").focus(); }
+      }
+    } catch (e) {
+      err.textContent = `Couldn't reach the app: ${e.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // ---------- Rescan from scratch (Data; also the pill's Restart) ----------
+  function askRescan() {
+    $("rescan-error").textContent = "";
+    $("rescan-confirm").hidden = false;
+    $("rescan-yes").focus();
+  }
+  function hideRescanConfirm() { $("rescan-confirm").hidden = true; }
+  async function rescan(fromPill) {
+    const err = $("rescan-error");
+    err.textContent = "";
+    hideRescanConfirm();
+    const say = fromPill ? toast : m => { err.textContent = m; };
+    try {
+      const r = await api("/rescan", { method: "POST" });
+      if (r.status === 202) toast(fromPill ? "Restarting…" : "Rescan started — progress shows at the top");
+      else if (r.status === 401) goHome();
+      // 409: a rescan is running, or a save is restarting the connection — the server says which.
+      else if (r.status === 409) say((await r.text()) || "A rescan is already running — watch the status at the top.");
+      else say((await failure(r)).message);
+    } catch (e) {
+      toast(`Couldn't reach the app: ${e.message}`);
+    }
+  }
+
+  // Lock = POST /logout via fetch (a form post would send `Origin: null` under no-referrer).
+  async function lock() {
+    $("lock").disabled = true;
+    try { await api("/logout", { method: "POST" }); } catch (_) { /* server gone */ }
+    goHome();
+  }

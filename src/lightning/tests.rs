@@ -1,0 +1,1256 @@
+use super::*;
+use crate::lightning::history::{InvoiceStatus, PaymentStatus};
+use crate::lightning::store;
+use crate::testing::fake_lnd::demo_node;
+use crate::util::TempPath;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// An in-memory node: answers from a fixed snapshot, or fails as told; its payments and
+/// invoices are paged the way LND documents it. The poll loop can't tell it from LND —
+/// that is the point of the trait.
+struct MemoryNode {
+    info: Mutex<Result<NodeInfo, NodeError>>,
+    channels: Result<Vec<Channel>, NodeError>,
+    calls: AtomicUsize,
+    payments: Mutex<Vec<Payment>>,
+    invoices: Mutex<Vec<Invoice>>,
+    /// Every page asked for, in order.
+    pages: Mutex<Vec<(&'static str, PageRequest)>>,
+    /// Answer pages that repeat the offset (not exclusive): a node this app can't page.
+    bad_paging: AtomicBool,
+}
+
+impl MemoryNode {
+    fn new() -> Self {
+        let demo = demo_node();
+        MemoryNode {
+            info: Mutex::new(Ok(demo.info)),
+            channels: Ok(demo.channels),
+            calls: AtomicUsize::new(0),
+            payments: Mutex::new(Vec::new()),
+            invoices: Mutex::new(Vec::new()),
+            pages: Mutex::new(Vec::new()),
+            bad_paging: AtomicBool::new(false),
+        }
+    }
+    fn count(&self) {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+    }
+    fn pages(&self) -> Vec<(&'static str, PageRequest)> {
+        locked(&self.pages).clone()
+    }
+}
+
+/// LND's paging over `list`: exclusive offset, ascending; reversed = the `max` entries just
+/// before the offset (offset 0 = the newest).
+fn page_of<T: Clone>(list: &[T], index: impl Fn(&T) -> u64, req: PageRequest, bad: bool) -> Vec<T> {
+    let mut sorted = list.to_vec();
+    sorted.sort_by_key(&index);
+    let max = req.max as usize;
+    if bad {
+        return sorted
+            .into_iter()
+            .filter(|e| index(e) >= req.offset)
+            .take(max)
+            .collect();
+    }
+    if req.reversed {
+        let before: Vec<T> = sorted
+            .into_iter()
+            .filter(|e| req.offset == 0 || index(e) < req.offset)
+            .collect();
+        before[before.len().saturating_sub(max)..].to_vec()
+    } else {
+        sorted
+            .into_iter()
+            .filter(|e| index(e) > req.offset)
+            .take(max)
+            .collect()
+    }
+}
+
+impl LightningNode for Arc<MemoryNode> {
+    async fn info(&self) -> Result<NodeInfo, NodeError> {
+        self.count();
+        locked(&self.info).clone()
+    }
+    async fn channels(&self) -> Result<Vec<Channel>, NodeError> {
+        self.count();
+        self.channels.clone()
+    }
+    async fn pending_channels(&self) -> Result<PendingChannels, NodeError> {
+        self.count();
+        Ok(demo_node().pending)
+    }
+    async fn closed_channels(&self) -> Result<Vec<ClosedChannel>, NodeError> {
+        self.count();
+        Err(NodeError::Denied("permission denied".into()))
+    }
+    async fn balance(&self) -> Result<ChannelBalance, NodeError> {
+        self.count();
+        Ok(demo_node().balance)
+    }
+    async fn payments(&self, page: PageRequest) -> Result<Vec<Payment>, NodeError> {
+        self.count();
+        locked(&self.pages).push(("payments", page));
+        let bad = self.bad_paging.load(Ordering::SeqCst);
+        Ok(page_of(&locked(&self.payments), |p| p.index, page, bad))
+    }
+    async fn invoices(&self, page: PageRequest) -> Result<Vec<Invoice>, NodeError> {
+        self.count();
+        locked(&self.pages).push(("invoices", page));
+        let bad = self.bad_paging.load(Ordering::SeqCst);
+        Ok(page_of(&locked(&self.invoices), |i| i.index, page, bad))
+    }
+}
+
+const T0: i64 = 1_700_000_000;
+
+/// D50: an announced uri's kind — IPs parsed by `std::net`, a v3 onion by D29's rule,
+/// everything else (a name, an old onion, no port, garbage) "other".
+#[test]
+fn announced_addresses_are_told_apart_by_kind() {
+    let key = format!("02{}", "ab".repeat(32));
+    let onion = crate::testing::fake_lnd::FAKE_NODE_ONION;
+    for (uri, kind) in [
+        (format!("{key}@203.0.113.7:9735"), AddressKind::Ipv4),
+        (format!("{key}@[2001:db8::7]:9735"), AddressKind::Ipv6),
+        (format!("{key}@{onion}:9735"), AddressKind::Onion),
+        (
+            format!("{key}@{}:9735", onion.to_uppercase()),
+            AddressKind::Onion,
+        ),
+        (format!("{onion}:9735"), AddressKind::Onion),
+        (format!("{key}@{onion}"), AddressKind::Other),
+        (
+            format!("{key}@expyuzz4wqqyqhjn.onion:9735"),
+            AddressKind::Other,
+        ),
+        (format!("{key}@node.example.com:9735"), AddressKind::Other),
+        (format!("{key}@2001:db8::7:9735"), AddressKind::Other),
+        (format!("{key}@203.0.113.7"), AddressKind::Other),
+        (format!("{key}@999.1.1.1:9735"), AddressKind::Other),
+        (format!("{key}@{onion}:99999"), AddressKind::Other),
+        (String::new(), AddressKind::Other),
+        ("@".to_string(), AddressKind::Other),
+    ] {
+        assert_eq!(AddressKind::of_uri(&uri), kind, "{uri}");
+    }
+    let counts = AddressCounts::of_uris(["1.2.3.4:1", "[::1]:2", "x"]);
+    assert_eq!(
+        (counts.ipv4, counts.ipv6, counts.other, counts.clearnet()),
+        (1, 1, 1, 2)
+    );
+}
+
+fn payment(index: u64, status: PaymentStatus) -> Payment {
+    Payment {
+        index,
+        hash: format!("{:064x}", 1_000 + index),
+        amount_msat: 1_000 * index,
+        fee_msat: 1,
+        status,
+        created: T0 + index as i64,
+        settled: None,
+        destination: None,
+    }
+}
+
+fn invoice(index: u64, status: InvoiceStatus) -> Invoice {
+    Invoice {
+        index,
+        hash: format!("{:064x}", 2_000 + index),
+        amount_msat: 5_000,
+        status,
+        created: T0 + index as i64,
+        settled: (status == InvoiceStatus::Settled).then_some(T0 + index as i64 + 1),
+        expires: i64::MAX / 2, // never, for these tests
+        memo: Some(format!("invoice {index}")),
+        keysend: false,
+        route_hints: 0,
+    }
+}
+
+fn expired_open_invoice(index: u64) -> Invoice {
+    Invoice {
+        expires: T0 + 3_600,
+        ..invoice(index, InvoiceStatus::Open)
+    }
+}
+
+fn fast() -> Timing {
+    Timing {
+        refresh: Duration::from_millis(30),
+        backoff_min: Duration::from_millis(10),
+        backoff_max: Duration::from_millis(40),
+        refused_retry: Duration::from_millis(50),
+        catch_up: Duration::from_millis(5),
+    }
+}
+
+/// A fresh `history.db` for a test (the guard first: it drops last).
+/// A fresh hub and the history writer for its current generation over `db`. Keep the hub
+/// bound for the whole test, as the writer reports to it.
+fn history_fixture(db: &Arc<Mutex<Connection>>) -> (Arc<Hub>, HistoryDb) {
+    let hub = Arc::new(Hub::new());
+    let generation = hub.reset(State::Connecting);
+    let history = HistoryDb::new(Arc::clone(db), Arc::clone(&hub), generation);
+    (hub, history)
+}
+
+fn test_db(tag: &str) -> (TempPath, Arc<Mutex<Connection>>) {
+    let path = TempPath::db(&format!("lightning_{tag}"));
+    let conn = crate::storage::store::open(&path, &crate::storage::db_key::DbKey::test()).unwrap();
+    (path, Arc::new(Mutex::new(conn)))
+}
+
+/// A poll task for `node` at a new generation of `hub`.
+fn spawn_poll(
+    node: &Arc<MemoryNode>,
+    hub: &Arc<Hub>,
+    db: &Arc<Mutex<Connection>>,
+    allowed: Allowed,
+    fresh: bool,
+) -> tokio::task::JoinHandle<()> {
+    let generation = hub.reset(State::Connecting);
+    tokio::spawn(
+        Poll {
+            node: Arc::clone(node),
+            allowed,
+            hub: Arc::clone(hub),
+            generation,
+            timing: fast(),
+            db: HistoryDb::new(Arc::clone(db), Arc::clone(hub), generation),
+            fresh,
+        }
+        .run(),
+    )
+}
+
+async fn wait_for(hub: &Hub, what: &str, ready: impl Fn(&LightningView) -> bool) -> LightningView {
+    for _ in 0..1000 {
+        let v = hub.view();
+        if ready(&v) {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("timed out waiting for {what}: {:?}", hub.view());
+}
+
+fn rows(db: &Arc<Mutex<Connection>>, table: &str) -> i64 {
+    locked(db)
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+fn invoice_status(db: &Arc<Mutex<Connection>>, index: u64) -> String {
+    locked(db)
+        .query_row(
+            "SELECT status FROM ln_invoices WHERE idx = ?1",
+            [index],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_loop_fetches_marks_denied_features_and_goes_offline_and_back() {
+    let (_path, db) = test_db("loop");
+    let node = Arc::new(MemoryNode::new());
+    let hub = Arc::new(Hub::new());
+    let task = spawn_poll(&node, &hub, &db, Allowed::all(), false);
+    let v = wait_for(&hub, "connected", |v| v.state == State::Connected).await;
+    assert_eq!(v.node.as_ref().unwrap().alias, "fake-node");
+    assert_eq!(v.channels.as_ref().unwrap().len(), 3);
+    assert!(v.closed.is_none());
+    assert_eq!(v.unavailable[0].feature, "closed");
+    assert!(v.last_contact.is_some() && v.error.is_none());
+    let summary = v.history.expect("a history summary");
+    assert_eq!((summary.payments, summary.invoices), (0, 0));
+
+    // The node goes away: offline, with the last data kept and a retry time.
+    *locked(&node.info) = Err(NodeError::Unreachable("tor: host unreachable".into()));
+    let v = wait_for(&hub, "offline", |v| v.state == State::Offline).await;
+    assert_eq!(v.error.as_deref(), Some("tor: host unreachable"));
+    assert!(v.retry_at.is_some() && v.channels.is_some());
+
+    // And back: connected again, the error gone.
+    *locked(&node.info) = Ok(demo_node().info);
+    let v = wait_for(&hub, "connected again", |v| v.state == State::Connected).await;
+    assert!(v.error.is_none() && v.retry_at.is_none());
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_subset_macaroon_skips_the_calls_it_does_not_allow() {
+    use crate::testing::fake_lnd::{bake, uri_ops};
+    let allowed = macaroon::check(&bake(
+        &uri_ops(&[macaroon::GET_INFO, macaroon::CHANNEL_BALANCE]),
+        &[],
+    ))
+    .unwrap();
+    let node = Arc::new(MemoryNode::new());
+    let fetched = fetch_all(&node, allowed).await.unwrap();
+    assert_eq!(
+        node.calls.load(Ordering::SeqCst),
+        2,
+        "only GetInfo and ChannelBalance are called"
+    );
+    assert!(fetched.balance.is_some() && fetched.channels.is_none());
+    let features: Vec<_> = fetched.unavailable.iter().map(|u| u.feature).collect();
+    assert_eq!(features, ["channels", "pending", "closed"]);
+    assert!(
+        fetched.unavailable[0]
+            .reason
+            .contains("doesn't allow ListChannels")
+    );
+}
+
+/// A macaroon baked for the first five calls: channels as before, no payment or invoice
+/// is asked for, and both lists say which call is missing.
+#[tokio::test]
+async fn a_five_call_macaroon_reads_no_payments_and_says_so() {
+    use crate::testing::fake_lnd::{bake, uri_ops};
+    let allowed = macaroon::check(&bake(&uri_ops(&macaroon::CALLS[..5]), &[])).unwrap();
+    let (_path, db) = test_db("five");
+    let node = Arc::new(MemoryNode::new());
+    locked(&node.payments).push(payment(1, PaymentStatus::Succeeded));
+    let hub = Arc::new(Hub::new());
+    let task = spawn_poll(&node, &hub, &db, allowed, false);
+    let v = wait_for(&hub, "connected", |v| v.state == State::Connected).await;
+    task.abort();
+    assert!(node.pages().is_empty(), "no ListPayments / ListInvoices");
+    assert!(v.history.is_none() && v.channels.is_some());
+    let missing: Vec<_> = v
+        .unavailable
+        .iter()
+        .filter(|u| u.feature == "payments" || u.feature == "invoices")
+        .map(|u| u.reason.as_str())
+        .collect();
+    assert_eq!(missing.len(), 2);
+    assert!(
+        missing[0].contains("doesn't allow ListPayments"),
+        "{missing:?}"
+    );
+    assert!(
+        missing[1].contains("doesn't allow ListInvoices"),
+        "{missing:?}"
+    );
+    assert_eq!(rows(&db, "ln_payments"), 0);
+}
+
+#[tokio::test]
+async fn a_denied_get_info_or_a_refused_macaroon_is_refused() {
+    let (_path, db) = test_db("refused");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.info) = Err(NodeError::Denied("permission denied".into()));
+    let hub = Arc::new(Hub::new());
+    let task = spawn_poll(&node, &hub, &db, Allowed::all(), false);
+    let v = wait_for(&hub, "refused", |v| v.state == State::Refused).await;
+    assert!(v.error.unwrap().contains(macaroon::BAKE_COMMAND));
+    task.abort();
+}
+
+/// The first sync over several rounds: the newest page first (reversed from offset 0),
+/// then older pages before the lowest stored index until a short page; then new entries
+/// after the highest. Progress shows while loading.
+#[tokio::test]
+async fn the_first_sync_pages_back_across_rounds_then_forwards() {
+    let (_path, db) = test_db("first_sync");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.payments) = (1..=23)
+        .map(|i| payment(i, PaymentStatus::Succeeded))
+        .collect();
+    *locked(&node.invoices) = (1..=3)
+        .map(|i| invoice(i, InvoiceStatus::Settled))
+        .collect();
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 1_000);
+    // Round 1: 5 pages of 5 payments budget — 4 full pages + the short last one = all 23.
+    let one = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let back: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(k, _)| *k == "payments")
+        .map(|(_, p)| (p.offset, p.reversed))
+        .collect();
+    assert_eq!(
+        back,
+        [(0, true), (19, true), (14, true), (9, true), (4, true)]
+    );
+    let summary = one.summary.unwrap();
+    assert_eq!((summary.payments, summary.invoices), (23, 3));
+    assert!(!one.more && !summary.loading, "the beginning was reached");
+    assert_eq!(one.latest.len(), 3);
+    // New payments come: the next round asks after the highest index, forwards.
+    locked(&node.payments).extend((24..=26).map(|i| payment(i, PaymentStatus::Succeeded)));
+    locked(&node.pages).clear();
+    let two = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(
+        node.pages()[0],
+        (
+            "payments",
+            PageRequest {
+                offset: 23,
+                max: 5,
+                reversed: false
+            }
+        )
+    );
+    assert_eq!(two.summary.unwrap().payments, 26);
+    assert_eq!(rows(&db, "ln_payments"), 26);
+}
+
+/// More than a round's budget: the round stops with `more` (the loop comes back soon) and
+/// the view says it is still loading; the next rounds finish it.
+#[tokio::test]
+async fn a_long_history_takes_several_rounds_and_says_loading() {
+    let (_path, db) = test_db("long");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.payments) = (1..=60)
+        .map(|i| payment(i, PaymentStatus::Succeeded))
+        .collect();
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 1_000);
+    let first = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert!(first.more && first.summary.as_ref().unwrap().loading);
+    assert_eq!(first.summary.unwrap().payments, 25);
+    let mut rounds = 1;
+    loop {
+        let s = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+            .await
+            .unwrap();
+        rounds += 1;
+        if !s.more {
+            assert_eq!(s.summary.unwrap().payments, 60);
+            break;
+        }
+    }
+    assert_eq!(rounds, 3);
+}
+
+/// In flight → succeeded, open → settled: the re-read of unfinished entries picks the
+/// change up in place, starting from the lowest unfinished index.
+#[tokio::test]
+async fn unfinished_entries_are_read_again_until_final() {
+    let (_path, db) = test_db("reread");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.payments) = (1..=12)
+        .map(|i| {
+            let status = if i == 3 {
+                PaymentStatus::InFlight
+            } else {
+                PaymentStatus::Succeeded
+            };
+            payment(i, status)
+        })
+        .collect();
+    *locked(&node.invoices) = vec![
+        invoice(1, InvoiceStatus::Settled),
+        invoice(2, InvoiceStatus::Open),
+    ];
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 1_000);
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let status = |table: &str, idx: u64| -> String {
+        locked(&db)
+            .query_row(
+                &format!("SELECT status FROM {table} WHERE idx = ?1"),
+                [idx],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(status("ln_payments", 3), "in_flight");
+    assert_eq!(status("ln_invoices", 2), "open");
+    // The node finishes them.
+    locked(&node.payments)[2].status = PaymentStatus::Succeeded;
+    {
+        let mut invoices = locked(&node.invoices);
+        invoices[1].status = InvoiceStatus::Settled;
+        invoices[1].settled = Some(T0 + 99);
+    }
+    locked(&node.pages).clear();
+    let synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert!(
+        node.pages().contains(&(
+            "payments",
+            PageRequest {
+                offset: 2,
+                max: 5,
+                reversed: false
+            }
+        )),
+        "re-read from just before the lowest unfinished: {:?}",
+        node.pages()
+    );
+    assert_eq!(status("ln_payments", 3), "succeeded");
+    assert_eq!(status("ln_invoices", 2), "settled");
+    assert!(
+        synced
+            .latest
+            .iter()
+            .any(|m| m.kind == "received" && m.time == T0 + 99)
+    );
+    // Nothing unfinished: the next round re-reads nothing.
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let pages = node.pages();
+    assert!(
+        !pages.iter().any(|(k, p)| *k == "payments" && p.offset < 12)
+            && !pages.iter().any(|(k, p)| *k == "invoices" && p.offset < 2),
+        "only the forward pages after the highest index: {pages:?}"
+    );
+}
+
+/// LND stores an accepted hold invoice as `Open`: expiry doesn't stop its later settlement
+/// from being synchronized and shown as received.
+#[tokio::test]
+async fn an_expired_accepted_hold_invoice_is_reread_when_settled() {
+    let (_path, db) = test_db("expired_accepted_settled");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = vec![expired_open_invoice(1)];
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 1_000);
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(invoice_status(&db, 1), "open");
+
+    // ACCEPTED -> SETTLED at the same add index, after the invoice's expiry.
+    {
+        let mut invoices = locked(&node.invoices);
+        invoices[0].status = InvoiceStatus::Settled;
+        invoices[0].settled = Some(T0 + 7_200);
+    }
+    let synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(invoice_status(&db, 1), "settled");
+    assert!(
+        synced
+            .latest
+            .iter()
+            .any(|m| m.kind == "received" && m.time == T0 + 7_200)
+    );
+}
+
+/// The canceled counterpart: an expired accepted hold invoice reaches its terminal state too.
+#[tokio::test]
+async fn an_expired_accepted_hold_invoice_is_reread_when_canceled() {
+    let (_path, db) = test_db("expired_accepted_canceled");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = vec![expired_open_invoice(1)];
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 1_000);
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(invoice_status(&db, 1), "open");
+
+    // ACCEPTED -> CANCELED at the same add index, with no newer invoice to fetch.
+    locked(&node.invoices)[0].status = InvoiceStatus::Canceled;
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(invoice_status(&db, 1), "canceled");
+}
+
+/// Ordinary expired invoices are also reread until LND reports CANCELED. With 27 of them and
+/// five-entry pages, one round rereads at most REREAD_PAGES pages; the next round finishes.
+#[tokio::test]
+async fn expired_open_invoices_finish_canceled_within_the_reread_budget() {
+    let (_path, db) = test_db("expired_reread_budget");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = (1..=27).map(expired_open_invoice).collect();
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 1_000);
+    let mut synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    while synced.more {
+        synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+            .await
+            .unwrap();
+    }
+    assert_eq!(rows(&db, "ln_invoices"), 27);
+    let invoice_pages = || {
+        node.pages()
+            .into_iter()
+            .filter(|(kind, _)| *kind == "invoices")
+            .map(|(_, page)| page)
+            .collect::<Vec<_>>()
+    };
+
+    for invoice in locked(&node.invoices).iter_mut() {
+        invoice.status = InvoiceStatus::Canceled;
+    }
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let pages = invoice_pages();
+    assert_eq!(
+        pages[0],
+        PageRequest {
+            offset: 27,
+            max: 5,
+            reversed: false
+        },
+        "the newer-entry page"
+    );
+    let reread = &pages[1..];
+    assert_eq!(reread.len(), history::REREAD_PAGES);
+    assert_eq!(
+        reread.iter().map(|p| p.offset).collect::<Vec<_>>(),
+        [0, 5, 10, 15, 20]
+    );
+    assert!(reread.iter().all(|p| p.max == 5 && !p.reversed));
+    let open: i64 = locked(&db)
+        .query_row(
+            "SELECT COUNT(*) FROM ln_invoices WHERE status = 'open'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(open, 2, "the remaining invoices wait for the next round");
+
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let pages = invoice_pages();
+    assert_eq!(
+        pages.iter().map(|p| p.offset).collect::<Vec<_>>(),
+        [27, 25],
+        "one newer-entry page and the final reread page"
+    );
+    let canceled: i64 = locked(&db)
+        .query_row(
+            "SELECT COUNT(*) FROM ln_invoices WHERE status = 'canceled'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(canceled, 27);
+}
+
+/// LND deletes canceled invoices. A checked reread page that proves an open invoice is gone
+/// finishes its stored row. It leaves the unfinished rotation; while it is the highest stored
+/// invoice, the separate canceled-top reread watches for native SQLite reusing its index.
+#[tokio::test]
+async fn a_deleted_open_invoice_is_canceled_and_not_reread_as_unfinished() {
+    let (_path, db) = test_db("deleted_invoice");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = vec![invoice(1, InvoiceStatus::Open)];
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 1_000);
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(invoice_status(&db, 1), "open");
+
+    locked(&node.invoices).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(invoice_status(&db, 1), "canceled");
+
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let invoice_pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "invoices")
+        .map(|(_, page)| page)
+        .collect();
+    assert_eq!(
+        invoice_pages,
+        [
+            PageRequest {
+                offset: 1,
+                max: 5,
+                reversed: false,
+            },
+            PageRequest {
+                offset: 2,
+                max: 25,
+                reversed: true,
+            },
+        ],
+        "the newer-entry page and the canceled-top reread, but no unfinished reread"
+    );
+}
+
+/// Native SQLite can reuse the highest deleted invoice index. The replacement has a different
+/// payment hash, so it must replace the canceled row and appear as a received payment.
+#[tokio::test]
+async fn a_reused_highest_invoice_index_is_discovered() {
+    let (_path, db) = test_db("reused_invoice_index");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = vec![
+        invoice(1, InvoiceStatus::Settled),
+        invoice(2, InvoiceStatus::Settled),
+        invoice(3, InvoiceStatus::Canceled),
+    ];
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 1_000);
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(invoice_status(&db, 3), "canceled");
+
+    let mut replacement = invoice(3, InvoiceStatus::Settled);
+    replacement.hash = format!("{:064x}", 9_999);
+    replacement.amount_msat = 123_456;
+    replacement.created = T0 + 10;
+    replacement.settled = Some(T0 + 11);
+    replacement.memo = Some("replacement invoice".into());
+    {
+        let mut invoices = locked(&node.invoices);
+        invoices.retain(|invoice| invoice.index != 3);
+        invoices.push(replacement.clone());
+    }
+    locked(&node.pages).clear();
+    let synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let invoice_pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "invoices")
+        .map(|(_, page)| page)
+        .collect();
+    assert_eq!(
+        invoice_pages,
+        [
+            PageRequest {
+                offset: 3,
+                max: 5,
+                reversed: false,
+            },
+            PageRequest {
+                offset: 4,
+                max: 25,
+                reversed: true,
+            },
+        ],
+        "the canceled top causes one reversed reread that includes index 3",
+    );
+
+    let stored: (String, String, u64, Option<i64>) = locked(&db)
+        .query_row(
+            "SELECT payment_hash, status, amount_msat, settled FROM ln_invoices WHERE idx = 3",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        stored,
+        (
+            replacement.hash.clone(),
+            "settled".into(),
+            replacement.amount_msat,
+            replacement.settled,
+        ),
+        "invoice pages requested after reuse: {:?}",
+        node.pages(),
+    );
+    let history_page = store::list(
+        &locked(&db),
+        &pubkey,
+        &store::ListQuery {
+            filter: store::Filter::Received,
+            cursor: None,
+            limit: 100,
+            failed: false,
+        },
+    )
+    .unwrap();
+    assert!(history_page.rows.iter().any(|movement| {
+        movement.amount_msat == replacement.amount_msat && movement.memo == replacement.memo
+    }));
+    assert!(synced.latest.iter().any(|movement| {
+        movement.kind == "received"
+            && movement.amount_msat == replacement.amount_msat
+            && movement.memo == replacement.memo
+    }));
+
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let invoice_pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "invoices")
+        .map(|(_, page)| page)
+        .collect();
+    assert_eq!(
+        invoice_pages,
+        [PageRequest {
+            offset: 3,
+            max: 5,
+            reversed: false,
+        }],
+        "a settled top has no canceled-top reread",
+    );
+}
+
+/// The canceled-top page stays small even when the normal page is larger. Deleted indexes do
+/// not occupy that page: a reused index below 29 deleted canceled rows is still returned.
+#[tokio::test]
+async fn canceled_top_reread_is_small_and_skips_a_long_deleted_run() {
+    let (_path, db) = test_db("canceled_top_small_page");
+    let node = Arc::new(MemoryNode::new());
+    let mut initial: Vec<_> = (1..=3)
+        .map(|index| invoice(index, InvoiceStatus::Settled))
+        .collect();
+    initial.extend((4..=32).map(|index| invoice(index, InvoiceStatus::Canceled)));
+    *locked(&node.invoices) = initial;
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(50, 1_000);
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(invoice_status(&db, 32), "canceled");
+
+    // Deleting 4..=32 leaves 3 as the node's highest old id, so native SQLite reuses 4.
+    // The deleted run (29 rows) is longer than the 25-entry canceled-top page.
+    let mut replacement = invoice(4, InvoiceStatus::Settled);
+    replacement.hash = format!("{:064x}", 9_998);
+    replacement.amount_msat = 654_321;
+    replacement.created = T0 + 100;
+    replacement.settled = Some(T0 + 101);
+    replacement.memo = Some("below the deleted run".into());
+    *locked(&node.invoices) = vec![
+        invoice(1, InvoiceStatus::Settled),
+        invoice(2, InvoiceStatus::Settled),
+        invoice(3, InvoiceStatus::Settled),
+        replacement.clone(),
+    ];
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+
+    let invoice_pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "invoices")
+        .map(|(_, page)| page)
+        .collect();
+    assert_eq!(
+        invoice_pages,
+        [
+            PageRequest {
+                offset: 32,
+                max: 50,
+                reversed: false,
+            },
+            PageRequest {
+                offset: 33,
+                max: 25,
+                reversed: true,
+            },
+        ],
+        "the fixed small page skips the deleted run and includes the reused index",
+    );
+    let stored: (String, String, u64) = locked(&db)
+        .query_row(
+            "SELECT payment_hash, status, amount_msat FROM ln_invoices WHERE idx = 4",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        stored,
+        (replacement.hash, "settled".into(), replacement.amount_msat),
+    );
+}
+
+/// An open top is covered by the ordinary unfinished reread, not the canceled-top reread.
+#[tokio::test]
+async fn an_open_top_invoice_has_no_canceled_top_reread() {
+    let (_path, db) = test_db("open_top_invoice");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = vec![invoice(1, InvoiceStatus::Open)];
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 1_000);
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    locked(&node.pages).clear();
+
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let invoice_pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "invoices")
+        .map(|(_, page)| page)
+        .collect();
+    assert_eq!(
+        invoice_pages,
+        [
+            PageRequest {
+                offset: 1,
+                max: 5,
+                reversed: false,
+            },
+            PageRequest {
+                offset: 0,
+                max: 5,
+                reversed: false,
+            },
+        ],
+        "only the newer page and the ordinary unfinished reread",
+    );
+}
+
+/// A full page proves absence only through its last returned index. With one-entry pages,
+/// the reread budget stops before invoice 7, which must stay open for the next round.
+#[tokio::test]
+async fn a_full_reread_page_leaves_invoices_beyond_its_last_index_open() {
+    let (_path, db) = test_db("full_reread_page");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = (1..=7).map(|i| invoice(i, InvoiceStatus::Open)).collect();
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(1, 1_000);
+    let mut synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    while synced.more {
+        synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+            .await
+            .unwrap();
+    }
+
+    locked(&node.invoices).retain(|invoice| invoice.index != 2);
+    state = SyncState::small(1, 1_000);
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(invoice_status(&db, 2), "canceled");
+    assert_eq!(invoice_status(&db, 7), "open");
+    let offsets: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "invoices")
+        .map(|(_, page)| page.offset)
+        .collect();
+    assert_eq!(offsets, [7, 0, 1, 3, 4, 5]);
+}
+
+/// A short page reaches the end of the node's list: every stored open invoice from the
+/// reread's first index onward that isn't in the page was deleted after cancellation.
+#[tokio::test]
+async fn a_short_reread_page_cancels_every_absent_open_invoice() {
+    let (_path, db) = test_db("short_reread_page");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = (1..=5).map(|i| invoice(i, InvoiceStatus::Open)).collect();
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 1_000);
+    let mut synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    while synced.more {
+        synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+            .await
+            .unwrap();
+    }
+
+    locked(&node.invoices).retain(|invoice| invoice.index == 1);
+    state = SyncState::small(5, 1_000);
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(invoice_status(&db, 1), "open");
+    for index in 2..=5 {
+        assert_eq!(invoice_status(&db, index), "canceled", "invoice {index}");
+    }
+    let offsets: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "invoices")
+        .map(|(_, page)| page.offset)
+        .collect();
+    assert_eq!(offsets, [5, 0]);
+}
+
+/// The row cap: the newest are kept, the older ones aren't fetched, the view says so.
+#[tokio::test]
+async fn the_row_cap_keeps_the_newest() {
+    let (_path, db) = test_db("cap");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.payments) = (1..=30)
+        .map(|i| payment(i, PaymentStatus::Succeeded))
+        .collect();
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 12);
+    let mut synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    while synced.more {
+        synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+            .await
+            .unwrap();
+    }
+    let summary = synced.summary.unwrap();
+    assert_eq!(summary.payments, 12);
+    assert!(summary.capped && !summary.loading);
+    let lowest: u64 = locked(&db)
+        .query_row("SELECT MIN(idx) FROM ln_payments", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(lowest, 19, "the newest 12: 19..=30");
+    // New ones still come; the oldest go to stay at the cap.
+    locked(&node.payments).extend((31..=33).map(|i| payment(i, PaymentStatus::Succeeded)));
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let (n, lowest): (u64, u64) = locked(&db)
+        .query_row("SELECT COUNT(*), MIN(idx) FROM ln_payments", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((n, lowest), (12, 22));
+}
+
+/// A node whose pages repeat the offset can't be paged safely: nothing is stored, and the
+/// list says why.
+#[tokio::test]
+async fn a_node_that_pages_otherwise_is_refused() {
+    let (_path, db) = test_db("bad_paging");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.payments) = (1..=8)
+        .map(|i| payment(i, PaymentStatus::Succeeded))
+        .collect();
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 1_000);
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(rows(&db, "ln_payments"), 8);
+    locked(&node.payments).extend((9..=20).map(|i| payment(i, PaymentStatus::Succeeded)));
+    node.bad_paging.store(true, Ordering::SeqCst);
+    let synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(rows(&db, "ln_payments"), 8, "nothing of the bad page");
+    let u = synced
+        .unavailable
+        .iter()
+        .find(|u| u.feature == "payments")
+        .expect("marked");
+    assert!(u.reason.contains("doesn't page the way"), "{}", u.reason);
+}
+
+/// The write gate reaches the DB: once the generation moved on (a config save, a rescan,
+/// Lock), the old task's writes are refused — checked under the DB lock.
+#[tokio::test]
+async fn a_stale_task_cannot_write_the_history() {
+    let (_path, db) = test_db("stale");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.payments) = vec![payment(1, PaymentStatus::Succeeded)];
+    let hub = Arc::new(Hub::new());
+    let old = hub.reset(State::Connecting);
+    let history = HistoryDb::new(Arc::clone(&db), Arc::clone(&hub), old);
+    let lightning = Lightning {
+        hub: Arc::clone(&hub),
+        task: None,
+        running: None,
+        suspended: false,
+        db: Arc::clone(&db),
+    };
+    drop(lightning); // every teardown must move the generation on, including Lock
+    let pubkey = demo_node().info.pubkey;
+    let synced = history::sync(
+        &node,
+        Allowed::all(),
+        &history,
+        &pubkey,
+        &mut SyncState::default(),
+    )
+    .await
+    .unwrap();
+    assert!(synced.summary.is_none());
+    assert_eq!(rows(&db, "ln_payments"), 0);
+    assert_eq!(store::node(&locked(&db)).unwrap(), None, "not even bound");
+}
+
+/// A different pubkey behind the configured node: the old node's rows go first.
+#[tokio::test]
+async fn another_node_behind_the_address_purges_the_old_rows() {
+    let (_path, db) = test_db("other_node");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.payments) = vec![payment(1, PaymentStatus::Succeeded)];
+    let hub = Arc::new(Hub::new());
+    let task = spawn_poll(&node, &hub, &db, Allowed::all(), false);
+    wait_for(&hub, "stored", |v| {
+        v.history.as_ref().is_some_and(|h| h.payments == 1)
+    })
+    .await;
+    task.abort();
+    let mut other = demo_node().info;
+    other.pubkey = format!("03{}", "e".repeat(64));
+    *locked(&node.info) = Ok(other.clone());
+    *locked(&node.payments) = vec![payment(7, PaymentStatus::Failed)];
+    let task = spawn_poll(&node, &hub, &db, Allowed::all(), false);
+    let v = wait_for(&hub, "the other node", |v| {
+        v.node.as_ref().is_some_and(|n| n.pubkey == other.pubkey) && v.history.is_some()
+    })
+    .await;
+    task.abort();
+    assert_eq!(v.history.unwrap().payments, 1);
+    let idx: u64 = locked(&db)
+        .query_row("SELECT idx FROM ln_payments", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(idx, 7, "only the new node's");
+    assert_eq!(store::node(&locked(&db)).unwrap(), Some(other.pubkey));
+}
+
+/// A rescan from scratch: the new task forgets the history first, then fetches it again.
+#[tokio::test]
+async fn a_fresh_task_forgets_then_refetches() {
+    let (_path, db) = test_db("fresh");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.payments) = (1..=3)
+        .map(|i| payment(i, PaymentStatus::Succeeded))
+        .collect();
+    let hub = Arc::new(Hub::new());
+    let task = spawn_poll(&node, &hub, &db, Allowed::all(), false);
+    wait_for(&hub, "stored", |v| {
+        v.history.as_ref().is_some_and(|h| h.payments == 3)
+    })
+    .await;
+    task.abort();
+    // The node lost payment 2 meanwhile (e.g. deleted there): only a rescan notices.
+    locked(&node.payments).remove(1);
+    locked(&node.pages).clear();
+    let task = spawn_poll(&node, &hub, &db, Allowed::all(), true);
+    wait_for(&hub, "refetched", |v| {
+        v.history.as_ref().is_some_and(|h| h.payments == 2)
+    })
+    .await;
+    task.abort();
+    assert_eq!(
+        node.pages()[0].1,
+        PageRequest {
+            offset: 0,
+            max: history::PAGE_MAX,
+            reversed: true
+        }
+    );
+    assert_eq!(rows(&db, "ln_payments"), 2);
+}
+
+/// D50: invoices stored before their route hints were recorded (NULL, schema v12) stay
+/// unknown — settled ones are never re-read — until a rescan from scratch refetches them;
+/// then every one is known. The channel txs learn the publicity of the open channels.
+#[tokio::test]
+async fn a_rescan_fills_in_the_invoices_route_hints() {
+    let (_path, db) = test_db("hints");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = (1..=3)
+        .map(|i| Invoice {
+            route_hints: u32::try_from(i - 1).unwrap(),
+            ..invoice(i, InvoiceStatus::Settled)
+        })
+        .collect();
+    let hub = Arc::new(Hub::new());
+    let task = spawn_poll(&node, &hub, &db, Allowed::all(), false);
+    wait_for(&hub, "stored", |v| {
+        v.history.as_ref().is_some_and(|h| h.invoices == 3)
+    })
+    .await;
+    task.abort();
+    let pubkey = demo_node().info.pubkey;
+    let hints = |db: &Arc<Mutex<Connection>>| store::invoice_hints(&locked(db), &pubkey).unwrap();
+    assert_eq!((hints(&db).with_hints, hints(&db).unchecked), (2, 0));
+    // As an older build left them.
+    locked(&db)
+        .execute("UPDATE ln_invoices SET route_hints = NULL", [])
+        .unwrap();
+    assert_eq!(hints(&db).unchecked, 3);
+    let task = spawn_poll(&node, &hub, &db, Allowed::all(), false);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    task.abort();
+    assert_eq!(hints(&db).unchecked, 3, "settled invoices aren't re-read");
+    let task = spawn_poll(&node, &hub, &db, Allowed::all(), true);
+    for _ in 0..1000 {
+        if hints(&db).unchecked == 0 && hints(&db).with_hints == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    task.abort();
+    assert_eq!((hints(&db).with_hints, hints(&db).unchecked), (2, 0));
+    let channels = crate::lightning::channels::index(&locked(&db)).unwrap();
+    for c in demo_node().channels {
+        assert_eq!(channels.public(&c.channel_point), Some(!c.private));
+    }
+}
+
+/// The write gate: after a reset, an older generation's update is dropped.
+#[test]
+fn a_stale_generation_cannot_publish() {
+    let hub = Hub::new();
+    let old = hub.reset(State::Connecting);
+    let rx = hub.subscribe();
+    let new = hub.reset(State::NotConfigured);
+    let version = *rx.borrow();
+    hub.update(old, |v| v.state = State::Connected);
+    assert_eq!(hub.view().state, State::NotConfigured);
+    assert_eq!(*rx.borrow(), version, "no new version");
+    hub.update(new, |v| v.state = State::Offline);
+    assert_eq!(hub.view().state, State::Offline);
+    assert_eq!(*rx.borrow(), version + 1);
+    // regenerate: a new generation, the view kept.
+    let newer = hub.regenerate();
+    assert!(!hub.is_current(new) && hub.is_current(newer));
+    assert_eq!(hub.view().state, State::Offline);
+}
+
+/// A refresh that changes only `last_contact` publishes no new version.
+#[test]
+fn last_contact_alone_does_not_nudge_the_page() {
+    let hub = Hub::new();
+    let g = hub.reset(State::Connecting);
+    hub.update(g, |v| v.state = State::Connected);
+    let version = hub.view().version;
+    hub.update(g, |v| v.last_contact = Some(1));
+    assert_eq!(hub.view().version, version);
+    assert_eq!(hub.view().last_contact, Some(1));
+}

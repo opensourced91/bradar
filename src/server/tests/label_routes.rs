@@ -1,0 +1,809 @@
+//! The labels' routes: saving, inheriting and searching labels, export and import, their guards and bounds.
+
+use super::*;
+
+/// The list (as JSON) for a label search `q` (and no other filter).
+async fn search(state: &Arc<AppState>, jar: &Creds, q: Option<&str>) -> Value {
+    let p = TxListParams {
+        q: q.map(str::to_string),
+        ..params(None, None, None)
+    };
+    serde_json::to_value(body(state, jar, p).await.ok().unwrap()).unwrap()
+}
+
+/// The label JSON of the row for `txid` in a list.
+fn row_label<'a>(list: &'a Value, txid: &str) -> &'a Value {
+    let items = list["items"].as_array().unwrap();
+    &items.iter().find(|t| t["txid"] == txid).unwrap()["label"]
+}
+
+// Save, sanitize, show (rows, coins, detail, receive), inherit, search, refuse what isn't
+// yours, and the lock.
+#[tokio::test]
+async fn labels_are_saved_shown_inherited_and_searched() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let path = TempPath::db("main_labels");
+    let (state, jar) = unlocked(demo_config(node.proxy()), &path);
+    wait_view(&state, "live", |v| v.phase == "live").await;
+    let data = fake::demo_chain();
+    let seg = fake::segwit_descriptor();
+    let txid_paying = |chain, index| {
+        data.outpoint_paying(&fake::address(&seg, chain, index))
+            .unwrap()
+            .txid
+            .to_string()
+    };
+    let (spend, salary) = (txid_paying(1, 0), txid_paying(0, 1));
+    let salary_addr = fake::address(&seg, 0, 1).to_string();
+    let change = format!("{spend}:1");
+
+    assert_eq!(
+        put_label(
+            &state,
+            &jar,
+            "tx",
+            &spend.to_uppercase(),
+            " Rent split\n— October "
+        )
+        .await,
+        Ok(Some("Rent split — October".into())),
+        "sanitized, txid canonicalized"
+    );
+    put_label(&state, &jar, "addr", &salary_addr, "Salary")
+        .await
+        .unwrap();
+    put_label(&state, &jar, "output", &change, "Change from rent")
+        .await
+        .unwrap();
+    let hostile = put_label(
+        &state,
+        &jar,
+        "tx",
+        &txid_paying(0, 3),
+        "<img src=x onerror=alert(1)>\u{202E}gpj.exe",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        hostile.as_deref(),
+        Some("<img src=x onerror=alert(1)>gpj.exe"),
+        "bidi gone"
+    );
+    // Not yours / not editable / malformed.
+    for (kind, reference, want) in [
+        ("tx", "ab".repeat(32), StatusCode::NOT_FOUND),
+        ("output", format!("{spend}:0"), StatusCode::NOT_FOUND), // the payee's coin
+        (
+            "addr",
+            fake::foreign_address(0xaa).to_string(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "addr",
+            fake::address(&seg, 0, 40).to_string(),
+            StatusCode::NOT_FOUND,
+        ), // past the gap
+        ("xpub", fake::TEST_XPUB.to_string(), StatusCode::BAD_REQUEST),
+        ("tx", "nope".to_string(), StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(
+            put_label(&state, &jar, kind, &reference, "x").await,
+            Err(want),
+            "{kind} {reference}"
+        );
+    }
+
+    // Activity rows: own label, inherited from the receiving address, none.
+    let all = search(&state, &jar, None).await;
+    assert_eq!(
+        row_label(&all, &spend),
+        &json!({ "text": "Rent split — October", "inherited": false })
+    );
+    assert_eq!(
+        row_label(&all, &salary),
+        &json!({ "text": "Salary", "inherited": true })
+    );
+    assert_eq!(row_label(&all, &txid_paying(0, 0)), &Value::Null);
+    assert!(all.get("match_count").is_none(), "no search, no count");
+    // Search: case-insensitive, through inherited and coin labels; with a count.
+    let hit = search(&state, &jar, Some("SALARY")).await;
+    let ids: Vec<&str> = hit["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["txid"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        (ids, hit["match_count"].as_u64()),
+        (vec![salary.as_str()], Some(1))
+    );
+    let hit = search(&state, &jar, Some("from rent")).await;
+    assert_eq!(
+        hit["match_count"].as_u64(),
+        Some(1),
+        "a coin label finds its tx"
+    );
+    let none = search(&state, &jar, Some("zzz")).await;
+    assert_eq!(
+        (
+            none["items"].as_array().unwrap().len(),
+            none["match_count"].as_u64()
+        ),
+        (0, Some(0))
+    );
+    let long = TxListParams {
+        q: Some("x".repeat(256)),
+        ..params(None, None, None)
+    };
+    assert_eq!(
+        status(body(&state, &jar, long).await),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Detail: the tx label, and each of your rows' coin label (own, else address).
+    let d = any_detail_json(&state, &jar, &spend).await;
+    assert_eq!(d["labels"]["tx"], "Rent split — October");
+    assert_eq!(
+        d["labels"]["outputs"][1],
+        json!({ "text": "Change from rent", "from": "coin" })
+    );
+    assert_eq!(d["labels"]["outputs"][0], Value::Null, "the payee's output");
+    assert_eq!(
+        d["type"], "sent",
+        "the detail itself is unchanged (flattened)"
+    );
+
+    // Coins: own, else address, else transaction.
+    let coin_label = |p: &wallet::portfolio::Portfolio, txid: &str, vout: u32| {
+        let u = p
+            .utxos
+            .iter()
+            .find(|u| u.txid == txid && u.vout == vout)
+            .unwrap();
+        serde_json::to_value(&u.label).unwrap()
+    };
+    let p = portfolio_stored(State(Arc::clone(&state)), jar.clone())
+        .await
+        .ok()
+        .unwrap()
+        .0;
+    assert_eq!(
+        coin_label(&p, &spend, 1),
+        json!({ "text": "Change from rent", "from": "coin" })
+    );
+    assert_eq!(
+        coin_label(&p, &salary, 0),
+        json!({ "text": "Salary", "from": "address" })
+    );
+    put_label(&state, &jar, "output", &change, "  ")
+        .await
+        .unwrap(); // empty = remove
+    let p = portfolio_stored(State(Arc::clone(&state)), jar.clone())
+        .await
+        .ok()
+        .unwrap()
+        .0;
+    assert_eq!(
+        coin_label(&p, &spend, 1),
+        json!({ "text": "Rent split — October", "from": "transaction" })
+    );
+    let coins = |q: &str| {
+        let state = Arc::clone(&state);
+        let jar = jar.clone();
+        let q = q.to_string();
+        async move {
+            let Json(m) = server::routes::labels::search_coins(
+                State(state),
+                jar,
+                Ok(Query(serde_json::from_value(json!({ "q": q })).unwrap())),
+            )
+            .await
+            .ok()
+            .unwrap();
+            serde_json::to_value(&m).unwrap()["matches"].clone()
+        }
+    };
+    assert_eq!(coins("rent").await, json!([change]));
+    assert_eq!(coins("salary").await, json!([format!("{salary}:0")]));
+
+    // Receive: label the shown (unused) address; it comes back with it.
+    let seg_id = wallet::config::wallet_id(&seg).unwrap();
+    let shown = receive(&state, &jar, rparams(Some(&seg_id), None))
+        .await
+        .ok()
+        .unwrap();
+    assert_eq!(shown.label, None);
+    put_label(&state, &jar, "addr", &shown.address, "Alice — invoice 12")
+        .await
+        .unwrap();
+    let again = receive(&state, &jar, rparams(Some(&seg_id), None))
+        .await
+        .ok()
+        .unwrap();
+    assert_eq!(again.label.as_deref(), Some("Alice — invoice 12"));
+
+    // Counts, and what removing the segwit wallet would delete (nothing is deleted).
+    let Json(c) = server::routes::labels::counts(State(Arc::clone(&state)), jar.clone())
+        .await
+        .ok()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&c).unwrap(),
+        json!({ "total": 4, "transactions": 2, "coins": 0, "addresses": 2 })
+    );
+    let preview = server::routes::labels::forget_preview(
+        State(Arc::clone(&state)),
+        jar.clone(),
+        Ok(Query(
+            serde_json::from_value(json!({ "wallet": seg_id })).unwrap(),
+        )),
+    )
+    .await
+    .ok()
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&preview.0).unwrap(),
+        json!({ "transactions": 4, "labels": 4 })
+    );
+    let Json(c) = server::routes::labels::counts(State(Arc::clone(&state)), jar.clone())
+        .await
+        .ok()
+        .unwrap();
+    assert_eq!(c.total, 4);
+
+    // Locked: every label route answers 401.
+    lock_session(&state).await;
+    assert_eq!(
+        put_label(&state, &jar, "tx", &spend, "x").await,
+        Err(StatusCode::UNAUTHORIZED)
+    );
+    assert_eq!(
+        status(server::routes::labels::counts(State(Arc::clone(&state)), jar.clone()).await),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+/// `POST /api/labels/export` as the handler: (status, headers, body).
+async fn export(
+    state: &Arc<AppState>,
+    jar: &Creds,
+    pass: &str,
+    format: &str,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let body = serde_json::from_value(json!({ "passphrase": pass, "format": format })).unwrap();
+    match server::routes::labels::export(State(Arc::clone(state)), jar.clone(), Ok(Json(body)))
+        .await
+    {
+        Ok(r) => {
+            let (parts, body) = r.into_parts();
+            let bytes = axum::body::to_bytes(body, usize::MAX)
+                .await
+                .unwrap()
+                .to_vec();
+            (parts.status, parts.headers, bytes)
+        }
+        Err(AppError(code, _)) => (code, Default::default(), Vec::new()),
+    }
+}
+
+/// `POST /api/labels/import/confirm` as the handler: how many were imported, or the status.
+async fn confirm(state: &Arc<AppState>, jar: &Creds, token: &str) -> Result<u64, StatusCode> {
+    let body = serde_json::from_value(json!({ "token": token })).unwrap();
+    server::routes::labels::import_confirm(State(Arc::clone(state)), jar.clone(), Ok(Json(body)))
+        .await
+        .map(|Json(i)| {
+            serde_json::to_value(i).unwrap()["imported"]
+                .as_u64()
+                .unwrap()
+        })
+        .map_err(|AppError(code, _)| code)
+}
+
+// Export: passphrase required (wrong → 403), plain and age, a download that is never
+// cached; the age file decrypts with the passphrase to the same records. Import: preview
+// (counts, replacements), confirm once, refusals (no/wrong passphrase, too much scrypt
+// work, too many lines, too big), expiry, and a lock clears the pending import.
+#[tokio::test]
+async fn labels_export_and_import_round_trip() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let dir = TempPath::dir("main_labels_io");
+    let (state, jar, paths) = vault_session(&node, &dir).await;
+    let data = fake::demo_chain();
+    let seg = fake::segwit_descriptor();
+    let spend = data
+        .outpoint_paying(&fake::address(&seg, 1, 0))
+        .unwrap()
+        .txid
+        .to_string();
+    let salary_addr = fake::address(&seg, 0, 1).to_string();
+    put_label(&state, &jar, "tx", &spend, "Rent").await.unwrap();
+    put_label(&state, &jar, "addr", &salary_addr, "salary")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        export(&state, &jar, "wrong passphrase!", "age").await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        export(&state, &jar, PASS, "zip").await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let (code, headers, plain) = export(&state, &jar, PASS, "jsonl").await;
+    assert_eq!(code, StatusCode::OK);
+    let disposition = headers[header::CONTENT_DISPOSITION].to_str().unwrap();
+    assert!(
+        disposition.starts_with("attachment; filename=\"bradar-labels-")
+            && disposition.ends_with(".jsonl\""),
+        "{disposition}"
+    );
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    let records = labels::bip329::parse(&plain).unwrap().records;
+    assert_eq!(records.len(), 2);
+    let (code, headers, sealed) = export(&state, &jar, PASS, "age").await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(
+        headers[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .ends_with(".jsonl.age\"")
+    );
+    assert!(
+        labels::bip329::is_age(&sealed) && !sealed.windows(4).any(|w| w == b"Rent"),
+        "encrypted"
+    );
+    let opened = server::routes::labels::decrypt(PASS, &sealed).unwrap();
+    assert_eq!(labels::bip329::parse(&opened).unwrap().records, records);
+
+    // Remove both; nothing to export then.
+    put_label(&state, &jar, "tx", &spend, "").await.unwrap();
+    put_label(&state, &jar, "addr", &salary_addr, "")
+        .await
+        .unwrap();
+    assert_eq!(
+        export(&state, &jar, PASS, "jsonl").await.0,
+        StatusCode::CONFLICT
+    );
+
+    // Import the encrypted file back: passphrase needed and checked.
+    assert_eq!(
+        preview(&state, &jar, sealed.clone(), None)
+            .await
+            .unwrap_err()
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        preview(&state, &jar, sealed.clone(), Some("not it at all"))
+            .await
+            .unwrap_err()
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let p = preview(&state, &jar, sealed.clone(), Some(PASS))
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            p["new"].as_u64(),
+            p["replace"].as_u64(),
+            p["ignored"].as_u64()
+        ),
+        (Some(2), Some(0), Some(0))
+    );
+    let token = p["token"].as_str().unwrap().to_string();
+    assert_eq!(
+        confirm(&state, &jar, &"0".repeat(64)).await,
+        Err(StatusCode::NOT_FOUND)
+    );
+    assert_eq!(confirm(&state, &jar, &token).await, Ok(2));
+    assert_eq!(
+        confirm(&state, &jar, &token).await,
+        Err(StatusCode::NOT_FOUND),
+        "single use"
+    );
+    assert_eq!(
+        search(&state, &jar, Some("rent")).await["match_count"].as_u64(),
+        Some(1)
+    );
+
+    // A Sparrow-style plain file: a replacement, a long label, records that aren't yours.
+    let file = format!(
+        "{{\"type\":\"tx\",\"ref\":\"{spend}\",\"label\":\"Rent split with flatmates\"}}\n\
+         {{\"type\":\"addr\",\"ref\":\"{salary_addr}\",\"label\":\"salary\"}}\n\
+         {{\"type\":\"output\",\"ref\":\"{spend}:1\",\"label\":\"{}\",\"spendable\":false}}\n\
+         {{\"type\":\"tx\",\"ref\":\"{}\",\"label\":\"someone else's\"}}\n\
+         {{\"type\":\"pubkey\",\"ref\":\"{}\",\"label\":\"can't check\"}}\n\
+         {{\"type\":\"future\",\"ref\":\"x\",\"label\":\"unknown type\"}}\n",
+        "c".repeat(300),
+        "ab".repeat(32),
+        "02".repeat(33),
+    );
+    let p = preview(&state, &jar, file.clone().into_bytes(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        [
+            &p["new"],
+            &p["replace"],
+            &p["unchanged"],
+            &p["ignored"],
+            &p["shortened"]
+        ],
+        [&json!(1), &json!(1), &json!(1), &json!(3), &json!(1)]
+    );
+    assert_eq!(
+        p["replacements"],
+        json!([{ "type": "tx", "old": "Rent", "new": "Rent split with flatmates" }])
+    );
+    // Expired: 410, and gone.
+    locked(&state.unlocked)
+        .as_mut()
+        .unwrap()
+        .pending_import
+        .as_mut()
+        .unwrap()
+        .created = Instant::now() - server::routes::labels::IMPORT_TTL - Duration::from_secs(1);
+    let token = p["token"].as_str().unwrap();
+    assert_eq!(confirm(&state, &jar, token).await, Err(StatusCode::GONE));
+    assert_eq!(
+        confirm(&state, &jar, token).await,
+        Err(StatusCode::NOT_FOUND)
+    );
+
+    // Refusals.
+    let lines = format!("{{\"type\":\"tx\",\"ref\":\"{spend}\"}}\n")
+        .repeat(labels::bip329::MAX_IMPORT_LINES + 1);
+    let (code, why) = preview(&state, &jar, lines.into_bytes(), None)
+        .await
+        .unwrap_err();
+    assert!(
+        code == StatusCode::BAD_REQUEST && why.contains("too many lines"),
+        "{why}"
+    );
+    let (code, why) = preview(&state, &jar, b"{\"type\":\"tx\"\n".to_vec(), None)
+        .await
+        .unwrap_err();
+    assert!(
+        code == StatusCode::BAD_REQUEST && why.starts_with("line 1"),
+        "{why}"
+    );
+    let too_big = vec![b' '; labels::bip329::MAX_IMPORT_BYTES + 1];
+    assert_eq!(
+        preview(&state, &jar, too_big, None).await.unwrap_err().0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    let text = String::from_utf8_lossy(&sealed).into_owned();
+    let stanza = text.lines().find(|l| l.starts_with("-> scrypt ")).unwrap();
+    let heavy = stanza.replace(
+        &format!(" {}", server::routes::labels::EXPORT_WORK_FACTOR),
+        " 24",
+    );
+    let at = text.find(stanza).unwrap();
+    let mut hostile = sealed.clone();
+    hostile.splice(at..at + stanza.len(), heavy.bytes());
+    let (code, why) = preview(&state, &jar, hostile, Some(PASS))
+        .await
+        .unwrap_err();
+    assert!(
+        code == StatusCode::BAD_REQUEST && why.contains("2^24"),
+        "{why}"
+    );
+
+    // A pending import ends with the session (Lock): after a new unlock its token is dead.
+    let p = preview(&state, &jar, file.into_bytes(), None)
+        .await
+        .unwrap();
+    let token = p["token"].as_str().unwrap().to_string();
+    lock_session(&state).await;
+    assert_eq!(
+        confirm(&state, &jar, &token).await,
+        Err(StatusCode::UNAUTHORIZED)
+    );
+    let (config, db) = tokio::task::spawn_blocking(move || storage::access::open(&paths, PASS))
+        .await
+        .unwrap()
+        .ok()
+        .unwrap();
+    let jar = test_session(&state, config, db);
+    assert_eq!(
+        confirm(&state, &jar, &token).await,
+        Err(StatusCode::NOT_FOUND)
+    );
+    lock_session(&state).await;
+}
+
+/// Origin changes count as import details, including records without a label, and round-trip.
+#[tokio::test]
+async fn label_import_applies_and_exports_origin_only_changes() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let dir = TempPath::dir("main_labels_origins");
+    let (state, jar, _paths) = vault_session(&node, &dir).await;
+    let data = fake::demo_chain();
+    let seg = fake::segwit_descriptor();
+    let spend = data
+        .outpoint_paying(&fake::address(&seg, 1, 0))
+        .unwrap()
+        .txid
+        .to_string();
+    let salary_addr = fake::address(&seg, 0, 1).to_string();
+    put_label(&state, &jar, "tx", &spend, "Rent").await.unwrap();
+    put_label(&state, &jar, "addr", &salary_addr, "salary")
+        .await
+        .unwrap();
+    let tx_origin = "wpkh([01020304/84'/0'/0'])";
+    let addr_origin = "wpkh([05060708/84'/0'/0'])";
+    let file = format!(
+        "{{\"type\":\"tx\",\"ref\":\"{spend}\",\"label\":\"Rent\",\"origin\":\"{tx_origin}\"}}\n\
+         {{\"type\":\"addr\",\"ref\":\"{salary_addr}\",\"origin\":\"{addr_origin}\"}}\n"
+    );
+
+    let p = preview(&state, &jar, file.into_bytes(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        [
+            &p["new"],
+            &p["replace"],
+            &p["details"],
+            &p["unchanged"],
+            &p["ignored"]
+        ],
+        [&json!(0), &json!(0), &json!(2), &json!(0), &json!(0)]
+    );
+    let token = p["token"].as_str().unwrap();
+    assert_eq!(confirm(&state, &jar, token).await, Ok(2));
+
+    let (code, _headers, plain) = export(&state, &jar, PASS, "jsonl").await;
+    assert_eq!(code, StatusCode::OK);
+    let records = labels::bip329::parse(&plain).unwrap().records;
+    for (kind, reference, label, origin) in [
+        (labels::LabelType::Tx, &spend, "Rent", tx_origin),
+        (labels::LabelType::Addr, &salary_addr, "salary", addr_origin),
+    ] {
+        let record = records
+            .iter()
+            .find(|r| r.kind == kind && r.reference == *reference)
+            .unwrap();
+        assert_eq!(record.label.as_deref(), Some(label));
+        assert_eq!(record.origin.as_deref(), Some(origin));
+    }
+    lock_session(&state).await;
+}
+
+/// `POST /api/labels/import/confirm` as the handler: the whole `{ imported, dropped }`.
+async fn confirm_outcome(
+    state: &Arc<AppState>,
+    jar: &Creds,
+    token: &str,
+) -> Result<Value, StatusCode> {
+    let body = serde_json::from_value(json!({ "token": token })).unwrap();
+    server::routes::labels::import_confirm(State(Arc::clone(state)), jar.clone(), Ok(Json(body)))
+        .await
+        .map(|Json(i)| serde_json::to_value(i).unwrap())
+        .map_err(|AppError(code, _)| code)
+}
+
+// A labels import previewed before a wallet is removed in Settings must not bring that
+// wallet's labels back. (a) A successful config save drops the waiting import (404 at its
+// confirm). (b) Even an import that survived (put back by hand here) is checked again at
+// the confirm: the removed wallet's records are dropped, counted, and never written. A
+// confirm while the KDF slot is busy is refused (429) and keeps the import.
+#[tokio::test]
+async fn an_import_confirmed_after_a_wallet_removal_never_resurrects_its_labels() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let dir = TempPath::dir("main_labels_stale_import");
+    let (state, jar, _paths) = vault_session(&node, &dir).await;
+    let data = fake::demo_chain();
+    let (seg, tap) = (fake::segwit_descriptor(), fake::taproot_descriptor());
+    let spend = data
+        .outpoint_paying(&fake::address(&seg, 1, 0))
+        .unwrap()
+        .txid
+        .to_string();
+    let tap_funding = data
+        .outpoint_paying(&fake::address(&tap, 0, 2))
+        .unwrap()
+        .txid
+        .to_string();
+    let line = |kind: &str, reference: &str| {
+        format!("{{\"type\":\"{kind}\",\"ref\":\"{reference}\",\"label\":\"imported\"}}\n")
+    };
+    let file = [
+        line("tx", &spend),
+        line("output", &format!("{spend}:1")),
+        line("addr", &fake::address(&seg, 0, 1).to_string()),
+        line("addr", &fake::address(&tap, 0, 2).to_string()),
+        line("tx", &tap_funding),
+    ]
+    .concat()
+    .into_bytes();
+    let taproot_only = |pass: &str| {
+        let cfg = demo_config(node.proxy());
+        ConfigPayload {
+            passphrase: pass.into(),
+            wallets: vec![cfg.wallets[1].clone()],
+            tor_proxy: cfg.tor_proxy,
+            electrum_onion: cfg.electrum_onion,
+            electrum_port: cfg.electrum_port,
+            gap_limit: cfg.gap_limit,
+            auto_lock_minutes: cfg.auto_lock_minutes,
+            dust_threshold_sats: cfg.dust_threshold_sats,
+            check_next_spends: cfg.check_next_spends,
+            lightning: None,
+        }
+    };
+    let token_of = |p: &Value| p["token"].as_str().unwrap().to_string();
+
+    // Busy KDF slot: 429, and the import is still there afterwards.
+    let p = preview(&state, &jar, file.clone(), None).await.unwrap();
+    assert_eq!(p["new"].as_u64(), Some(5), "all five are yours now");
+    let held = kdf_permit(&state).ok().unwrap();
+    assert_eq!(
+        confirm_outcome(&state, &jar, &token_of(&p)).await,
+        Err(StatusCode::TOO_MANY_REQUESTS)
+    );
+    drop(held);
+    assert!(
+        locked(&state.unlocked)
+            .as_ref()
+            .unwrap()
+            .pending_import
+            .is_some()
+    );
+
+    // (a) Removing the segwit wallet drops the waiting import.
+    let wrong = save_config(
+        State(Arc::clone(&state)),
+        jar.clone(),
+        Json(taproot_only("wrong passphrase!")),
+    )
+    .await;
+    assert_eq!(status(wrong), StatusCode::FORBIDDEN);
+    assert!(
+        locked(&state.unlocked)
+            .as_ref()
+            .unwrap()
+            .pending_import
+            .is_some(),
+        "a failed save keeps it"
+    );
+    let saved = save_config(
+        State(Arc::clone(&state)),
+        jar.clone(),
+        Json(taproot_only(PASS)),
+    )
+    .await;
+    assert_eq!(status(saved), StatusCode::OK);
+    assert_eq!(
+        confirm_outcome(&state, &jar, &token_of(&p)).await,
+        Err(StatusCode::NOT_FOUND)
+    );
+    assert_eq!(
+        serde_json::to_value(
+            server::routes::labels::counts(State(Arc::clone(&state)), jar.clone())
+                .await
+                .ok()
+                .unwrap()
+                .0
+        )
+        .unwrap()["total"],
+        0
+    );
+
+    // (b) Put both wallets back, preview again, then remove segwit with the import held
+    // aside (as if (a) had missed it) and put it back before the confirm.
+    let both = {
+        let cfg = demo_config(node.proxy());
+        ConfigPayload {
+            wallets: cfg.wallets.clone(),
+            ..taproot_only(PASS)
+        }
+    };
+    assert_eq!(
+        status(save_config(State(Arc::clone(&state)), jar.clone(), Json(both)).await),
+        StatusCode::OK
+    );
+    wait_view(&state, "segwit synced again", |v| v.phase == "live").await;
+    let p = preview(&state, &jar, file, None).await.unwrap();
+    assert_eq!(p["new"].as_u64(), Some(5));
+    let aside = locked(&state.unlocked)
+        .as_mut()
+        .unwrap()
+        .pending_import
+        .take();
+    assert_eq!(
+        status(
+            save_config(
+                State(Arc::clone(&state)),
+                jar.clone(),
+                Json(taproot_only(PASS))
+            )
+            .await
+        ),
+        StatusCode::OK
+    );
+    locked(&state.unlocked).as_mut().unwrap().pending_import = aside;
+    assert_eq!(
+        confirm_outcome(&state, &jar, &token_of(&p)).await,
+        Ok(json!({ "imported": 2, "dropped": 3 }))
+    );
+    let Json(c) = server::routes::labels::counts(State(Arc::clone(&state)), jar.clone())
+        .await
+        .ok()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&c).unwrap(),
+        json!({ "total": 2, "transactions": 1, "coins": 0, "addresses": 1 }),
+        "only taproot's labels were written"
+    );
+    lock_session(&state).await;
+    wait_no_clients(&node).await;
+}
+
+// ---- POST /config is not cancelled with its request ----
+
+// Over real HTTP: every state-changing label route is Origin-guarded (403) and
+// session-gated (401); reads are session-gated; the body limits hold (413).
+#[tokio::test]
+async fn label_routes_are_guarded_and_bounded_over_http() {
+    let path = TempPath::db("main_labels_http");
+    let (state, jar) = unlocked(demo_config("127.0.0.1:9".into()), &path);
+    let session_hdr = session_headers(&state, &jar);
+    let addr = serve(Arc::clone(&state)).await;
+    let host = format!("127.0.0.1:{}", addr.port());
+    let head = |method: &str, path: &str, extra: &str, len: usize| {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra}Content-Type: application/json\r\n\
+             Content-Length: {len}\r\nConnection: close\r\n\r\n"
+        )
+    };
+    let origin = format!("Origin: http://{host}\r\n");
+    let cookie = session_hdr.clone();
+    let both = format!("{origin}{cookie}");
+    for route in [
+        "/api/labels",
+        "/api/labels/export",
+        "/api/labels/import",
+        "/api/labels/import/confirm",
+        "/api/labels/import/cancel",
+    ] {
+        let r = http(addr, &head("POST", route, &cookie, 0), "\r\n\r\n").await;
+        assert!(r.starts_with("HTTP/1.1 403"), "{route} without Origin: {r}");
+        let r = http(
+            addr,
+            &format!("{}{{}}", head("POST", route, &origin, 2)),
+            "\r\n\r\n",
+        )
+        .await;
+        assert!(
+            r.starts_with("HTTP/1.1 401"),
+            "{route} without a session: {r}"
+        );
+    }
+    for route in [
+        "/api/labels",
+        "/api/labels/coins?q=x",
+        "/api/labels/forget-preview?wallet=x",
+    ] {
+        let r = http(addr, &head("GET", route, "", 0), "\r\n\r\n").await;
+        assert!(r.starts_with("HTTP/1.1 401"), "{route}: {r}");
+    }
+    let r = http(addr, &head("GET", "/api/labels", &cookie, 0), "}").await;
+    assert!(
+        r.starts_with("HTTP/1.1 200") && r.contains("\"total\":0"),
+        "{r}"
+    );
+    let small = vec![b' '; server::routes::labels::SMALL_BODY_LIMIT + 1];
+    let r = http_with_body(addr, head("POST", "/api/labels", &both, small.len()), small).await;
+    assert!(r.starts_with("HTTP/1.1 413"), "{r}");
+    let big = vec![b' '; labels::bip329::MAX_IMPORT_BYTES + 1];
+    let r = http_with_body(
+        addr,
+        head("POST", "/api/labels/import", &both, big.len()),
+        big,
+    )
+    .await;
+    assert!(r.starts_with("HTTP/1.1 413"), "{r}");
+    lock_session(&state).await;
+}

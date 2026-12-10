@@ -1,0 +1,126 @@
+{
+ "wallets": [
+  {
+   "wallet": 0,
+   "id": "3r0wrtd9",
+   "name": "Segwit",
+   "kind": "Native SegWit",
+   "multisig": false,
+   "confirmed": 46000,
+   "unconfirmed": -15766
+  },
+  {
+   "wallet": 1,
+   "id": "8vjeplfv",
+   "name": "Taproot",
+   "kind": "Taproot",
+   "multisig": false,
+   "confirmed": 1500,
+   "unconfirmed": 0
+  },
+  {
+   "wallet": 2,
+   "id": "sg6uwpvu",
+   "name": "Vault <b>2-of-3</b>",
+   "kind": "Multisig 2-of-3 \u00b7 SegWit",
+   "multisig": true,
+   "confirmed": 0,
+   "unconfirmed": 25000
+  }
+ ],
+ "utxos": [
+  {
+   "wallet": 0,
+   "chain": 1,
+   "change": true,
+   "index": 0,
+   "address": "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el",
+   "txid": "2c39c1ac9df3e02797ce9587841a737617aaed98872ceaea6bbd4a466971523e",
+   "vout": 1,
+   "value": 19000,
+   "confirmations": 11,
+   "spending": false,
+   "time": 1600078000
+  },
+  {
+   "wallet": 0,
+   "chain": 0,
+   "change": false,
+   "index": 1,
+   "address": "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g",
+   "txid": "47d916cdd2a5ce8feacc4baa7d147f234d879e7a49376606322893684b59027f",
+   "vout": 0,
+   "value": 20000,
+   "confirmations": 31,
+   "spending": true,
+   "time": 1600066000
+  },
+  {
+   "wallet": 0,
+   "chain": 0,
+   "change": false,
+   "index": 3,
+   "address": "bc1qgl5vlg0zdl7yvprgxj9fevsc6q6x5dmcyk3cn3",
+   "txid": "a419074ae9f572b3d38ec03c244b0f6470e7db33ecae91da3d0fb8680fd12d6b",
+   "vout": 0,
+   "value": 7000,
+   "confirmations": 21,
+   "spending": false,
+   "time": 1600072000
+  },
+  {
+   "wallet": 0,
+   "chain": 0,
+   "change": false,
+   "index": 2,
+   "address": "bc1qp59yckz4ae5c4efgw2s5wfyvrz0ala7rgvuz8z",
+   "txid": "4251cae03e163baddea07aca368a9f1f86eb4db22ca10d2c9dd79d7be7978ee2",
+   "vout": 0,
+   "value": 1234,
+   "confirmations": 0,
+   "spending": false,
+   "time": null
+  },
+  {
+   "wallet": 0,
+   "chain": 0,
+   "change": false,
+   "index": 4,
+   "address": "bc1qm97vqzgj934vnaq9s53ynkyf9dgr05rargr04n",
+   "txid": "4415e2e000e586dde0bdc425c99d3930841a1e7c87a413ce8060fcde2789f186",
+   "vout": 0,
+   "value": 3000,
+   "confirmations": 0,
+   "spending": false,
+   "time": null
+  },
+  {
+   "wallet": 1,
+   "chain": 0,
+   "change": false,
+   "index": 2,
+   "address": "bc1pt0qe3sexj2gu8ewg5jq8wthdhldlxtrgz3d8n7rsgfs7u63t93cq25p3m6",
+   "txid": "3080eb65be51333885ca67f4f4b7b6fbcd2aa94cdc594d86b124043d04ffa879",
+   "vout": 0,
+   "value": 1500,
+   "confirmations": 36,
+   "spending": false,
+   "time": 1600063000
+  },
+  {
+   "wallet": 2,
+   "chain": 0,
+   "change": false,
+   "index": 0,
+   "address": "bc1qqw0086x8afcfynnulxjcfj42nlwgafls69sdtdun68hnc8dymxpshcdq70",
+   "txid": "43876f4834179c6b22c7be0a93bf4e2642346cc28435dfc6b37fdeb2e809ae71",
+   "vout": 0,
+   "value": 25000,
+   "confirmations": 0,
+   "spending": false,
+   "time": null
+  }
+ ],
+ "total_confirmed": 47500,
+ "total_unconfirmed": 9234
+}

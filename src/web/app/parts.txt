@@ -1,0 +1,14 @@
+head.js
+format.js
+router.js
+overview.js
+activity.js
+coins.js
+privacy-tab.js
+coin-history.js
+receive.js
+labels.js
+lightning.js
+settings.js
+live.js
+wire.js

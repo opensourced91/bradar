@@ -1,0 +1,36 @@
+{
+ "wallets": [
+  {
+   "name": "Segwit",
+   "descriptor": "wpkh(xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/<0;1>/*)",
+   "origin": "kyc",
+   "id": "3r0wrtd9",
+   "kind": "Native SegWit",
+   "multisig": false,
+   "first_address": "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
+  },
+  {
+   "name": "Taproot",
+   "descriptor": "tr(xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/<0;1>/*)",
+   "id": "8vjeplfv",
+   "kind": "Taproot",
+   "multisig": false,
+   "first_address": "bc1p8knh0enfv47gmpuf66528zd4jtkgjq4sv5w5l2gqwgk8exu2ynns9g8c9m"
+  },
+  {
+   "name": "Vault <b>2-of-3</b>",
+   "descriptor": "wsh(sortedmulti(2,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/0/<0;1>/*,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/1/<0;1>/*,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/2/<0;1>/*))",
+   "id": "sg6uwpvu",
+   "kind": "Multisig 2-of-3 · SegWit",
+   "multisig": true,
+   "first_address": "bc1qqw0086x8afcfynnulxjcfj42nlwgafls69sdtdun68hnc8dymxpshcdq70"
+  }
+ ],
+ "tor_proxy": "127.0.0.1:39051",
+ "electrum_onion": "fakenodefakenodefakenodefakenodefakenodefakenodefakenode.onion",
+ "electrum_port": 50001,
+ "gap_limit": 20,
+ "auto_lock_minutes": 15,
+ "dust_threshold_sats": 1000,
+ "lightning": null
+}

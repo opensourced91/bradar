@@ -1,0 +1,243 @@
+{
+ "coins": [
+  {
+   "txid": "2c39c1ac9df3e02797ce9587841a737617aaed98872ceaea6bbd4a466971523e",
+   "vout": 1,
+   "level": "caution",
+   "notes": [
+    {
+     "kind": "change_identifiable",
+     "reasons": [
+      "round_payment"
+     ],
+     "level": "caution"
+    }
+   ],
+   "linked": [],
+   "origin": "non_kyc",
+   "origin_default": false,
+   "kyc_linked": false
+  },
+  {
+   "txid": "47d916cdd2a5ce8feacc4baa7d147f234d879e7a49376606322893684b59027f",
+   "vout": 0,
+   "level": "exposed",
+   "notes": [
+    {
+     "kind": "kyc_link",
+     "kyc_coins": 1,
+     "level": "exposed"
+    }
+   ],
+   "linked": [
+    "a419074ae9f572b3d38ec03c244b0f6470e7db33ecae91da3d0fb8680fd12d6b:0"
+   ],
+   "origin": "non_kyc",
+   "origin_default": false,
+   "kyc_linked": true
+  },
+  {
+   "txid": "a419074ae9f572b3d38ec03c244b0f6470e7db33ecae91da3d0fb8680fd12d6b",
+   "vout": 0,
+   "level": "caution",
+   "notes": [
+    {
+     "kind": "kyc_link",
+     "kyc_coins": 1,
+     "level": "caution"
+    }
+   ],
+   "linked": [
+    "47d916cdd2a5ce8feacc4baa7d147f234d879e7a49376606322893684b59027f:0"
+   ],
+   "origin": "unknown",
+   "origin_default": false,
+   "kyc_linked": true
+  },
+  {
+   "txid": "4251cae03e163baddea07aca368a9f1f86eb4db22ca10d2c9dd79d7be7978ee2",
+   "vout": 0,
+   "level": null,
+   "notes": [],
+   "linked": [
+    "4415e2e000e586dde0bdc425c99d3930841a1e7c87a413ce8060fcde2789f186:0"
+   ],
+   "origin": "unknown",
+   "origin_default": false,
+   "kyc_linked": false
+  },
+  {
+   "txid": "4415e2e000e586dde0bdc425c99d3930841a1e7c87a413ce8060fcde2789f186",
+   "vout": 0,
+   "level": null,
+   "notes": [],
+   "linked": [
+    "4251cae03e163baddea07aca368a9f1f86eb4db22ca10d2c9dd79d7be7978ee2:0"
+   ],
+   "origin": "unknown",
+   "origin_default": false,
+   "kyc_linked": false
+  },
+  {
+   "txid": "3080eb65be51333885ca67f4f4b7b6fbcd2aa94cdc594d86b124043d04ffa879",
+   "vout": 0,
+   "level": null,
+   "notes": [],
+   "linked": [],
+   "origin": "kyc",
+   "origin_default": true,
+   "kyc_linked": true
+  },
+  {
+   "txid": "43876f4834179c6b22c7be0a93bf4e2642346cc28435dfc6b37fdeb2e809ae71",
+   "vout": 0,
+   "level": "caution",
+   "notes": [
+    {
+     "kind": "change_identifiable",
+     "reasons": [
+      "round_payment",
+      "unnecessary_input"
+     ],
+     "level": "caution"
+    },
+    {
+     "kind": "peel_chain",
+     "length": 3,
+     "level": "caution"
+    }
+   ],
+   "linked": [],
+   "origin": "unknown",
+   "origin_default": false,
+   "kyc_linked": false
+  }
+ ],
+ "groups": [
+  {
+   "letter": "A",
+   "coins": [
+    "47d916cdd2a5ce8feacc4baa7d147f234d879e7a49376606322893684b59027f:0",
+    "a419074ae9f572b3d38ec03c244b0f6470e7db33ecae91da3d0fb8680fd12d6b:0"
+   ],
+   "links": [
+    [
+     {
+      "kind": "spent_together",
+      "txid": "2c39c1ac9df3e02797ce9587841a737617aaed98872ceaea6bbd4a466971523e"
+     },
+     {
+      "kind": "change",
+      "txid": "a419074ae9f572b3d38ec03c244b0f6470e7db33ecae91da3d0fb8680fd12d6b"
+     }
+    ]
+   ],
+   "kyc": true,
+   "non_kyc": true,
+   "kyc_spent_only": true,
+   "non_kyc_spent_only": false
+  },
+  {
+   "letter": "B",
+   "coins": [
+    "4251cae03e163baddea07aca368a9f1f86eb4db22ca10d2c9dd79d7be7978ee2:0",
+    "4415e2e000e586dde0bdc425c99d3930841a1e7c87a413ce8060fcde2789f186:0"
+   ],
+   "links": [
+    [
+     {
+      "kind": "single_output",
+      "txid": "1111000000000000000000000000000000000000000000000000000000001111"
+     },
+     {
+      "kind": "toxic_change",
+      "txid": "2222000000000000000000000000000000000000000000000000000000002222"
+     },
+     {
+      "kind": "toxic_change",
+      "txid": "3333000000000000000000000000000000000000000000000000000000003333"
+     },
+     {
+      "kind": "toxic_change",
+      "txid": "4444000000000000000000000000000000000000000000000000000000004444"
+     },
+     {
+      "kind": "toxic_change",
+      "txid": "5555000000000000000000000000000000000000000000000000000000005555"
+     },
+     {
+      "kind": "toxic_change",
+      "txid": "5555000000000000000000000000000000000000000000000000000000005555"
+     },
+     {
+      "kind": "spent_together",
+      "txid": "6666000000000000000000000000000000000000000000000000000000006666"
+     },
+     {
+      "kind": "change",
+      "txid": "6666000000000000000000000000000000000000000000000000000000006666"
+     }
+    ]
+   ],
+   "kyc": false,
+   "non_kyc": false,
+   "kyc_spent_only": false,
+   "non_kyc_spent_only": false
+  },
+  {
+   "letter": null,
+   "coins": [
+    "3080eb65be51333885ca67f4f4b7b6fbcd2aa94cdc594d86b124043d04ffa879:0"
+   ],
+   "links": [],
+   "kyc": true,
+   "non_kyc": false,
+   "kyc_spent_only": false,
+   "non_kyc_spent_only": false
+  },
+  {
+   "letter": null,
+   "coins": [
+    "2c39c1ac9df3e02797ce9587841a737617aaed98872ceaea6bbd4a466971523e:1"
+   ],
+   "links": [],
+   "kyc": false,
+   "non_kyc": true,
+   "kyc_spent_only": false,
+   "non_kyc_spent_only": false
+  },
+  {
+   "letter": null,
+   "coins": [
+    "43876f4834179c6b22c7be0a93bf4e2642346cc28435dfc6b37fdeb2e809ae71:0"
+   ],
+   "links": [],
+   "kyc": false,
+   "non_kyc": false,
+   "kyc_spent_only": false,
+   "non_kyc_spent_only": false
+  }
+ ],
+ "advice": [
+  {
+   "kind": "never_mix",
+   "kyc": [
+    0
+   ],
+   "non_kyc": [
+    3
+   ],
+   "level": "exposed"
+  },
+  {
+   "kind": "never_mix",
+   "kyc": [
+    2
+   ],
+   "non_kyc": [
+    3
+   ],
+   "level": "exposed"
+  }
+ ]
+}

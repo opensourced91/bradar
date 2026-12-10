@@ -1,0 +1,236 @@
+    // ---- Lightning (D45): the tab, the Overview card, the unified total, Settings ----
+    const lnFx = fx("lightning");
+    // No node: no card, no split, the tab invites to connect.
+    BT = boot({ hash: "#overview" }); await settle();
+    check($("ln-overview").hidden && $("hero-split").hidden, "no Lightning node: no Overview card and no split total");
+    check(fetchLog.some(f => f.url === "/api/lightning"), "the page asks for the Lightning state at start");
+    G.location.hash = "#lightning"; fire("hashchange"); await settle();
+    check(!$("view-lightning").hidden && $("tab-lightning").getAttribute("aria-current") === "page", "the Lightning tab shows");
+    eq(document.title, "Lightning · B-Radar", "its title");
+    check($("ln-status").textContent.includes("No Lightning node connected") && $("ln-body").innerHTML.includes("Open Settings → Node"),
+      "not configured: says so, with the way to Settings");
+    $("ln-body").click(targetFor(tagsIn($("ln-body").innerHTML, (n, a) => n === "button" && "data-ln-settings" in a)[0])); await settle();
+    check(G.location.hash === "#settings" && !$("set-node").hidden && document.activeElement === $("ln-link"), "…which opens Settings → Node at the first step");
+
+    // A connected node.
+    BT = boot({ hash: "#overview", ln: lnFx }); await settle();
+    sources[0].emit("state", liveState); await settle();
+    const onchain = portfolio.total_confirmed, lnLocal = lnFx.balance.local;
+    check($("total").innerHTML.includes(asBtc(onchain + lnLocal)), "the total is on-chain + Lightning");
+    const split = $("hero-split").innerHTML;
+    check(!$("hero-split").hidden && split.includes(`On-chain <span class="amt">${asBtc(onchain)}`) && split.includes(`Lightning <span class="amt">${asBtc(lnLocal)}`),
+      "the split under the total: on-chain and Lightning");
+    const card = $("ln-card").innerHTML;
+    check(!$("ln-overview").hidden && card.includes("fake-node") && card.includes("Connected · block 140") &&
+          card.includes(`${asSats(lnFx.balance.local)}</span> <span class="unit">sats</span>`) && card.includes(asSats(lnFx.balance.remote)) &&
+          !card.includes(asBtc(lnFx.balance.local)) && card.includes("3 channels") &&
+          card.includes('href="#lightning"'), "the Overview card: node, state, can send / receive in sats (the switch says BTC), channels, a link");
+    check(!$("pill-text").textContent.includes("Lightning") && !card.includes('id="pill'), "no second header pill: the state is on the card");
+    G.location.hash = "#lightning"; fire("hashchange"); await settle();
+    const lb = $("ln-body").innerHTML;
+    eq($("ln-status").textContent.startsWith("Connected · block 140"), true, "the status line: connected at the node's block");
+    check(lb.includes("peer-alpha") && lb.includes("peer-bravo") && lb.includes(">inactive<") && lb.includes(">private<"),
+      "channels: peers, inactive and private marked");
+    check(lb.includes('class="ln-bar-local" width="') && !lb.includes("style="), "local/remote bars are SVG geometry");
+    check(lb.includes("Force-closing") && lb.includes("swept in 42 blocks") && lb.includes("Opening"), "pending: opening and force-closing with its wait");
+    check(lb.includes("Closed channels") && lb.includes("Closed together") && lb.includes("Force-closed by the peer"), "closed channels, in words");
+    check(lb.includes("0.18.4-beta") && lb.includes("mainnet") && lb.includes("2 active · 1 inactive · 2 pending"), "the node's facts");
+    // D58: every Lightning amount outside the Activity feed is in sats, whatever the switch.
+    const LN_SHOWN = [lnFx.balance.local, lnFx.balance.remote, lnFx.balance.pending_open_local,
+      ...lnFx.channels.flatMap(c => [c.capacity, c.local, c.remote]),
+      ...lnFx.pending.channels.flatMap(c => [c.capacity, c.local, c.limbo]), lnFx.pending.total_limbo,
+      ...lnFx.closed.flatMap(c => [c.capacity, c.settled])].filter(v => v > 0);
+    check(LN_SHOWN.every(v => lb.includes(`<span class="amt">${asSats(v)}</span> <span class="unit">sats</span>`)) &&
+          LN_SHOWN.every(v => !lb.includes(asBtc(v))) && !lb.includes('<span class="unit">BTC</span>'),
+      "the Lightning tab: balance, channels, opening and closing, closed — all in sats while the switch says BTC");
+    $("unit-sats").click(); await settle();
+    check($("ln-body").innerHTML === lb, "…and the same with the switch on sats");
+    $("unit-btc").click(); await settle();
+
+    // Hide amounts masks every Lightning amount, and the bars (they show the split).
+    const LN_AMOUNTS = [lnFx.balance.local, lnFx.balance.remote, lnFx.balance.pending_open_local, onchain + lnLocal,
+      ...lnFx.channels.flatMap(c => [c.capacity, c.local, c.remote]),
+      ...lnFx.pending.channels.flatMap(c => [c.capacity, c.local, c.limbo]), lnFx.pending.total_limbo,
+      ...lnFx.closed.flatMap(c => [c.capacity, c.settled])].filter(v => v > 0);
+    // (Toggled on Lightning; Overview, hidden meanwhile, is right once it is shown — D47.)
+    const toTab = async t => { G.location.hash = `#${t}`; fire("hashchange"); await settle(); };
+    $("hide-toggle").click(); await settle();
+    const lnHidden = $("ln-body").innerHTML;
+    await toTab("overview");
+    const hiddenText = [lnHidden, $("ln-card").innerHTML, $("hero-split").innerHTML, $("total").innerHTML].join(" ");
+    check(LN_AMOUNTS.every(v => !hiddenText.includes(asBtc(v))) && !hiddenText.includes("ln-bar-local"), "Hide amounts: no Lightning amount in BTC, no bar");
+    $("unit-sats").click(); await settle();
+    await toTab("lightning");
+    const hiddenSats = [$("ln-body").innerHTML, $("ln-card").innerHTML, $("hero-split").innerHTML].join(" ");
+    check(LN_AMOUNTS.every(v => !hiddenSats.includes(asSats(v))) && hiddenSats.includes("amount hidden"), "…nor in sats");
+    $("hide-toggle").click(); $("unit-btc").click(); await settle();
+
+    // The stream's `lightning` event re-reads the state.
+    const lnBefore = fetchLog.filter(f => f.url === "/api/lightning").length;
+    sources[0].emit("lightning", lnFx.version + 1); await settle();
+    eq(fetchLog.filter(f => f.url === "/api/lightning").length, lnBefore + 1, "event: lightning → GET /api/lightning");
+
+    // States: offline / refused / syncing are amber (warn), never the error red.
+    const now = 1_800_000_000;
+    const off = BT.lnStatusModel({ ...lnFx, state: "offline", retry_at: now + 30, last_contact: now - 120, error: "tor: host unreachable" }, now);
+    check(off.tone === "warn" && off.text === "Offline — retrying in 30 s" && off.note.includes("last contact 2 min ago") && off.note.includes("host unreachable"),
+      "offline: retrying, the last contact, the reason");
+    const refused = BT.lnStatusModel({ ...lnFx, state: "refused", error: "Your node refused the macaroon: … lncli bakemacaroon …" }, now);
+    check(refused.tone === "warn" && refused.text === "Macaroon refused" && refused.note.includes("bakemacaroon"), "refused: amber, with the reason");
+    eq(BT.lnStatusModel({ ...lnFx, state: "syncing" }, now).tone, "warn", "syncing: amber");
+    eq(BT.lnStatusModel({ ...lnFx, state: "connecting" }, now).text, "Connecting to your Lightning node…", "connecting");
+    const css = readFile(`${root}/src/web/app.css`);
+    check(/\.ln-status\.t-warn \{[^}]*var\(--pending\)/.test(css) && !/\.ln-[\w-]*[^{]*\{[^}]*var\(--bad\)/.test(css),
+      "the warning tone is amber in the CSS, and no Lightning rule uses the error red");
+    BT = boot({ hash: "#lightning", ln: { ...lnFx, state: "offline", retry_at: nowSecJS() + 60, error: "tor: host unreachable" } }); await settle();
+    check($("ln-status").className.includes("t-warn") && !$("ln-status").className.includes("fail") && $("ln-body").innerHTML.includes("peer-alpha"),
+      "offline: the status line is amber and the last data stays");
+    // A feature the macaroon doesn't allow says so.
+    const subset = { ...lnFx, channels: null, unavailable: [{ feature: "channels", reason: "Your macaroon doesn't allow ListChannels, so this isn't shown." }] };
+    BT = boot({ hash: "#lightning", ln: subset }); await settle();
+    check($("ln-body").textContent.includes("doesn't allow ListChannels"), "a call the macaroon doesn't allow: its section says so");
+    // Node text is escaped everywhere.
+    const hostileLn = JSON.parse(JSON.stringify(lnFx));
+    hostileLn.node.alias = "<img src=x onerror=alert(1)>";
+    hostileLn.channels[0].peer_alias = "<b>peer</b>";
+    BT = boot({ hash: "#lightning", ln: hostileLn }); await settle();
+    G.location.hash = "#overview"; fire("hashchange"); await settle();
+    const esc1 = $("ln-card").innerHTML;
+    G.location.hash = "#lightning"; fire("hashchange"); await settle();
+    const esc2 = $("ln-body").innerHTML;
+    check(!esc1.includes("<img") && !esc2.includes("<img") && !esc2.includes("<b>peer") && esc2.includes("&lt;b&gt;peer"), "aliases are escaped");
+
+    // ---- Lightning payments (D46) in the Activity feed (D58): one home for payments ----
+    const feedLn = fx("feed_lightning");
+    eq([BT.lnSatsText(120500250), BT.lnSatsText(1234567), BT.lnSatsText(25000000), BT.lnSatsText(1), BT.lnSatsText(0)],
+      ["120,500.250", "1,234.567", "25,000", "0.001", "0"], "msat as sats: decimals only for leftover msat");
+    // Activity follows the unit switch for Lightning too: msat as three more decimals, no float.
+    BT.S.unit = "btc";
+    eq([BT.msatText(120500250), BT.msatText(25000000), BT.msatText(1), BT.msatText(2100000, "+")],
+      ["0.00 120 500 250", "0.00 025 000", "0.00 000 000 001", "+0.00 002 100"], "msat in BTC: the leftover msat as one more group");
+    BT.S.unit = "sats";
+    eq([BT.msatText(120500250), BT.msatText(25000000), BT.msatText("100000000000000001")],
+      ["120,500.250", "25,000", "100,000,000,000,000.001"], "…in sats: three decimals; exact past 2^53 (BigInt)");
+    BT.S.unit = "btc";
+    eq(BT.txQuery("", "sent", null, "", "lightning", true), "?type=sent&source=lightning&failed=1", "the feed's query: source and failed");
+    eq(BT.txQuery("", "", null, "", "all", false), "", "…All is the default, left out");
+    eq([BT.parseHash("#activity?source=lightning").source, BT.parseHash("#activity").source, BT.parseHash("#activity?source=x").source,
+        BT.parseHash(`#activity?tx=${"ab".repeat(32)}`).source], ["lightning", "all", "all", null], "#activity?source=… names the source");
+
+    // Overview: the card keeps balance and channels, no list of payments; Recent activity is the merged feed.
+    const merged = { ...fx("tx_recent"), items: [feedLn.items[2], ...fx("tx_recent").items].slice(0, 5) };
+    BT = boot({ hash: "#overview", ln: lnFx, recent: merged }); await settle();
+    const card2 = $("ln-card").innerHTML;
+    check(!card2.includes("ln-latest") && !card2.includes("Move to the savings channel") && card2.includes("3 channels"), "the Overview card: no payments list");
+    const rec = $("recent").innerHTML;
+    check(rec.includes('href="#activity?source=lightning"') && rec.includes("To yourself") && rec.includes(">Lightning<") &&
+          (rec.match(/<li>/g) || []).length === 5, "Recent activity: the feed's first 5, a Lightning row opening Activity's Lightning rows");
+
+    // The Lightning tab: no Payments list, a line to Activity.
+    G.location.hash = "#lightning"; fire("hashchange"); await settle();
+    const pb = $("ln-body").innerHTML;
+    check(!fetchLog.some(f => f.url.startsWith("/api/lightning/payments")), "the Lightning tab reads no payments list");
+    const balCard = pb.slice(pb.indexOf("<h2>Balance</h2>"), pb.indexOf("<h2>Channels</h2>"));
+    check(pb.includes('href="#activity?source=lightning"') && balCard.includes("Payments and invoices → Activity") && !pb.includes("ln-pay ") &&
+          !pb.includes("<h2>Payments</h2>") && (balCard.match(/<section/g) || []).length === 1,
+      "no Payments card: one line under Balance, in the same card, to Activity");
+
+    // Activity, Lightning only.
+    routes.unshift([/^\/api\/transactions\?source=lightning$/, [200, feedLn]]);
+    G.location.hash = "#activity?source=lightning"; fire("hashchange"); await settle();
+    eq(fetchLog[fetchLog.length - 1].url, "/api/transactions?source=lightning", "#activity?source=lightning asks the feed for Lightning");
+    let ab = $("tx-list").innerHTML;
+    check(!$("act-source").hidden && $("act-source").innerHTML.includes('data-source="lightning" aria-pressed="true"'), "the source filter, Lightning pressed");
+    eq((ab.match(/<li class="tx ln-tx/g) || []).length, feedLn.items.length + feedLn.waiting.length, "every row, and the unpaid invoice");
+    check(ab.indexOf("Waiting to be paid") < ab.indexOf("In flight") && ab.includes("Invoice 43 — design work") && ab.includes("expires ") &&
+          ab.indexOf('<h2 class="group">Pending</h2>') < ab.indexOf("Waiting to be paid"), "Pending: the unpaid invoice with its expiry");
+    check(ab.includes("+0.00 100 000<") && ab.includes("−0.00 120 500 250<") && ab.includes("fee 15.410 sats") && ab.includes("fee 3 sats"),
+      "amounts follow the unit (BTC, msat as extra decimals); fees stay in sats");
+    check(ab.includes("to peer-alpha") && ab.includes(`<code title="02${"77".repeat(32)}">`), "sent: the peer's alias, else the short key");
+    check(ab.includes("To yourself") && ab.includes("Move to the savings channel") && ab.includes("fee 12 sats") &&
+          !/class="tx-amt self"><span class="ln-amt"><span class="amt">[+−]/.test(ab), "to yourself: one row, the memo, no sign");
+    check(ab.includes('<span class="tag pend">In flight</span>') && !ab.includes("fee 0 sats"), "in flight: an amber tag, no fee yet");
+    check(ab.includes("1 failed Lightning payment · ") && ab.includes("data-ln-failed") && !ab.includes("Failed payment"), "failed: counted, hidden");
+    check(!/class="[^"]*\bbad\b/.test(ab), "no error red in the list");
+    $("unit-sats").click(); await settle();
+    ab = $("tx-list").innerHTML;
+    check(ab.includes("+100,000<") && ab.includes("−120,500.250<") && ab.includes("fee 15.410 sats"), "…and in sats");
+    $("unit-btc").click(); await settle();
+    // Failed: shown on request, muted and unsigned; the focus stays on the switch.
+    const failedRow = { source: "lightning", amount_msat: 50000000, cursor: "1:p:2", destination: null, fee_msat: 0, keysend: false, kind: "sent",
+      memo: null, status: "failed", time: 1763000000 };
+    routes.unshift([/^\/api\/transactions\?source=lightning&failed=1$/, [200, { ...feedLn, items: [failedRow], next_cursor: "l:1:p:2" }]]);
+    const txBtn = (attr, val) => tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && (val === undefined ? attr in a : a[attr] === val))[0];
+    $("tx-list").click(targetFor(txBtn("data-ln-failed"))); await settle();
+    eq(fetchLog[fetchLog.length - 1].url, "/api/transactions?source=lightning&failed=1", "show: failed=1");
+    ab = $("tx-list").innerHTML;
+    check(ab.includes('<li class="tx ln-tx ln-failed">') && ab.includes("Failed payment") && ab.includes('class="tx-amt failed"><span class="ln-amt"><span class="amt">0.00 050 000<'),
+      "a failed payment: muted, no amount sign");
+    check(ab.includes(">hide</button>") && document.activeElement === $("tx-failed-btn"), "…the switch says hide and keeps the focus");
+    routes.unshift([/before=l%3A1%3Ap%3A2/, [200, { ...feedLn, items: [feedLn.items[5]], next_cursor: null, waiting: undefined, failed_count: undefined }]]);
+    $("tx-more").click(); await settle();
+    check(fetchLog[fetchLog.length - 1].url === "/api/transactions?before=l%3A1%3Ap%3A2&source=lightning&failed=1", "Load more sends the feed's cursor");
+    check($("tx-list").innerHTML.includes("Failed payment") && $("tx-list").innerHTML.includes("to peer-alpha") && $("tx-more").hidden,
+      "…appends the next page; no more pages, no button");
+    // All: the hash follows, the source leaves the query.
+    $("act-source").click(targetFor(tagsIn($("act-source").innerHTML, (n, a) => a["data-source"] === "all")[0])); await settle();
+    eq(fetchLog[fetchLog.length - 1].url, "/api/transactions", "All: no source in the query");
+    check(document.activeElement === $("act-src-all") && $("act-source").innerHTML.includes('data-source="all" aria-pressed="true"'), "…All pressed, focused");
+    // A wallet filter: Lightning belongs to the node — said, not silently empty.
+    routes.unshift([/^\/api\/transactions\?wallet=3r0wrtd9&source=lightning$/, [200, { items: [], next_cursor: null }]]);
+    G.location.hash = "#activity?source=lightning"; fire("hashchange"); await settle();
+    $("act-wallet").value = "3r0wrtd9"; $("act-wallet").dispatch("change"); await settle();
+    check($("tx-list").innerHTML.includes("belong to your node, not to a wallet"), "a wallet chosen under Lightning: says why it is empty");
+    $("act-wallet").value = ""; $("act-wallet").dispatch("change"); await settle();
+    // No node: no source filter.
+    BT = boot({ hash: "#activity" }); await settle();
+    check($("act-source").hidden, "no Lightning node: no source filter");
+
+    // Hide amounts: every amount and fee, and the memos (like labels).
+    const toLnActivity = async () => { G.location.hash = "#activity?source=lightning"; fire("hashchange"); await settle(); };
+    BT = boot({ hash: "#overview", ln: lnFx }); await settle();
+    routes.unshift([/^\/api\/transactions\?source=lightning$/, [200, feedLn]]);
+    await toLnActivity();
+    $("hide-toggle").click(); await settle();
+    const hid = $("tx-list").innerHTML;
+    const PAY = [...feedLn.items.flatMap(r => [r.amount_msat, r.fee_msat]), ...feedLn.waiting.map(w => w.amount_msat)].filter(v => v > 0);
+    BT.S.hide = false;
+    const shownTexts = PAY.flatMap(v => [BT.msatText(v), BT.lnSatsText(v)]);
+    BT.S.hide = true;
+    check(shownTexts.every(t => !hid.includes(`>${t}<`) && !hid.includes(`+${t}`) && !hid.includes(`−${t}`) && !hid.includes(`fee ${t}`)) &&
+          hid.includes("amount hidden") && (hid.match(/class="tx ln-tx/g) || []).length === 7, "Hide amounts: no payment amount or fee");
+    check(!hid.includes("Coffee beans") && !hid.includes("Invoice 43") && !hid.includes("savings channel") && hid.includes("label hidden"), "…and no memo");
+    $("hide-toggle").click(); await settle();
+    // Memos are untrusted: escaped, cut, bidi stripped.
+    const evil = JSON.parse(JSON.stringify(feedLn));
+    evil.items[1] = { ...evil.items[1], keysend: false, memo: `<img src=x onerror=alert(1)>‮evil ${"x".repeat(300)}` };
+    evil.waiting[0].memo = "<script>alert(1)</script>";
+    BT = boot({ hash: "#overview", ln: lnFx }); await settle();
+    routes.unshift([/^\/api\/transactions\?source=lightning$/, [200, evil]]);
+    await toLnActivity();
+    const eb = $("tx-list").innerHTML;
+    check(!eb.includes("<img") && !eb.includes("<script") && eb.includes("&lt;img src=x") && !eb.includes("‮") &&
+          eb.includes("x…</bdi>"), "memos are escaped, isolated, cut, and bidi controls stripped");
+    // A macaroon without the two calls: Activity says which, with the commands from the page.
+    BT = boot({ hash: "#overview", ln: lnFx }); await settle();
+    routes.unshift([/^\/api\/transactions\?source=lightning$/, [200, { items: [], next_cursor: null,
+      ln_missing: ["/lnrpc.Lightning/ListPayments", "/lnrpc.Lightning/ListInvoices"] }]]);
+    $("ln-bake").textContent = "lncli bakemacaroon --save_to bradar.macaroon uri:/lnrpc.Lightning/GetInfo …";
+    $("ln-bake-umbrel").textContent = "docker exec -it lightning_lnd_1 lncli bakemacaroon …";
+    await toLnActivity();
+    const mb = $("tx-list").innerHTML;
+    check(mb.includes("doesn't allow ListPayments and ListInvoices") && mb.includes("lncli bakemacaroon --save_to") &&
+          mb.includes("docker exec -it lightning_lnd_1") && mb.includes("data-ln-settings"), "missing calls: named, the bake commands, the way to Settings");
+    // Still loading the history: the Lightning tab says how far.
+    BT = boot({ hash: "#lightning", ln: { ...lnFx, history: { payments: 1500, invoices: 20, loading: true, capped: false } } });
+    await settle();
+    check($("ln-body").innerHTML.includes("Loading your history from your node… 1,500 payments and 20 invoices so far"), "the first sync's progress");
+    // The stream's nudge reads the feed again only when the history changed.
+    G.location.hash = "#activity"; fire("hashchange"); await settle();
+    const feedReads = () => fetchLog.filter(f => /^\/api\/transactions(\?|$)/.test(f.url)).length;
+    const before2 = feedReads();
+    sources[0].emit("lightning", 99); await settle();
+    eq(feedReads(), before2, "an unchanged history: the feed isn't read again");
+    routes.unshift(["/api/lightning", [200, { ...lnFx, history: { payments: 1501, invoices: 20, loading: true, capped: false } }]]);
+    sources[0].emit("lightning", 100); await settle();
+    eq(feedReads(), before2 + 1, "a changed history: read again");

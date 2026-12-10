@@ -1,0 +1,355 @@
+{
+ "coin": {
+  "txid": "47d916cdd2a5ce8feacc4baa7d147f234d879e7a49376606322893684b59027f",
+  "vout": 0,
+  "value": 20000,
+  "address": "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g",
+  "wallet": "3r0wrtd9",
+  "origin": "non_kyc",
+  "origin_default": false,
+  "label": {
+   "text": "Mixed <i>coin</i>",
+   "from": "coin"
+  },
+  "spent": false,
+  "pending": false
+ },
+ "steps": [
+  {
+   "txid": "47d916cdd2a5ce8feacc4baa7d147f234d879e7a49376606322893684b59027f",
+   "pending": false,
+   "height": 110,
+   "time": 1600090000,
+   "fee": 1000,
+   "vsize": 141,
+   "kind": "coinjoin",
+   "label": null,
+   "coin": "47d916cdd2a5ce8feacc4baa7d147f234d879e7a49376606322893684b59027f:0",
+   "inputs": [
+    {
+     "n": 0,
+     "value": 20500,
+     "address": "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el",
+     "role": "history",
+     "coin": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:1",
+     "origin": "non_kyc",
+     "label": null
+    },
+    {
+     "n": 1,
+     "value": 20500,
+     "address": null,
+     "role": "external",
+     "coin": null,
+     "origin": null,
+     "label": null
+    },
+    {
+     "n": 2,
+     "value": 20500,
+     "address": null,
+     "role": "external",
+     "coin": null,
+     "origin": null,
+     "label": null
+    },
+    {
+     "n": 3,
+     "value": 20500,
+     "address": null,
+     "role": "external",
+     "coin": null,
+     "origin": null,
+     "label": null
+    },
+    {
+     "n": 4,
+     "value": 20500,
+     "address": null,
+     "role": "external",
+     "coin": null,
+     "origin": null,
+     "label": null
+    }
+   ],
+   "outputs": [
+    {
+     "n": 0,
+     "value": 20000,
+     "address": "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g",
+     "role": "followed",
+     "coin": "47d916cdd2a5ce8feacc4baa7d147f234d879e7a49376606322893684b59027f:0",
+     "origin": "non_kyc",
+     "label": null
+    },
+    {
+     "n": 1,
+     "value": 20000,
+     "address": "bc1qszqgpqyqszqgpqyqszqgpqyqszqgpqyqe0z4p3",
+     "role": "external",
+     "coin": null,
+     "origin": null,
+     "label": null
+    },
+    {
+     "n": 2,
+     "value": 20000,
+     "address": "bc1qszqgpqyqszqgpqyqszqgpqyqszqgpqyqe0z4p3",
+     "role": "external",
+     "coin": null,
+     "origin": null,
+     "label": null
+    },
+    {
+     "n": 3,
+     "value": 20000,
+     "address": "bc1qszqgpqyqszqgpqyqszqgpqyqszqgpqyqe0z4p3",
+     "role": "external",
+     "coin": null,
+     "origin": null,
+     "label": null
+    },
+    {
+     "n": 4,
+     "value": 1800,
+     "address": "bc1qgl5vlg0zdl7yvprgxj9fevsc6q6x5dmcyk3cn3",
+     "role": "yours",
+     "coin": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc:4",
+     "origin": "unknown",
+     "label": null
+    }
+   ],
+   "added": [],
+   "gained": "mixed",
+   "held_change": [
+    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc:4"
+   ],
+   "coinjoin": "whirlpool",
+   "equal_outputs": 5,
+   "parents": [
+    1
+   ],
+   "end": null
+  },
+  {
+   "txid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "pending": false,
+   "height": 110,
+   "time": 1600080000,
+   "fee": 1000,
+   "vsize": 141,
+   "kind": "spent_together",
+   "label": "Car <b>deposit</b>",
+   "coin": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:1",
+   "inputs": [
+    {
+     "n": 0,
+     "value": 15000,
+     "address": "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu",
+     "role": "history",
+     "coin": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee:1",
+     "origin": "kyc",
+     "label": {
+      "text": "Kraken change #kyc",
+      "from": "coin"
+     }
+    },
+    {
+     "n": 1,
+     "value": 9000,
+     "address": "bc1q7rc0pu8s7rc0pu8s7rc0pu8s7rc0pu8sxsd0qr",
+     "role": "also_spent",
+     "coin": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd:0",
+     "origin": "non_kyc",
+     "label": {
+      "text": "Meetup #nokyc",
+      "from": "coin"
+     }
+    }
+   ],
+   "outputs": [
+    {
+     "n": 0,
+     "value": 3000,
+     "address": "bc1qszqgpqyqszqgpqyqszqgpqyqszqgpqyqe0z4p3",
+     "role": "external",
+     "coin": null,
+     "origin": null,
+     "label": null
+    },
+    {
+     "n": 1,
+     "value": 20500,
+     "address": "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el",
+     "role": "followed",
+     "coin": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:1",
+     "origin": "non_kyc",
+     "label": null
+    }
+   ],
+   "added": [
+    {
+     "kind": "kyc_merge",
+     "kyc": 1,
+     "non_kyc": 1,
+     "level": "exposed"
+    },
+    {
+     "kind": "merged_coins",
+     "count": 2,
+     "wallets": [
+      "3r0wrtd9"
+     ],
+     "level": "caution"
+    }
+   ],
+   "gained": null,
+   "held_change": [],
+   "count": 2,
+   "parents": [
+    3,
+    2
+   ],
+   "end": null
+  },
+  {
+   "txid": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "pending": false,
+   "height": 110,
+   "time": 1600070000,
+   "fee": 1000,
+   "vsize": 141,
+   "kind": "received",
+   "label": null,
+   "coin": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd:0",
+   "inputs": [
+    {
+     "n": 0,
+     "value": 9500,
+     "address": null,
+     "role": "external",
+     "coin": null,
+     "origin": null,
+     "label": null
+    }
+   ],
+   "outputs": [
+    {
+     "n": 0,
+     "value": 9000,
+     "address": "bc1q7rc0pu8s7rc0pu8s7rc0pu8s7rc0pu8sxsd0qr",
+     "role": "followed",
+     "coin": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd:0",
+     "origin": "non_kyc",
+     "label": {
+      "text": "Meetup #nokyc",
+      "from": "coin"
+     }
+    }
+   ],
+   "added": [],
+   "gained": null,
+   "held_change": [],
+   "parents": [],
+   "end": "outside"
+  },
+  {
+   "txid": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+   "pending": false,
+   "height": 110,
+   "time": 1600075000,
+   "fee": 1000,
+   "vsize": 141,
+   "kind": "payment_with_change",
+   "label": "Rent",
+   "coin": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee:1",
+   "inputs": [
+    {
+     "n": 0,
+     "value": 30000,
+     "address": "bc1qp59yckz4ae5c4efgw2s5wfyvrz0ala7rgvuz8z",
+     "role": "history",
+     "coin": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff:0",
+     "origin": "kyc",
+     "label": null
+    }
+   ],
+   "outputs": [
+    {
+     "n": 0,
+     "value": 14000,
+     "address": "bc1qszqgpqyqszqgpqyqszqgpqyqszqgpqyqe0z4p3",
+     "role": "external",
+     "coin": null,
+     "origin": null,
+     "label": null
+    },
+    {
+     "n": 1,
+     "value": 15000,
+     "address": "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu",
+     "role": "followed",
+     "coin": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee:1",
+     "origin": "kyc",
+     "label": {
+      "text": "Kraken change #kyc",
+      "from": "coin"
+     }
+    }
+   ],
+   "added": [
+    {
+     "kind": "change_identifiable",
+     "reasons": [
+      "round_payment"
+     ],
+     "level": "caution"
+    }
+   ],
+   "gained": null,
+   "held_change": [],
+   "parents": [
+    4
+   ],
+   "end": null
+  },
+  {
+   "txid": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "pending": false,
+   "height": 110,
+   "time": 1600060000,
+   "fee": 1000,
+   "vsize": 141,
+   "kind": "received",
+   "label": "Kraken withdrawal #kyc",
+   "coin": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff:0",
+   "inputs": [
+    {
+     "n": 0,
+     "value": 31000,
+     "address": null,
+     "role": "external",
+     "coin": null,
+     "origin": null,
+     "label": null
+    }
+   ],
+   "outputs": [
+    {
+     "n": 0,
+     "value": 30000,
+     "address": "bc1qp59yckz4ae5c4efgw2s5wfyvrz0ala7rgvuz8z",
+     "role": "followed",
+     "coin": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff:0",
+     "origin": "kyc",
+     "label": null
+    }
+   ],
+   "added": [],
+   "gained": null,
+   "held_change": [],
+   "parents": [],
+   "end": "outside"
+  }
+ ]
+}

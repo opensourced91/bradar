@@ -1,0 +1,229 @@
+//! Privacy notes per unspent coin (D40) — pure: from [`HistoryTx`]s, the [`HistoryIndex`] and
+//! the [`Settings`], no SQL, no I/O.
+//!
+//! For each **unspent coin** of yours — stored, or created by a pending tx — [`analyze_with`] gives:
+//!
+//! - the findings of the tx that created it **that point at its output**: address reuse, dust,
+//!   exchange-type payout (D52), change identifiable, toxic change, coinjoin mixed;
+//! - [`FindingKind::PeelChain`] (**Caution**) when an observer can follow at least
+//!   [`PEEL_CHAIN_MIN`] of your payments in a row up to it ([`Graph::peel_chain`]), saying when
+//!   every one of them paid a whole-number fee rate;
+//! - [`FindingKind::KycLink`] when its group ([`Graph::group`]) holds a coin of KYC origin
+//!   (spent or not): **Exposed** if the coin itself is of non-KYC origin, **Caution** if its
+//!   origin is unknown, nothing if it is KYC itself — the origin from a label tag, else its
+//!   wallet's default ([`HistoryIndex::coin_origin`]);
+//! - its **level** (the most serious note; `None` without notes), the other unspent coins of
+//!   its group (`linked`), its effective origin, and whether its group holds a KYC coin.
+
+use super::graph::Graph;
+use super::{FindingKind, HistoryIndex, HistoryTx, Level, Settings};
+use crate::labels::{Origin, OriginFrom, outpoint_ref};
+use serde::Serialize;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+
+/// The shortest peel chain worth a note: three payments in a row. One is already the change
+/// note of its tx; two in a row happen in any ordinary use of a wallet.
+pub const PEEL_CHAIN_MIN: u32 = 3;
+
+/// One note on a coin: a [`FindingKind`] with its data, and its level — the same JSON as a
+/// transaction's finding, without the inputs/outputs it points at (it points at this coin).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CoinNote {
+    /// What was found, with its data.
+    #[serde(flatten)]
+    pub kind: FindingKind,
+    /// How much it tells an observer.
+    pub level: Level,
+}
+
+/// The privacy of one unspent coin. Serialized e.g. `{"txid": "…", "vout": 1, "level":
+/// "caution", "notes": [{"kind": "peel_chain", "length": 3, "level": "caution"}], "linked":
+/// ["…:0"], "origin": "unknown", "origin_default": false, "kyc_linked": false}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CoinPrivacy {
+    /// The tx that created the coin.
+    pub txid: String,
+    /// Its output index there.
+    pub vout: u32,
+    /// The most serious of its notes; `None` when it has none.
+    pub level: Option<Level>,
+    /// Its notes, most serious first.
+    pub notes: Vec<CoinNote>,
+    /// The other unspent coins of its group (`txid:vout`), in the order of [`analyze_with`]'s list.
+    pub linked: Vec<String>,
+    /// Its effective origin: from your label tags, else its wallet's default.
+    pub origin: Origin,
+    /// The origin is its wallet's default (Settings → Wallets): no label tag decided it.
+    pub origin_default: bool,
+    /// Whose label's tag decided the origin (`"coin"`, `"address"`, `"transaction"`); absent
+    /// when no tag did (D44: the label editor says where the effective origin comes from).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_from: Option<OriginFrom>,
+    /// Its group holds a coin tagged KYC (spent or not — this coin included).
+    pub kyc_linked: bool,
+}
+
+/// The kinds of a creating tx's findings that a coin inherits when they point at its output.
+fn about_the_coin(kind: &FindingKind) -> bool {
+    matches!(
+        kind,
+        FindingKind::AddressReuse { .. }
+            | FindingKind::Dust { .. }
+            | FindingKind::ExchangePayout { .. }
+            | FindingKind::ChangeIdentifiable { .. }
+            | FindingKind::ToxicChange { .. }
+            | FindingKind::CoinjoinMixed { .. }
+    )
+}
+
+/// Your unspent coins in `txs`: (tx position, output position). A coin is spent when a stored
+/// tx spends it; a coin created by a pending tx is also spent when another pending tx spends
+/// it. A stored coin a pending tx spends stays (the Coins view shows it as *spending*) — the
+/// same set as the portfolio's.
+pub fn unspent(txs: &[HistoryTx<'_>]) -> Vec<(usize, usize)> {
+    let mut by_stored: HashSet<(&str, u32)> = HashSet::new();
+    let mut by_pending: HashSet<(&str, u32)> = HashSet::new();
+    for tx in txs {
+        let into = if tx.pending {
+            &mut by_pending
+        } else {
+            &mut by_stored
+        };
+        into.extend(tx.view.inputs.iter().filter_map(|i| i.spends));
+    }
+    let mut coins = Vec::new();
+    for (t, tx) in txs.iter().enumerate() {
+        for (o, out) in tx.view.outputs.iter().enumerate() {
+            let outpoint = (tx.txid, out.n);
+            let spent =
+                by_stored.contains(&outpoint) || (tx.pending && by_pending.contains(&outpoint));
+            if out.owned.is_some() && !spent {
+                coins.push((t, o));
+            }
+        }
+    }
+    coins
+}
+
+/// The privacy of every unspent coin of yours in `txs` (in history order, then by output).
+/// `index` must cover the whole history ([`super::history::coins_index`]). The server calls
+/// [`super::report_with`], which shares the graph with the groups; this is the coins alone, for tests.
+#[cfg(test)]
+pub fn analyze(
+    txs: &[HistoryTx<'_>],
+    index: &HistoryIndex,
+    settings: &Settings,
+) -> Vec<CoinPrivacy> {
+    let graph = super::graph::build(txs, index, settings);
+    analyze_with(txs, &graph, &unspent(txs), index, settings)
+}
+
+/// The privacy of every unspent coin of yours in `txs` (in history order, then by output), with
+/// the graph and the unspent coins ([`unspent`]) already at hand — so the Privacy tab's report
+/// ([`super::report_with`]) builds them once for the coins, the groups and the advice. `graph` must
+/// be built from `txs`, `coins` must be `unspent(txs)`, `index` must cover the whole history
+/// ([`super::history::coins_index`]).
+pub fn analyze_with(
+    txs: &[HistoryTx<'_>],
+    graph: &Graph<'_>,
+    coins: &[(usize, usize)],
+    index: &HistoryIndex,
+    settings: &Settings,
+) -> Vec<CoinPrivacy> {
+    // KYC coins per group, past or present.
+    let mut kyc_coins: HashMap<usize, u32> = HashMap::new();
+    for tx in txs {
+        for out in tx.view.outputs.iter().filter(|o| o.owned.is_some()) {
+            let wallet = out.owned.map(|o| o.wallet);
+            if index.origin(tx.txid, out.n, wallet) == Origin::Kyc
+                && let Some(group) = out.address.and_then(|a| graph.group(a))
+            {
+                *kyc_coins.entry(group).or_insert(0) += 1;
+            }
+        }
+    }
+
+    // Unspent coins per group, for `linked`.
+    let group_of = |t: usize, o: usize| -> Option<usize> {
+        txs[t].view.outputs[o].address.and_then(|a| graph.group(a))
+    };
+    let mut members: HashMap<usize, Vec<String>> = HashMap::new();
+    for &(t, o) in coins {
+        if let Some(group) = group_of(t, o) {
+            let n = txs[t].view.outputs[o].n;
+            members
+                .entry(group)
+                .or_default()
+                .push(outpoint_ref(txs[t].txid, n));
+        }
+    }
+
+    // The creating txs' findings, once per tx.
+    let mut findings: HashMap<usize, Vec<super::Finding>> = HashMap::new();
+    coins
+        .iter()
+        .map(|&(t, o)| {
+            let tx = &txs[t];
+            let out = &tx.view.outputs[o];
+            let own = outpoint_ref(tx.txid, out.n);
+            let group = group_of(t, o);
+            let mut notes: Vec<CoinNote> = findings
+                .entry(t)
+                .or_insert_with(|| super::analyze(&tx.view, index, settings))
+                .iter()
+                .filter(|f| about_the_coin(&f.kind) && f.outputs.contains(&out.n))
+                .map(|f| CoinNote {
+                    kind: f.kind.clone(),
+                    level: f.level,
+                })
+                .collect();
+            notes.extend(peel_note(graph, tx.txid, out.n));
+            let origin = index.coin_origin(tx.txid, out.n, out.owned.map(|o| o.wallet));
+            let kyc = group.and_then(|g| kyc_coins.get(&g)).copied().unwrap_or(0);
+            notes.extend(kyc_note(origin.origin, kyc));
+            notes.sort_by_key(|n| Reverse(n.level));
+            let linked = group
+                .and_then(|g| members.get(&g))
+                .map(|m| m.iter().filter(|c| **c != own).cloned().collect())
+                .unwrap_or_default();
+            CoinPrivacy {
+                txid: tx.txid.to_string(),
+                vout: out.n,
+                level: notes.iter().map(|n| n.level).max(),
+                notes,
+                linked,
+                origin: origin.origin,
+                origin_default: origin.wallet_default,
+                origin_from: origin.tag_from,
+                kyc_linked: kyc > 0,
+            }
+        })
+        .collect()
+}
+
+/// The peel-chain note of a coin, from [`PEEL_CHAIN_MIN`] payments in a row.
+pub(super) fn peel_note(graph: &Graph<'_>, txid: &str, vout: u32) -> Option<CoinNote> {
+    let length = graph.peel_chain(txid, vout);
+    (length >= PEEL_CHAIN_MIN).then(|| CoinNote {
+        kind: FindingKind::PeelChain {
+            length,
+            whole_fee_rates: graph.peel_fee_rates_whole(txid),
+        },
+        level: Level::Caution,
+    })
+}
+
+/// The KYC-link note of a coin of `origin` whose group holds `kyc_coins` KYC coins.
+fn kyc_note(origin: Origin, kyc_coins: u32) -> Option<CoinNote> {
+    let level = match origin {
+        _ if kyc_coins == 0 => return None,
+        Origin::NonKyc => Level::Exposed,
+        Origin::Unknown => Level::Caution,
+        Origin::Kyc => return None,
+    };
+    Some(CoinNote {
+        kind: FindingKind::KycLink { kyc_coins },
+        level,
+    })
+}

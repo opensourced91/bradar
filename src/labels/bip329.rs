@@ -1,0 +1,342 @@
+//! BIP329 — the wallet-label export format (D34): JSON Lines, UTF-8, one record per line,
+//! `{"type": …, "ref": …, "label": …}` plus optional fields. What Sparrow, Nunchuk and other
+//! wallets read and write.
+//!
+//! **Parsing is strict and bounded** ([`parse`]): at most [`MAX_IMPORT_LINES`] lines (the HTTP
+//! layer caps the bytes at [`MAX_IMPORT_BYTES`]), valid UTF-8, every non-blank line a JSON
+//! object whose `type` and `ref` are strings and whose `label`/`origin` are strings and
+//! `spendable` a boolean when present — anything else rejects the whole file, with the line
+//! number. Records of a type this app doesn't know, or whose `ref` isn't valid for its type,
+//! are **ignored and counted**, as BIP329 asks. Every label goes through
+//! [`labels::sanitize`]; cut ones are counted.
+//!
+//! **Writing** ([`to_line`]) serializes with `serde_json`, so every string is escaped by the
+//! JSON encoder — nothing is concatenated by hand. The `origin` written for a wallet is its
+//! *abbreviated descriptor* ([`abbreviated_origin`]): the script type and key origins, no keys.
+
+use crate::labels::{self, LabelType};
+use bitcoin::bip32::DerivationPath;
+use miniscript::{Descriptor, DescriptorPublicKey};
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::fmt;
+
+/// Largest import the server reads, in bytes (plain or `.age`).
+pub const MAX_IMPORT_BYTES: usize = 10 * 1024 * 1024;
+
+/// Most lines an import may have (blank ones included).
+pub const MAX_IMPORT_LINES: usize = 100_000;
+
+/// Longest `origin` kept, in bytes: an abbreviated descriptor is short; anything longer is
+/// dropped (the label itself is still imported).
+const MAX_ORIGIN_LEN: usize = 512;
+
+/// The first line of every age file: how an encrypted import is told from a plain one.
+pub const AGE_HEADER: &[u8] = b"age-encryption.org/v1\n";
+
+/// Is `bytes` an age file (by its header)?
+pub fn is_age(bytes: &[u8]) -> bool {
+    bytes.starts_with(AGE_HEADER)
+}
+
+/// One record read from a file: its type, canonical reference and the optional fields we keep.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    /// The record type.
+    pub kind: LabelType,
+    /// The canonical reference ([`labels::normalize_ref`]).
+    pub reference: String,
+    /// The sanitized label; `None` = the record has no (non-empty) label: an existing label is
+    /// left unchanged.
+    pub label: Option<String>,
+    /// The `origin` as given (printable ASCII only, else dropped).
+    pub origin: Option<String>,
+    /// `spendable` — kept for `output` records only (BIP329: it only applies to outputs).
+    pub spendable: Option<bool>,
+}
+
+/// What [`parse`] found.
+#[derive(Debug, Default, PartialEq)]
+pub struct Parsed {
+    /// The valid records of known types, one per (type, ref) — a later line wins — in file
+    /// order of their first appearance.
+    pub records: Vec<Record>,
+    /// Records of an unknown type, or with a reference that isn't valid for their type.
+    pub ignored: usize,
+    /// Labels cut to [`labels::MAX_LABEL_CHARS`].
+    pub shortened: usize,
+}
+
+/// The file isn't BIP329 JSON Lines; the text says where and why.
+#[derive(Debug, PartialEq)]
+pub struct ParseError(pub String);
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// An optional string field: absent or `null` → `None`; a string → it; anything else → error.
+fn opt_str<'a>(
+    obj: &'a serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<&'a str>, String> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(_) => Err(format!("\"{key}\" must be a string")),
+    }
+}
+
+/// Parse a BIP329 file (rules in the module docs). The bytes are the whole file, already
+/// decrypted if it was an age file.
+pub fn parse(bytes: &[u8]) -> Result<Parsed, ParseError> {
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| ParseError("the file is not UTF-8 text".into()))?;
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let mut parsed = Parsed::default();
+    let mut at: HashMap<(LabelType, String), usize> = HashMap::new();
+    for (n, line) in text.split('\n').enumerate() {
+        let number = n + 1;
+        if number > MAX_IMPORT_LINES {
+            return Err(ParseError(format!(
+                "too many lines: at most {MAX_IMPORT_LINES} are read"
+            )));
+        }
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.trim().is_empty() {
+            continue;
+        }
+        let bad = |why: &str| ParseError(format!("line {number}: {why}"));
+        let value: Value = serde_json::from_str(line).map_err(|_| bad("not valid JSON"))?;
+        let Value::Object(obj) = value else {
+            return Err(bad("not a JSON object"));
+        };
+        let kind = opt_str(&obj, "type").map_err(|e| bad(&e))?;
+        let reference = opt_str(&obj, "ref").map_err(|e| bad(&e))?;
+        let (Some(kind), Some(reference)) = (kind, reference) else {
+            return Err(bad("\"type\" and \"ref\" are required"));
+        };
+        let label = opt_str(&obj, "label").map_err(|e| bad(&e))?;
+        let origin = opt_str(&obj, "origin").map_err(|e| bad(&e))?;
+        let spendable = match obj.get("spendable") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(b)) => Some(*b),
+            Some(_) => return Err(bad("\"spendable\" must be true or false")),
+        };
+        let Some(kind) = LabelType::parse(kind) else {
+            parsed.ignored += 1; // BIP329: ignore types you don't know
+            continue;
+        };
+        let Ok(reference) = labels::normalize_ref(kind, reference) else {
+            parsed.ignored += 1;
+            continue;
+        };
+        let label = label.map(labels::sanitize).and_then(|s| {
+            if s.shortened {
+                parsed.shortened += 1;
+            }
+            (!s.text.is_empty()).then_some(s.text)
+        });
+        let origin = origin
+            .filter(|o| o.len() <= MAX_ORIGIN_LEN && o.bytes().all(|b| b.is_ascii_graphic()))
+            .map(str::to_string);
+        let record = Record {
+            kind,
+            reference: reference.clone(),
+            label,
+            origin,
+            spendable: spendable.filter(|_| kind == LabelType::Output),
+        };
+        match at.get(&(kind, reference.clone())) {
+            Some(&i) => parsed.records[i] = record,
+            None => {
+                at.insert((kind, reference), parsed.records.len());
+                parsed.records.push(record);
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+/// One exported record: the core fields, then the optional ones BIP329 lists, each written only
+/// when known. Field order = the order written.
+#[derive(Serialize, Debug, Default)]
+pub struct ExportRecord<'a> {
+    /// The type.
+    #[serde(rename = "type")]
+    pub kind: &'a str,
+    /// The reference.
+    #[serde(rename = "ref")]
+    pub reference: &'a str,
+    /// The label (absent for a record that only carries `spendable`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<&'a str>,
+    /// The originating wallet's abbreviated descriptor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<&'a str>,
+    /// Outputs only: may the wallet spend it?
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spendable: Option<bool>,
+    /// Confirmed height — only with at least 6 confirmations (BIP329).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// ISO-8601 UTC time of that block.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<String>,
+    /// `tx`: sats paid to miners.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fee: Option<i64>,
+    /// `tx`: signed sats entering the wallet(s); `input`/`output`: the coin's sats.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<i64>,
+    /// `addr`/`input`/`output`: `/chain/index` below the `origin`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keypath: Option<String>,
+    /// `addr`: confirmed heights with activity on the address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heights: Option<Vec<u32>>,
+}
+
+/// One JSON line (with its `\n`).
+pub fn to_line(record: &ExportRecord) -> Result<String, serde_json::Error> {
+    let mut line = serde_json::to_string(record)?;
+    line.push('\n');
+    Ok(line)
+}
+
+/// A unix time as ISO-8601 UTC (`2026-10-28T12:34:56Z`) — civil-from-days (H. Hinnant's
+/// algorithm), so no date library is needed.
+pub fn iso_time(unix: i64) -> String {
+    let days = unix.div_euclid(86_400);
+    let secs = unix.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
+}
+
+/// The `origin` of a key: `[fingerprint/path]` — the master fingerprint and the path from it,
+/// as the key's own origin says (or the key's own fingerprint, no path, when it has none).
+fn key_origin(key: &DescriptorPublicKey) -> String {
+    let path: Option<&DerivationPath> = match key {
+        DescriptorPublicKey::Single(k) => k.origin.as_ref().map(|(_, p)| p),
+        DescriptorPublicKey::XPub(k) => k.origin.as_ref().map(|(_, p)| p),
+        DescriptorPublicKey::MultiXPub(k) => k.origin.as_ref().map(|(_, p)| p),
+    };
+    match path {
+        Some(p) if !p.is_empty() => format!("[{}/{p}]", key.master_fingerprint()),
+        _ => format!("[{}]", key.master_fingerprint()),
+    }
+}
+
+/// A wallet's abbreviated descriptor for BIP329's `origin`: the descriptor with each key
+/// replaced by its key origin — no keys, no child path, no checksum. E.g.
+/// `wpkh([73c5da0a/84'/0'/0']xpub…/<0;1>/*)#…` → `wpkh([73c5da0a/84'/0'/0'])`.
+///
+/// **Fails closed** (D44): the export promises no keys, so if any key can't be found where it
+/// is expected, or anything key-like is left over, the origin is only the script type
+/// ([`script_type_only`], e.g. `wsh(sortedmulti())`) — never a descriptor with a key in it.
+pub fn abbreviated_origin(descriptor: &Descriptor<DescriptorPublicKey>) -> String {
+    let full = descriptor.to_string();
+    let keys: Vec<(String, String)> = descriptor
+        .iter_pk()
+        .map(|key| (key.to_string(), key_origin(&key)))
+        .collect();
+    replace_keys(&full, &keys)
+}
+
+/// [`abbreviated_origin`]'s core over the printed descriptor `full` and each key's
+/// `(printed, origin)`: drop the checksum, replace each key in turn (keys appear in the printed
+/// descriptor in the order `iter_pk` yields them, so each search starts past the previous
+/// replacement), and fall back to [`script_type_only`] on any miss or leftover key.
+fn replace_keys(full: &str, keys: &[(String, String)]) -> String {
+    let mut rest = full.split_once('#').map_or(full, |(d, _)| d);
+    let mut out = String::with_capacity(rest.len());
+    for (printed, origin) in keys {
+        let Some(at) = rest.find(printed.as_str()) else {
+            return script_type_only(full);
+        };
+        out.push_str(&rest[..at]);
+        out.push_str(origin);
+        rest = &rest[at + printed.len()..];
+    }
+    out.push_str(rest);
+    if looks_keyed(&out) {
+        return script_type_only(full);
+    }
+    out
+}
+
+/// Does `text` still hold something key-like: an extended key (`xpub`, `tpub`, `ypub`, … all
+/// contain `pub`), or a run of 64+ hex digits (a raw or x-only public key)?
+fn looks_keyed(text: &str) -> bool {
+    let mut hex_run = 0;
+    for c in text.chars() {
+        hex_run = if c.is_ascii_hexdigit() {
+            hex_run + 1
+        } else {
+            0
+        };
+        if hex_run >= 64 {
+            return true;
+        }
+    }
+    text.contains("pub")
+}
+
+/// The leading script-type functions of a printed descriptor, closed and empty: `wsh(…)` →
+/// `wsh()`, `sh(wsh(sortedmulti(2,…)))` → `sh(wsh(sortedmulti()))`. Only lowercase letters,
+/// digits and `_` before each `(`, so no key can survive it.
+fn script_type_only(full: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0;
+    let mut rest = full;
+    while let Some(open) = rest.find('(') {
+        let name = &rest[..open];
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        {
+            break;
+        }
+        out.push_str(name);
+        out.push('(');
+        depth += 1;
+        rest = &rest[open + 1..];
+    }
+    out.extend(std::iter::repeat_n(')', depth));
+    out
+}
+
+/// The extended public keys in a descriptor, in their standard form — what an `xpub` record
+/// must name to count as one of yours.
+pub fn xpubs(descriptor: &Descriptor<DescriptorPublicKey>) -> Vec<String> {
+    descriptor
+        .iter_pk()
+        .filter_map(|key| match key {
+            DescriptorPublicKey::XPub(k) => Some(k.xkey.to_string()),
+            DescriptorPublicKey::MultiXPub(k) => Some(k.xkey.to_string()),
+            DescriptorPublicKey::Single(_) => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

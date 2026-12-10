@@ -1,0 +1,433 @@
+  // ---------- Lightning (D45): your LND, read-only ----------
+  // What you hold in Lightning channels (pure): the node's local balance, or null when unknown.
+  const lnLocal = v => v && v.balance && known(v.balance.local) ? Number(v.balance.local) : null;
+  const lnShortKey = k => { const t = String(k ?? ""); return t.length > 20 ? `${t.slice(0, 10)}…${t.slice(-6)}` : t; };
+  const lnPeer = c => c.peer_alias ? esc(c.peer_alias) : `<code>${esc(lnShortKey(c.remote_pubkey))}</code>`;
+  // The connection's state for the status line and the Overview card (pure): { tone, text, note }.
+  // Amber for offline / refused / syncing — never red: none of them is an error of yours.
+  function lnStatusModel(v, now) {
+    if (!v) return { tone: "busy", text: "Loading your Lightning node…", note: "" };
+    const contact = known(v.last_contact) ? `last contact ${fmtAgo(now - v.last_contact)}` : "";
+    const block = v.node ? `block ${fmtNum(v.node.block_height)}` : "";
+    switch (v.state) {
+      case "not_configured":
+        return { tone: "off", text: "No Lightning node connected", note: "" };
+      case "connecting":
+        return { tone: "busy", text: "Connecting to your Lightning node…", note: "" };
+      case "connected":
+        return { tone: "live", text: `Connected${block ? " · " + block : ""}`, note: contact };
+      case "syncing":
+        return { tone: "warn", text: `Syncing with the chain${block ? " · " + block : ""}`, note: contact };
+      case "offline": {
+        const left = (v.retry_at ?? now) - now;
+        const retry = left > 0 ? `retrying in ${fmtIn(left)}` : "retrying now";
+        return { tone: "warn", text: `Offline — ${retry}`, note: [contact, v.error].filter(Boolean).join(" · ") };
+      }
+      case "refused":
+        return { tone: "warn", text: "Macaroon refused", note: v.error || "" };
+      default:
+        return { tone: "busy", text: "Working…", note: "" };
+    }
+  }
+  // The local/remote bar of a channel (pure): SVG geometry, hidden with the amounts (it shows
+  // how the capacity is split).
+  function lnBarHTML(local, remote) {
+    if (S.hide) return "";
+    const l = Number(local) || 0, r = Number(remote) || 0, total = l + r;
+    const lw = total > 0 ? (l / total) * 100 : 0;
+    return `<svg class="ln-bar" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true" focusable="false">` +
+      `<rect class="ln-bar-remote" width="100" height="4" rx="2"/><rect class="ln-bar-local" width="${lw.toFixed(2)}" height="4" rx="2"/></svg>`;
+  }
+  // The Overview card (pure): state, what you can send and receive, how many channels. Its
+  // payments are in Activity (D58: one home for payments).
+  function lightningCardHTML(v, now) {
+    const m = lnStatusModel(v, now);
+    const b = v.balance;
+    const n = (v.channels || []).length;
+    const totals = b
+      ? `<div class="ln-totals"><div><span class="k">Can send</span>${satsAmt(b.local)}</div><div><span class="k">Can receive</span>${satsAmt(b.remote)}</div></div>` +
+        lnBarHTML(b.local, b.remote)
+      : "";
+    const node = v.node ? `<span class="wname">${esc(v.node.alias || "Your node")}</span>` : `<span class="wname">Your node</span>`;
+    const count = v.channels ? `<div class="wmeta">${fmtNum(n)} channel${n === 1 ? "" : "s"}</div>` : "";
+    return `<a href="#lightning" class="wcard ln-card t-${m.tone}">
+        <div class="wcard-head">${node}<span class="ln-state">${esc(m.text)}</span></div>
+        ${totals}${count}</a>`;
+  }
+
+  // ---------- Lightning payments (D46): their rows live in Activity (D58) ----------
+  // An amount in msat as sats text (pure): "1,234.567" — decimals only for leftover msat. For
+  // the routing fee, always in sats like any fee.
+  function lnSatsText(msat) {
+    const n = toBig(msat);
+    const abs = n < 0n ? -n : n;
+    const whole = group3((abs / 1000n).toString());
+    const rest = abs % 1000n;
+    return rest ? `${whole}.${rest.toString().padStart(3, "0")}` : whole;
+  }
+  const lnFee = msat => S.hide ? `fee <span class="amt masked"><span aria-hidden="true">${MASK}</span><span class="sr">amount hidden</span></span>`
+    : `fee ${lnSatsText(msat)} sats`;
+  // A row's direction class: in (received), out (sent), self (to yourself), failed.
+  const lnDir = r => r.status === "failed" ? "failed" : r.kind === "received" ? "in" : r.kind === "self" ? "self" : "out";
+  // The amount as HTML in the current unit (pure): green "+" received, "−" sent (never red), no
+  // sign to yourself or for a failed payment; masked when hidden.
+  const lnAmt = (msat, dir) => msatAmt(msat, dir === "in" ? "+" : dir === "out" ? MINUS : "");
+  const LN_KINDS = { sent: "Sent", received: "Received", self: "To yourself" };
+  const lnKindText = r => r.status === "failed" ? "Failed payment" : esc(word(LN_KINDS, r.kind) || "Payment");
+  // A memo (the node's text, untrusted): bidi controls stripped, cut for the row, escaped,
+  // isolated — and masked with the amounts, like a label.
+  const MEMO_SHOWN = 120;
+  function lnMemo(text) {
+    if (S.hide) return `<span class="ln-memo">${LABEL_MASK}</span>`;
+    const full = cleanLabel(text);
+    const chars = [...full];
+    const shown = chars.length > MEMO_SHOWN ? `${chars.slice(0, MEMO_SHOWN).join("")}…` : full;
+    return `<bdi class="ln-memo" title="${esc(full)}">${esc(shown)}</bdi>`;
+  }
+  // The node a payment went to (pure): its alias if it is one of your channels' peers, else
+  // its short key; your own node for a payment to yourself.
+  function lnNodeName(key, v) {
+    if (!key) return "";
+    if (v && v.node && v.node.pubkey === key) return "your node";
+    const peer = ((v && v.channels) || []).find(c => c.remote_pubkey === key && c.peer_alias);
+    return peer ? esc(peer.peer_alias) : `<code title="${esc(key)}">${esc(lnShortKey(key))}</code>`;
+  }
+  // What a row says under its kind (pure): the memo (received, to yourself), the node it went
+  // to (sent), "keysend"; then the time.
+  function lnSubText(r, v) {
+    const what = r.keysend ? "Keysend"
+      : r.memo ? lnMemo(r.memo)
+      : r.kind === "sent" && r.destination ? `to ${lnNodeName(r.destination, v)}`
+      : "";
+    return [what, esc(fmtDayTime(r.time))].filter(Boolean).join(" · ");
+  }
+  // The Lightning tab's line to its payments (pure), under Balance: where they are, and how far
+  // the copy of your node's history is.
+  function lnPaymentsLineHTML(v) {
+    const h = v && v.history;
+    const progress = h && h.loading
+      ? `<p class="stat-line pending" role="status">Loading your history from your node… ${fmtNum(h.payments)} payment${h.payments === 1 ? "" : "s"} and ${fmtNum(h.invoices)} invoice${h.invoices === 1 ? "" : "s"} so far</p>` : "";
+    const capped = h && h.capped
+      ? `<p class="hint">Only your newest 100,000 payments and 100,000 invoices are kept here; older ones aren't shown.</p>` : "";
+    return `<p class="ln-pay-link"><a class="link" href="#activity?source=lightning">Payments and invoices → Activity</a></p>${progress}${capped}`;
+  }
+  // What changes the feed's Lightning rows: the counts and the newest movement (pure).
+  const lnPaySig = v => v && v.history ? `${v.history.payments}:${v.history.invoices}:${(v.latest || [])[0]?.cursor ?? ""}:${(v.latest || []).map(r => r.status).join(",")}` : "";
+  const UNAVAILABLE = (v, feature) => (v.unavailable || []).find(u => u.feature === feature);
+  const unavailableHTML = (v, feature) => {
+    const u = UNAVAILABLE(v, feature);
+    return u ? `<p class="msg">${esc(u.reason)}</p>` : "";
+  };
+  const PENDING_KINDS = { opening: "Opening", closing: "Closing", force_closing: "Force-closing" };
+  const CLOSE_TYPES = { COOPERATIVE_CLOSE: "Closed together", LOCAL_FORCE_CLOSE: "Force-closed by you",
+    REMOTE_FORCE_CLOSE: "Force-closed by the peer", BREACH_CLOSE: "Breach closed",
+    FUNDING_CANCELED: "Funding canceled", ABANDONED: "Abandoned" };
+  function lnChannelHTML(c) {
+    const flags = [c.active ? "" : `<span class="warn-inline">inactive</span>`, c.private ? `<span class="kind">private</span>` : ""].filter(Boolean).join(" ");
+    return `<li class="ln-ch">
+        <div class="ln-ch-head"><span class="wname">${lnPeer(c)}</span>${flags ? `<span class="ln-flags">${flags}</span>` : ""}<span class="ln-cap">${satsAmt(c.capacity)}</span></div>
+        ${lnBarHTML(c.local, c.remote)}
+        <div class="ln-ch-amts"><span><span class="k">Can send</span> ${satsAmt(c.local)}</span><span><span class="k">Can receive</span> ${satsAmt(c.remote)}</span></div>
+      </li>`;
+  }
+  function lnPendingHTML(c) {
+    const kind = esc(PENDING_KINDS[c.kind] ?? c.kind);
+    const wait = c.kind === "force_closing" && known(c.blocks_til_maturity)
+      ? ` · your funds can be swept in ${fmtNum(c.blocks_til_maturity)} block${c.blocks_til_maturity === 1 ? "" : "s"}` : "";
+    const back = c.limbo ? `<span><span class="k">On its way back</span> ${satsAmt(c.limbo)}</span>` : "";
+    return `<li class="ln-ch">
+        <div class="ln-ch-head"><span class="wname">${lnPeer(c)}</span><span class="ln-flags"><span class="pending">${kind}</span>${wait}</span><span class="ln-cap">${satsAmt(c.capacity)}</span></div>
+        <div class="ln-ch-amts"><span><span class="k">Yours</span> ${satsAmt(c.local)}</span>${back}</div>
+      </li>`;
+  }
+  function lnClosedHTML(c) {
+    return `<li class="ln-ch">
+        <div class="ln-ch-head"><span class="wname">${lnPeer(c)}</span><span class="ln-flags">${esc(CLOSE_TYPES[c.close_type] ?? c.close_type)} · block ${fmtNum(c.close_height)}</span><span class="ln-cap">${satsAmt(c.capacity)}</span></div>
+        <div class="ln-ch-amts"><span><span class="k">Back to you</span> ${satsAmt(c.settled)}</span></div>
+      </li>`;
+  }
+  // The Lightning tab below the status line (pure).
+  function lightningHTML(v) {
+    if (!v) return "";
+    if (v.state === "not_configured") {
+      return `<section class="card"><h2>Connect your Lightning node</h2>
+        <p class="hint">See your LND's channels, balances and payments next to your on-chain wallets — read over Tor, with a macaroon that can only read.</p>
+        <div class="actions"><button type="button" class="btn-primary" data-ln-settings>Open Settings → Node</button></div></section>`;
+    }
+    const parts = [];
+    if (v.node) {
+      const n = v.node;
+      const facts = [`<span><span class="k">Version</span> ${esc(n.version)}</span>`,
+        n.network ? `<span><span class="k">Network</span> ${esc(n.network)}</span>` : "",
+        `<span><span class="k">Channels</span> ${fmtNum(n.active_channels)} active · ${fmtNum(n.inactive_channels)} inactive · ${fmtNum(n.pending_channels)} pending</span>`,
+        `<span><span class="k">Synced</span> ${n.synced_to_chain ? "chain" : "<span class=\"pending\">not with the chain yet</span>"}${n.synced_to_graph ? " · graph" : ""}</span>`]
+        .filter(Boolean).join("");
+      const pf = Number.isInteger(v.privacy_findings) && v.privacy_findings >= 0 ? v.privacy_findings : null;
+      const pfLine = pf === null ? "" : `<p class="ln-pv"><a class="link" href="#privacy">${pf ? esc(lnPlural(pf, "privacy finding")) : "No privacy findings"} · see Privacy</a></p>`;
+      parts.push(`<section class="card"><h2>${esc(n.alias || "Your node")}</h2>
+        <p class="ln-key"><code title="${esc(n.pubkey)}">${esc(lnShortKey(n.pubkey))}</code></p>
+        <div class="ln-facts">${facts}</div>${pfLine}</section>`);
+    }
+    const b = v.balance;
+    parts.push(`<section class="card"><h2>Balance</h2>${b
+      ? `<div class="ln-totals big"><div><span class="k">Can send</span>${satsAmt(b.local)}</div><div><span class="k">Can receive</span>${satsAmt(b.remote)}</div></div>
+         ${lnBarHTML(b.local, b.remote)}
+         ${b.pending_open_local ? `<p class="stat-line">Opening: ${satsAmt(b.pending_open_local)} more to send once the channels confirm</p>` : ""}
+         ${b.unsettled_local || b.unsettled_remote ? `<p class="stat-line">In flight: ${satsAmt(b.unsettled_local)} out · ${satsAmt(b.unsettled_remote)} in</p>` : ""}`
+      : unavailableHTML(v, "balance") || `<p class="msg">Not known yet.</p>`}${lnPaymentsLineHTML(v)}</section>`);
+    const chans = v.channels;
+    // Inactive channels first (they need you), then the largest: 5, the rest folded.
+    const chFold = chans && foldMore(chans.slice().sort((a, b) => Number(!b.active) - Number(!a.active) ||
+      (Number(b.capacity) || 0) - (Number(a.capacity) || 0)).map(lnChannelHTML), 5, "channels", "ln-ch-more");
+    parts.push(`<section class="card"><h2>Channels</h2>${chans
+      ? (chans.length ? `<ul class="ln-list">${chFold.items}</ul>${chFold.more}` : `<p class="msg">No open channels.</p>`)
+      : unavailableHTML(v, "channels") || `<p class="msg">Not known yet.</p>`}</section>`);
+    const pend = v.pending;
+    if (pend && pend.channels.length) {
+      const limbo = pend.total_limbo ? `<p class="stat-line">On their way back on-chain: ${satsAmt(pend.total_limbo)}</p>` : "";
+      parts.push(`<section class="card"><h2>Opening and closing</h2>${limbo}<ul class="ln-list">${pend.channels.map(lnPendingHTML).join("")}</ul></section>`);
+    } else if (UNAVAILABLE(v, "pending")) {
+      parts.push(`<section class="card"><h2>Opening and closing</h2>${unavailableHTML(v, "pending")}</section>`);
+    }
+    const closed = v.closed;
+    if (closed && closed.length) {
+      parts.push(`<section class="card"><details class="ln-closed"><summary><h2>Closed channels <span class="muted">(${fmtNum(closed.length)})</span></h2></summary>
+        <ul class="ln-list">${closed.map(lnClosedHTML).join("")}</ul></details></section>`);
+    } else if (UNAVAILABLE(v, "closed")) {
+      parts.push(`<section class="card"><h2>Closed channels</h2>${unavailableHTML(v, "closed")}</section>`);
+    }
+    return parts.join("");
+  }
+  function renderLnStatus() {
+    const box = $("ln-status");
+    if (S.ln.error && !S.ln.view) {
+      box.className = "callout ln-status t-warn";
+      box.textContent = S.ln.error;
+      return;
+    }
+    renderNodeSummaries();
+    const m = lnStatusModel(S.ln.view, nowSec());
+    box.className = `callout ln-status t-${m.tone}`;
+    box.innerHTML = `<b>${esc(m.text)}</b>${m.note ? `<span class="callout-note">${esc(m.note)}</span>` : ""}`;
+  }
+  function renderLightning() {
+    renderLnStatus();
+    $("ln-body").innerHTML = lightningHTML(S.ln.view);
+  }
+  async function loadLightning() {
+    const gen = ++S.ln.gen;
+    try {
+      const r = await api("/api/lightning");
+      if (r.status === 401) return goHome();
+      if (!r.ok) throw new Error((await r.text()) || `error ${r.status}`);
+      const v = await r.json();
+      if (gen !== S.ln.gen) return; // a newer load is under way
+      S.ln.view = v;
+      S.ln.error = "";
+      // The stored history changed (or a node was added / removed): the feed is read again,
+      // like after new on-chain transactions — Overview's recent rows and Activity (D58).
+      const sig = `${v.state === "not_configured" ? "none" : "node"}:${lnPaySig(v)}`;
+      if (S.ln.sig !== null && sig !== S.ln.sig) {
+        S.stale.recent = true;
+        if (S.tab === "overview") loadRecent();
+        onTxsChanged();
+      }
+      S.ln.sig = sig;
+    } catch (e) {
+      if (gen !== S.ln.gen) return;
+      S.ln.error = `Couldn't read the Lightning state: ${e.message}`;
+    }
+    refresh("overview", "lightning", "activity");
+  }
+
+  // ---------- Settings → Node → Lightning ----------
+  // An lndconnect link (pure): lndconnect://<host>:<port>?cert=<base64url DER>&macaroon=… →
+  // { host, port, cert (PEM, or ""), macaroon: was one in it } — or null. The macaroon is never
+  // read: on Umbrel it is the admin one.
+  function parseLndconnect(link) {
+    const m = /^lndconnect:\/\/([^/?#:\s]+)(?::(\d{1,5}))?\/?(?:\?([^#\s]*))?$/i.exec(String(link ?? "").trim());
+    if (!m) return null;
+    const params = new Map();
+    for (const part of (m[3] || "").split("&")) {
+      const i = part.indexOf("=");
+      if (i > 0) params.set(part.slice(0, i), part.slice(i + 1));
+    }
+    let cert = "";
+    if (params.has("cert")) {
+      let b64;
+      try { b64 = decodeURIComponent(params.get("cert")); } catch (_) { return null; }
+      if (!/^[A-Za-z0-9_\-+/]+=*$/.test(b64)) return null;
+      b64 = b64.replace(/=+$/, "").replace(/-/g, "+").replace(/_/g, "/");
+      while (b64.length % 4) b64 += "=";
+      const lines = b64.match(/.{1,64}/g) || [];
+      cert = `-----BEGIN CERTIFICATE-----\n${lines.join("\n")}\n-----END CERTIFICATE-----\n`;
+    }
+    const port = m[2] ? Number(m[2]) : 8080;
+    if (!(port >= 1 && port <= 65535)) return null;
+    return { host: m[1].toLowerCase(), port, cert, macaroon: params.has("macaroon") };
+  }
+  function useLndconnect() {
+    const input = $("ln-link");
+    const parsed = parseLndconnect(input.value);
+    input.value = ""; // the link (and the admin macaroon it may carry) leaves the page at once
+    const note = $("ln-link-note");
+    if (!parsed) { note.textContent = "That isn't an lndconnect link (lndconnect://…)."; return; }
+    $("ln-onion").value = parsed.host;
+    $("ln-port").value = String(parsed.port);
+    if (parsed.cert) $("ln-cert").value = parsed.cert;
+    showSaved("lightning", "");
+    note.textContent = `Filled in the address${parsed.cert ? ", the port and the certificate" : " and the port"}.` +
+      (parsed.macaroon ? " The link's macaroon was ignored: add the one you baked below." : "");
+  }
+  // The stored node as one line of Settings (pure).
+  function lnCurrentText(c) {
+    if (!c) return "No Lightning node connected.";
+    const n = (c.calls || []).length;
+    const missing = (c.missing || []).map(x => String(x).split("/").pop());
+    const all = n + missing.length; // the app's calls: allowed + missing
+    return `${shortOnion(c.onion)}:${c.port} · macaroon set · ${n} of ${all} calls allowed` +
+      (missing.length ? ` (not ${missing.join(", ")})` : "") +
+      ` · ${c.cert_pinned ? "certificate pinned" : "any certificate for this onion"}`;
+  }
+  function renderLightningSettings() {
+    const c = S.cfg.server?.lightning ?? null;
+    $("ln-current").textContent = lnCurrentText(c);
+    $("ln-mac-name").textContent = S.ln.macaroonName;
+    renderBake();
+    renderNodeSummaries();
+    renderAccounts();
+  }
+  // Step 2's one command block: lncli, or the same inside Umbrel's LND container.
+  function renderBake() {
+    const umbrel = S.bake === "umbrel";
+    $("ln-bake-box").hidden = umbrel;
+    $("ln-bake-umbrel-box").hidden = !umbrel;
+    $("ln-bake-lncli").setAttribute("aria-pressed", String(!umbrel));
+    $("ln-bake-umb").setAttribute("aria-pressed", String(umbrel));
+  }
+  const bakeShown = () => $(S.bake === "umbrel" ? "ln-bake-umbrel" : "ln-bake").textContent;
+  const hexOf = buf => Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, "0")).join("");
+  const MAX_MACAROON = 4096; // bytes, the server's limit
+  async function chooseMacaroon() {
+    const f = $("ln-mac-file").files && $("ln-mac-file").files[0];
+    $("ln-mac-file").value = "";
+    if (!f) return;
+    showSaved("lightning", "");
+    if (f.size > MAX_MACAROON) { $("ln-error").textContent = "This file is too large to be a macaroon."; return; }
+    S.ln.macaroon = hexOf(await f.arrayBuffer());
+    S.ln.macaroonName = f.name;
+    $("ln-mac-hex").value = "";
+    $("ln-error").textContent = "";
+    renderLightningSettings();
+  }
+  function clearLightningForm() {
+    for (const id of ["ln-cert", "ln-mac-hex", "ln-link"]) $(id).value = "";
+    S.ln.macaroon = ""; S.ln.macaroonName = "";
+    $("ln-link-note").textContent = "";
+  }
+  // ---------- Settings → Wallets → Watch the node's on-chain wallet (D48) ----------
+  // The proposed wallets, flat, in the order the dialog lists them (pure).
+  const accWallets = data => asList(data?.proposal?.accounts).flatMap(a => asList(a.wallets));
+  // The dialog (pure over S and the page's bake commands). Names from the node are escaped.
+  function accountsHTML(acc) {
+    if (acc.loading) return `<p class="msg">Reading your node's accounts over Tor…</p>`;
+    if (acc.error) return `<p class="callout ln-status t-warn"><b>Couldn't read your node's accounts</b><span class="callout-note">${esc(acc.error)}</span></p>`;
+    const data = acc.data;
+    if (!data) return "";
+    if (data.missing) {
+      const bake = esc(($("ln-bake").textContent || "").trim());
+      const umbrel = esc(($("ln-bake-umbrel").textContent || "").trim());
+      return `<div class="ln-missing"><p class="msg">Your macaroon doesn't allow ${esc(String(data.missing).split("/").pop())}, so the node's accounts can't be read. Bake a new macaroon with this command on your node and save it in Settings → Node:</p>
+        <pre class="cmd">${bake}</pre><p class="hint">On Umbrel:</p><pre class="cmd">${umbrel}</pre></div>`;
+    }
+    const p = data.proposal || {};
+    let n = -1;
+    const items = asList(p.accounts).map(a => {
+      const counts = `${fmtNum(a.receive)} receive · ${fmtNum(a.change)} change address${a.change === 1 ? "" : "es"} used`;
+      const head = `<div class="ln-acc-head"><b><bdi>${esc(a.name || "Account")}</bdi></b><span class="kind">${esc(a.kind)}</span>` +
+        `${a.watch_only ? `<span class="kind">watch-only on your node</span>` : ""}<span class="muted">${esc(a.path || "")}${a.path ? " · " : ""}${counts}</span></div>`;
+      if (a.skipped) return `<li class="ln-acc-item">${head}<p class="muted ln-acc-w">${esc(a.skipped)}</p></li>`;
+      const wallets = asList(a.wallets).map(w => {
+        n += 1;
+        const id = `ln-acc-w-${n}`;
+        const watched = w.watched_by != null;
+        const markable = watched && asList(w.mark).length > 0;
+        const box = `<input type="checkbox" id="${id}" data-ln-acc="${n}"${watched && !markable ? " disabled" : acc.ticked.has(n) ? " checked" : ""}>`;
+        const state = !watched ? ""
+          : markable ? `<span class="tag mine">already watched as <bdi>${esc(w.watched_by)}</bdi> — mark as the node's wallet</span>`
+          : `<span class="tag mine">already watched as <bdi>${esc(w.watched_by)}</bdi></span>`;
+        return `<p class="ln-acc-w">${box}<label for="${id}"><bdi>${esc(w.name)}</bdi></label>${state}<code title="${esc(w.descriptor)}">${esc(w.descriptor)}</code></p>`;
+      }).join("");
+      const gap = asList(a.gap).map(g => `<p class="ln-acc-gap">Your node derived ${fmtNum(g.derived)} ${g.chain === "change" ? "change" : "receive"} addresses; set the gap limit to at least ${fmtNum(g.needed)}.</p>`).join("");
+      return `<li class="ln-acc-item">${head}${wallets}${gap}</li>`;
+    }).join("");
+    const gapLine = known(p.gap_needed)
+      ? `<p class="ln-acc-gap">The gap limit is ${fmtNum(p.gap_limit)}: with it, the app may not find every coin your node has. <button type="button" class="btn-link" data-ln-gap>Set the gap limit in Settings → Node</button></p>` : "";
+    const none = !accWallets(data).length ? `<p class="msg">Nothing to add from your node.</p>` : "";
+    return `<ul class="ln-acc-list">${items}</ul>${none}${gapLine}
+      <p class="hint">Watched wallets are ordinary wallets: rename them in Settings → Wallets. They are marked as your node's wallet, so Receive leaves them out: take their addresses from your node (for example <code>lncli newaddress p2tr</code>).</p>`;
+  }
+  function renderAccounts() {
+    const acc = S.ln.acc;
+    $("ln-acc-body").innerHTML = accountsHTML(acc);
+    const addable = accWallets(acc.data).some(accTickable);
+    $("ln-acc-save-box").hidden = !addable || !!acc.error || acc.loading;
+  }
+  async function readAccounts() {
+    const acc = S.ln.acc;
+    if (acc.loading) return;
+    Object.assign(acc, { loading: true, error: "", data: null, ticked: new Set() });
+    showSaved("lnacc", "");
+    $("ln-acc-error").textContent = "";
+    renderAccounts();
+    try {
+      const r = await api("/api/lightning/accounts");
+      if (r.status === 401) return goHome();
+      if (!r.ok) throw new Error((await r.text()) || `error ${r.status}`);
+      acc.data = await r.json();
+      // Ticked at first: what isn't watched yet, of accounts your node has used.
+      let n = -1;
+      for (const a of asList(acc.data?.proposal?.accounts)) {
+        for (const w of asList(a.wallets)) {
+          n += 1;
+          if (accTickable(w) && (w.watched_by != null || (a.receive + a.change) > 0)) acc.ticked.add(n);
+        }
+      }
+    } catch (e) {
+      acc.error = e.message;
+    } finally {
+      acc.loading = false;
+      renderAccounts();
+    }
+  }
+  // A proposed wallet can be ticked (pure): not watched yet, or watched by a wallet that doesn't
+  // say yet that it is the node's (its `mark`).
+  const accTickable = w => w.watched_by == null || asList(w.mark).length > 0;
+  // The config save's wallets (pure): the ones in force — those a ticked mark names get its
+  // markers — then the ticked proposals not watched yet, with their markers.
+  function accountsPreset(server, data, ticked) {
+    const marks = new Map();
+    accWallets(data).forEach((w, i) => {
+      if (ticked.has(i) && w.watched_by != null) for (const m of asList(w.mark)) marks.set(m.id, m);
+    });
+    const kept = (server?.wallets || []).map(w => {
+      const m = marks.get(w.id);
+      return { ...savedWallet(w), ...(m ? { source: m.source, chain: m.chain ?? null } : {}) };
+    });
+    const added = accWallets(data).filter((w, i) => ticked.has(i) && w.watched_by == null)
+      .map(w => ({ name: w.name, descriptor: w.descriptor, origin: null, source: w.source ?? null, chain: w.chain ?? null }));
+    return { wallets: kept.concat(added), changes: marks.size + added.length };
+  }
+  function saveAccounts() {
+    const acc = S.ln.acc;
+    const preset = accountsPreset(S.cfg.server, acc.data, acc.ticked);
+    if (!preset.changes) {
+      $("ln-acc-error").textContent = "Tick at least one wallet to watch.";
+      return;
+    }
+    saveSection("lnacc", { wallets: preset.wallets, changes: preset.changes });
+  }
+
+  // Remove, in the danger area of Settings → Node: its confirm is the passphrase ask itself.
+  function askRemoveLightning() { saveSection("lightning", { lightning: { remove: true } }, "lnrm"); }
+

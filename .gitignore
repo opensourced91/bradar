@@ -1,0 +1,32 @@
+# Rust build output
+/target
+
+# Old plaintext config files (real xpubs + onion), from before the encrypted vault (D15).
+# The app no longer reads them — settings are entered in the browser and kept in vault.age —
+# but a real one may still sit in a working copy. NEVER commit.
+/config.toml
+/config_real.toml
+
+# Your data, if it lives in the repo folder: the app keeps it in a per-user data directory
+# (D22), but older versions used the working directory, and `--data-dir .` still can.
+# Encrypted vault (D15) — your config and the DB key at rest. Never commit.
+/vault.age
+# Encrypted history DB (D16) — your transaction graph and labels at rest. Never commit.
+/history.db
+/history.db-*
+
+# JetBrains IDE settings (machine-specific)
+/.idea
+
+# Machine-local tool config (e.g. the IDE's MCP server endpoint) — no place in the repo
+/.mcp.json
+
+# macOS noise
+.DS_Store
+
+# Temp file of an in-progress atomic vault write
+/vault.age.tmp
+
+# Working scratch that must survive a reboot (mockups, build dirs, scratch data dirs).
+# Never committed; cleaned when a change is verified (mockups kept until their feature ships).
+/tmp/

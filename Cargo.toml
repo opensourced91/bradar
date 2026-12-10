@@ -1,0 +1,61 @@
+[package]
+name = "bradar"
+version = "0.1.0"
+edition = "2024"
+# `std::fs::File::try_lock` (the single-instance lock, D44) is stable since 1.89.
+rust-version = "1.89"
+license = "AGPL-3.0-or-later"
+
+[dependencies]
+age = "0.12.1"
+axum = "0.8.9"
+axum-extra = { version = "0.12.6", features = ["cookie"] }
+# LND's invoice payment hashes are protobuf `bytes`, base64 in its JSON (D46). Already in the
+# tree through `age`.
+base64 = "0.22.1"
+bitcoin = "0.32.101"
+dirs = "7.0.0"
+# Already in the tree through axum; used directly for the SSE stream (`stream::unfold`, D30).
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
+# Lightning (D45): the HTTP/1.1 client to your LND's REST interface. Already in the tree through
+# axum; here with the client side switched on.
+http-body-util = "0.1.5"
+hyper = { version = "1.11.1", features = ["client", "http1"] }
+hyper-util = { version = "0.1.20", default-features = false, features = ["tokio"] }
+miniscript = "13.1.0"
+# The Receive view's QR code (D32): only the SVG renderer — no image-codec dependencies.
+qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
+rand = "0.10.2"
+# TLS to your LND (D45): the `ring` provider only (no aws-lc / cmake), TLS 1.2 + 1.3.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# `fallible_uint`: u64 in and out of SQL, checked (a value above i64::MAX is an error, never a
+# wrap) — the Lightning history's indexes and msat amounts (D46).
+rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl", "fallible_uint"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+subtle = "2.6.1"
+tokio = { version = "1.54.1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+toml = "1.1.2"
+zeroize = { version = "1.9.1", features = ["serde"] }
+
+# Project-wide lint policy. `cargo build`/`clippy` read this.
+[lints.rust]
+# Watch-only wallet tool: we never need `unsafe`, so forbid it entirely.
+unsafe_code = "forbid"
+
+# Debug builds (`cargo build`, `cargo test`, `cargo run` without `--release`): every dependency
+# optimized, our own crate still a normal debug build (fast to rebuild, full debug info). The
+# heavy work at unlock is all in dependencies — age's scrypt (cost pinned at 2^18, D44),
+# SQLCipher's C code and its vendored OpenSSL, secp256k1, rustls — and unoptimized it made a
+# debug unlock take 18.8 s against 0.35 s in release. Dependencies are rebuilt only when they
+# change, so this costs a slower first build, not slower edits. `--release` stays the way to
+# run the app.
+[profile.dev.package."*"]
+opt-level = 3
+
+[dev-dependencies]
+# Tests decode the served QR SVG with an independent reader (no image codecs needed).
+rqrr = { version = "0.11.0", default-features = false }
+# The fake LND's TLS certificate, generated at test time (no private key is committed).
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }

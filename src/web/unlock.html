@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unlock · B-Radar</title>
+<link rel="stylesheet" href="/auth.css">
+</head>
+<body class="unlock-body">
+  <div class="stage">
+    <main class="card">
+      <h1><span class="sr-label">B-Radar</span><span class="logo" aria-hidden="true"><b
+        class="mark">₿<span class="radar"><span class="sweep"></span><span class="blip b1"></span><span
+        class="blip b2"></span><span class="blip b3"></span><span class="blip b4"></span><span
+        class="blip b5"></span></span></b>-RADAR</span></h1>
+      <p class="tagline">watch-only · your wallets · via your node · over Tor</p>
+      <form id="unlock-form" method="post" action="/unlock">
+        <label class="sr-label" for="pass">Passphrase</label>
+        <input id="pass" name="passphrase" type="password" required autofocus
+               autocomplete="current-password" placeholder="passphrase">
+        <button type="submit" id="go" class="btn-primary">Unlock</button>
+      </form>
+      <div class="error" id="err" role="alert"></div>
+    </main>
+  </div>
+<script src="/unlock.js"></script>
+</body>
+</html>

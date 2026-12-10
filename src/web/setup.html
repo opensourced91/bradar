@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Set up · B-Radar</title>
+<link rel="stylesheet" href="/auth.css">
+</head>
+<body>
+<div class="stage">
+<main class="wrap">
+  <div class="logo-block">
+    <p class="logo"><span class="sr-label">B-Radar</span><span aria-hidden="true"><b
+      class="mark">₿<span class="radar"><span class="sweep"></span><span class="blip b1"></span><span
+      class="blip b2"></span><span class="blip b3"></span><span class="blip b4"></span><span
+      class="blip b5"></span></span></b>-RADAR</span></p>
+    <p class="tagline">watch-only · your wallets · via your node · over Tor</p>
+  </div>
+
+  <h1>Set up your <b>vault</b></h1>
+  <p class="lede">Name your wallets and paste their descriptors. Everything is encrypted with your
+     passphrase and stored only on this machine.</p>
+
+  <form id="setup-form" novalidate>
+    <h2>Wallets</h2>
+    <p class="hint">Give each wallet a name and paste the descriptor exactly as your wallet exports
+       it (any script type, multisig included; checksum optional).</p>
+
+    <div class="cfg-wallets" id="cfg-wallets"></div>
+    <button type="button" class="btn-sm" id="cfg-add">+ Add wallet</button>
+
+    <h2>Connection</h2>
+    <div class="cfg-grid">
+      <div class="field">
+        <label for="cfg-tor">Tor proxy (on this machine)</label>
+        <input type="text" id="cfg-tor" class="mono" value="127.0.0.1:9050"
+          autocomplete="off" spellcheck="false" title="127.0.0.1:port, localhost:port or [::1]:port">
+      </div>
+      <div class="field">
+        <label for="cfg-port">Electrum port</label>
+        <input type="number" id="cfg-port" min="1" max="65535" inputmode="numeric" value="50001">
+      </div>
+      <div class="field span-2">
+        <label for="cfg-onion">Electrum onion address (v3: 56 characters + .onion)</label>
+        <input type="text" id="cfg-onion" class="mono" placeholder="56 characters….onion"
+          autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="cfg-gap">Gap limit</label>
+        <input type="number" id="cfg-gap" min="1" max="1000" inputmode="numeric" value="20">
+      </div>
+    </div>
+
+    <h2>Passphrase</h2>
+    <div class="field">
+      <label for="cfg-pass">Vault passphrase</label>
+      <input type="password" id="cfg-pass" autocomplete="new-password" minlength="12"
+        placeholder="At least 12 characters">
+    </div>
+
+    <div class="warn">This passphrase is the only key to your vault. There's no recovery —
+      if you forget it, you re-enter your descriptors.</div>
+
+    <button type="submit" class="btn-primary">Create vault &amp; unlock</button>
+    <div class="error" id="cfg-error" role="alert"></div>
+  </form>
+</main>
+</div>
+<script src="/setup.js"></script>
+</body>
+</html>

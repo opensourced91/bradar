@@ -1,0 +1,86 @@
+{
+  "failed_count": 1,
+  "items": [
+    {
+      "amount_msat": 8000000,
+      "cursor": "1763378800:p:5",
+      "destination": null,
+      "fee_msat": 0,
+      "keysend": false,
+      "kind": "sent",
+      "memo": null,
+      "source": "lightning",
+      "status": "in_flight",
+      "time": 1763378800
+    },
+    {
+      "amount_msat": 2100000,
+      "cursor": "1763293660:i:2",
+      "destination": null,
+      "fee_msat": null,
+      "keysend": true,
+      "kind": "received",
+      "memo": null,
+      "source": "lightning",
+      "status": "settled",
+      "time": 1763293660
+    },
+    {
+      "amount_msat": 30000000,
+      "cursor": "1763207200:p:4",
+      "destination": "021111111111111111111111111111111111111111111111111111111111111111",
+      "fee_msat": 12000,
+      "keysend": false,
+      "kind": "self",
+      "memo": "Move to the savings channel",
+      "source": "lightning",
+      "status": "succeeded",
+      "time": 1763207200
+    },
+    {
+      "amount_msat": 120500250,
+      "cursor": "1763120800:p:3",
+      "destination": "027777777777777777777777777777777777777777777777777777777777777777",
+      "fee_msat": 15410,
+      "keysend": false,
+      "kind": "sent",
+      "memo": null,
+      "source": "lightning",
+      "status": "succeeded",
+      "time": 1763120800
+    },
+    {
+      "amount_msat": 100000000,
+      "cursor": "1763034460:i:1",
+      "destination": null,
+      "fee_msat": null,
+      "keysend": false,
+      "kind": "received",
+      "memo": "Coffee beans — November",
+      "source": "lightning",
+      "status": "settled",
+      "time": 1763034460
+    },
+    {
+      "amount_msat": 25000000,
+      "cursor": "1762861600:p:1",
+      "destination": "02a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "fee_msat": 3000,
+      "keysend": false,
+      "kind": "sent",
+      "memo": null,
+      "source": "lightning",
+      "status": "succeeded",
+      "time": 1762861600
+    }
+  ],
+  "next_cursor": null,
+  "waiting": [
+    {
+      "amount_msat": 15000000,
+      "created": 1763372800,
+      "expires": 1763459200,
+      "memo": "Invoice 43 — design work"
+    }
+  ]
+}

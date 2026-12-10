@@ -1,0 +1,197 @@
+use super::*;
+use std::str::FromStr;
+
+const TXID: &str = "f91d0a8a78462bc59398f2c5d7a84fcff491c26ba54c4833478b202796c8aafd";
+const XPUB: &str = "xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V";
+const RECV_0: &str = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
+
+#[test]
+fn parses_known_types_and_ignores_unknown_ones_and_bad_refs() {
+    let file = format!(
+        "{{\"type\":\"tx\",\"ref\":\"{TXID}\",\"label\":\"Rent\",\"origin\":\"wpkh([d34db33f/84'/0'/0'])\",\"height\":800000,\"rate\":{{\"USD\":1}}}}\n\
+         {{\"type\":\"addr\",\"ref\":\"{RECV_0}\",\"label\":\"Salary\"}}\r\n\
+         \n\
+         {{\"type\":\"output\",\"ref\":\"{TXID}:1\",\"label\":\"Change\",\"spendable\":false}}\n\
+         {{\"type\":\"input\",\"ref\":\"{TXID}:0\",\"label\":\"From exchange\",\"spendable\":true}}\n\
+         {{\"type\":\"xpub\",\"ref\":\"{XPUB}\",\"label\":\"Account 0\"}}\n\
+         {{\"type\":\"spaceship\",\"ref\":\"x\",\"label\":\"future type\"}}\n\
+         {{\"type\":\"tx\",\"ref\":\"not-a-txid\",\"label\":\"bad ref\"}}\n\
+         {{\"type\":\"addr\",\"ref\":\"tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx\",\"label\":\"testnet\"}}\n\
+         {{\"type\":\"output\",\"ref\":\"{TXID}:2\",\"spendable\":true}}\n"
+    );
+    let p = parse(format!("\u{FEFF}{file}").as_bytes()).unwrap();
+    assert_eq!(p.ignored, 3);
+    assert_eq!(p.shortened, 0);
+    let kinds: Vec<_> = p.records.iter().map(|r| r.kind.as_str()).collect();
+    assert_eq!(kinds, ["tx", "addr", "output", "input", "xpub", "output"]);
+    assert_eq!(
+        p.records[0].origin.as_deref(),
+        Some("wpkh([d34db33f/84'/0'/0'])")
+    );
+    assert_eq!(p.records[2].spendable, Some(false));
+    assert_eq!(
+        p.records[3].spendable, None,
+        "spendable is for outputs only"
+    );
+    assert_eq!(
+        (p.records[5].label.as_deref(), p.records[5].spendable),
+        (None, Some(true))
+    );
+}
+
+#[test]
+fn strict_parsing_rejects_the_file_with_the_line_number() {
+    let ok = format!("{{\"type\":\"tx\",\"ref\":\"{TXID}\"}}\n");
+    for (bad, why) in [
+        ("not json", "line 2: not valid JSON"),
+        ("[1,2]", "line 2: not a JSON object"),
+        (
+            "{\"type\":\"tx\"}",
+            "line 2: \"type\" and \"ref\" are required",
+        ),
+        (
+            "{\"type\":1,\"ref\":\"x\"}",
+            "line 2: \"type\" must be a string",
+        ),
+        (
+            &format!("{{\"type\":\"tx\",\"ref\":\"{TXID}\",\"label\":5}}"),
+            "line 2: \"label\" must be a string",
+        ),
+        (
+            &format!("{{\"type\":\"output\",\"ref\":\"{TXID}:0\",\"spendable\":\"false\"}}"),
+            "line 2: \"spendable\" must be true or false",
+        ),
+    ] {
+        let file = format!("{ok}{bad}\n");
+        assert_eq!(parse(file.as_bytes()).unwrap_err().0, why, "{bad}");
+    }
+    assert!(parse(&[0xff, 0xfe, b'{']).is_err(), "not UTF-8");
+}
+
+#[test]
+fn caps_lines_sanitizes_labels_and_keeps_the_last_duplicate() {
+    let line = format!("{{\"type\":\"tx\",\"ref\":\"{TXID}\"}}\n");
+    let at_cap = line.repeat(MAX_IMPORT_LINES - 1);
+    assert!(
+        parse(at_cap.as_bytes()).is_ok(),
+        "the cap counts lines (a last empty one too)"
+    );
+    let over = line.repeat(MAX_IMPORT_LINES);
+    assert!(
+        parse(over.as_bytes())
+            .unwrap_err()
+            .0
+            .contains("too many lines")
+    );
+    let file = format!(
+        "{{\"type\":\"tx\",\"ref\":\"{TXID}\",\"label\":\"first\"}}\n\
+         {{\"type\":\"tx\",\"ref\":\"{}\",\"label\":\"x\\u202e{}\\n\"}}\n\
+         {{\"type\":\"tx\",\"ref\":\"{}\",\"label\":\" \\t \"}}\n",
+        TXID.to_uppercase(),
+        "y".repeat(300),
+        "ab".repeat(32),
+    );
+    let p = parse(file.as_bytes()).unwrap();
+    assert_eq!(
+        p.records.len(),
+        2,
+        "same tx under two spellings = one record"
+    );
+    assert_eq!(
+        p.records[0].label.as_deref(),
+        Some(format!("x{}", "y".repeat(254)).as_str())
+    );
+    assert_eq!(p.shortened, 1);
+    assert_eq!(
+        p.records[1].label, None,
+        "an empty label after cleaning = no label"
+    );
+}
+
+#[test]
+fn export_lines_are_json_with_only_known_fields_and_round_trip() {
+    let hostile = "a\"b\\c</script>\u{e9}";
+    let rec = ExportRecord {
+        kind: "output",
+        reference: &format!("{TXID}:1"),
+        label: Some(hostile),
+        origin: Some("wpkh([73c5da0a/84'/0'/0'])"),
+        spendable: Some(false),
+        value: Some(1250),
+        keypath: Some("/1/3".into()),
+        ..Default::default()
+    };
+    let line = to_line(&rec).unwrap();
+    assert!(line.ends_with("}\n") && !line[..line.len() - 1].contains('\n'));
+    assert!(line.starts_with("{\"type\":\"output\",\"ref\":"));
+    assert!(!line.contains("height") && !line.contains("fee"));
+    let back = parse(line.as_bytes()).unwrap();
+    assert_eq!(back.records[0].label.as_deref(), Some(hostile));
+    assert_eq!(back.records[0].spendable, Some(false));
+}
+
+#[test]
+fn iso_time_is_utc() {
+    assert_eq!(iso_time(0), "1970-01-01T00:00:00Z");
+    assert_eq!(iso_time(1_600_000_000), "2020-09-13T12:26:40Z");
+    assert_eq!(iso_time(951_782_400), "2000-02-29T00:00:00Z");
+    assert_eq!(iso_time(4_102_444_799), "2099-12-31T23:59:59Z");
+}
+
+#[test]
+fn origin_is_the_descriptor_without_keys() {
+    let d = |s: &str| Descriptor::<DescriptorPublicKey>::from_str(s).unwrap();
+    let with_origin = d(&format!("wpkh([73c5da0a/84h/0h/0h]{XPUB}/<0;1>/*)"));
+    assert_eq!(
+        abbreviated_origin(&with_origin),
+        "wpkh([73c5da0a/84'/0'/0'])"
+    );
+    // No origin: the xpub's own fingerprint, no path.
+    let bare = d(&format!("tr({XPUB}/<0;1>/*)"));
+    let fp = DescriptorPublicKey::from_str(&format!("{XPUB}/0/*"))
+        .unwrap()
+        .master_fingerprint();
+    assert_eq!(abbreviated_origin(&bare), format!("tr([{fp}])"));
+    let multi = d(&format!(
+        "wsh(sortedmulti(1,[73c5da0a/48h/0h/0h/2h]{XPUB}/<0;1>/*,[deadbeef/48h/0h/0h/2h]{XPUB}/<0;1>/*))"
+    ));
+    assert_eq!(
+        abbreviated_origin(&multi),
+        "wsh(sortedmulti(1,[73c5da0a/48'/0'/0'/2'],[deadbeef/48'/0'/0'/2']))"
+    );
+    assert!(!abbreviated_origin(&multi).contains("xpub"));
+    assert_eq!(xpubs(&multi), vec![XPUB.to_string(), XPUB.to_string()]);
+    assert!(is_age(b"age-encryption.org/v1\n-> scrypt") && !is_age(b"{\"type\""));
+}
+
+// D44: over every multisig vector and a few miniscript policies, the exported origin
+// never holds a key — and a key that can't be found (or a leftover key) gives the script
+// type only.
+#[test]
+fn origin_never_holds_a_key() {
+    let d = |s: &str| Descriptor::<DescriptorPublicKey>::from_str(s).unwrap();
+    let mut descriptors: Vec<String> = crate::testing::multisig_vectors::core()
+        .descriptors
+        .iter()
+        .flat_map(|v| [v.with_checksum(), v.multipath()])
+        .collect();
+    let raw = "02e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd13";
+    descriptors.extend([
+        format!("wsh(or_d(pk({XPUB}/0/*),and_v(v:pkh({XPUB}/1/*),older(1000))))"),
+        format!("tr({XPUB}/0/*,{{pk({XPUB}/1/*),and_v(v:pk({XPUB}/2/*),after(800000))}})"),
+        format!("sh(wsh(thresh(2,pk({XPUB}/0/*),s:pk({XPUB}/1/*),sln:older(144))))"),
+        format!("wsh(multi(1,{raw},[deadbeef/48h/0h/0h/2h]{XPUB}/<0;1>/*))"),
+    ]);
+    for text in &descriptors {
+        let origin = abbreviated_origin(&d(text));
+        assert!(!looks_keyed(&origin), "{text} → {origin}");
+        assert!(origin.is_ascii() && !origin.contains('#'), "{origin}");
+    }
+    // Fail closed: a key the printed form doesn't hold, or a key left behind.
+    let full = format!("sh(wsh(sortedmulti(2,{XPUB}/0/*,{XPUB}/1/*)))#abcd1234");
+    let missing = [("zz".to_string(), "[00000000]".to_string())];
+    assert_eq!(replace_keys(&full, &missing), "sh(wsh(sortedmulti()))");
+    let one_of_two = [(format!("{XPUB}/0/*"), "[00000000]".to_string())];
+    assert_eq!(replace_keys(&full, &one_of_two), "sh(wsh(sortedmulti()))");
+    assert_eq!(script_type_only(&format!("tr({XPUB})")), "tr()");
+}

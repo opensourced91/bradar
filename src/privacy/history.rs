@@ -1,0 +1,481 @@
+//! What the privacy module reads from the store — the only part of it that does: the
+//! [`HistoryIndex`] for one transaction ([`load_index`], [`index_from`]), and the whole history for the per-coin
+//! notes ([`load`], [`views`], [`coins_index`], D40).
+//!
+//! **Bounded.** For one tx: one indexed count (`idx_outputs_address`) per **distinct owned
+//! address** of the tx, plus a pass over the pending transactions the engine already holds in
+//! memory (at most `MAX_PENDING_TXS`), plus — for your wallets' change habits (D43) — the
+//! whole history once, as below. For the coins: **three queries**, each one pass over a
+//! table in primary-key order — every txid, every input (with the coin it spends and that
+//! coin's owner), every output (with its owner) — and the counts, origins and each input's
+//! `from_your_spend` (does the tx that made its coin spend yours?) are then computed in memory
+//! from those rows; the ids are joined with a sorted merge, not a copied lookup map. The store
+//! only holds transactions that touch your addresses (D21's purge invariant), so "every row" is
+//! your history. O(inputs + outputs) rows read; no network request.
+
+use super::fingerprint::{self, TxMeta};
+use super::next_spend::{self, NextSpends};
+use super::{HistoryIndex, HistoryTx, TxView, WalletScript, wallet_script};
+use crate::labels::{LabelIndex, Origin, OriginFrom, outpoint_ref};
+use crate::wallet::config::Config;
+use crate::wallet::pending_tx::PendingTx;
+use crate::wallet::transactions::{InputView, OutputView};
+use rusqlite::Connection;
+use std::collections::{HashMap, HashSet};
+use std::error::Error;
+
+/// How many stored outputs pay an address (the `idx_outputs_address` index).
+const RECEIVES_SQL: &str = "SELECT COUNT(*) FROM outputs WHERE address = ?1";
+
+/// The DB part of the one-transaction index: everything it reads from the store. Gathered
+/// under the caller's DB lock, so the pure [`index_from`] can run after the lock is released.
+pub struct IndexRows {
+    receives: HashMap<String, u32>,
+    stored: Vec<StoredRows>,
+    checked: NextSpends,
+}
+
+/// Read [`IndexRows`] for `tx` under the caller's DB lock: how many coins each of its owned
+/// addresses received (one indexed count per distinct address, plus the pending outputs), the
+/// whole history ([`load`]: three one-pass queries) and the stored next-spend answers (D53).
+pub fn load_index(
+    conn: &Connection,
+    tx: &TxView<'_>,
+    pending: &[PendingTx],
+) -> Result<IndexRows, Box<dyn Error>> {
+    let mut receives: HashMap<String, u32> = HashMap::new();
+    let owned = tx
+        .inputs
+        .iter()
+        .chain(&tx.outputs)
+        .filter(|c| c.owned.is_some())
+        .filter_map(|c| c.address);
+    let mut count = conn.prepare_cached(RECEIVES_SQL)?;
+    for address in owned {
+        if receives.contains_key(address) {
+            continue;
+        }
+        let stored: i64 = count.query_row([address], |r| r.get(0))?;
+        let in_mempool = pending
+            .iter()
+            .flat_map(|p| &p.outputs)
+            .filter(|o| o.address.as_deref() == Some(address))
+            .count();
+        let total = u32::try_from(stored)?.saturating_add(u32::try_from(in_mempool)?);
+        receives.insert(address.to_string(), total);
+    }
+    Ok(IndexRows {
+        receives,
+        stored: load(conn)?,
+        checked: next_spend::load(conn)?,
+    })
+}
+
+/// The one-transaction [`HistoryIndex`] from [`load_index`]'s rows: pure, so the caller can
+/// release the DB lock before the whole-history views, fingerprinting and next-spend assessment.
+pub fn index_from(
+    rows: IndexRows,
+    tx: &TxView<'_>,
+    pending: &[PendingTx],
+    config: &Config,
+    labels: &LabelIndex,
+) -> HistoryIndex {
+    let origins = tx
+        .inputs
+        .iter()
+        .filter(|c| c.owned.is_some())
+        .filter_map(|c| {
+            let (txid, vout) = c.spends?;
+            let tagged = labels.tagged_origin_from(txid, vout, c.address)?;
+            Some((outpoint_ref(txid, vout), tagged))
+        })
+        .collect();
+    let txs = views(&rows.stored, pending);
+    let index = HistoryIndex::new(rows.receives, wallet_scripts(config))
+        .with_origins(origins)
+        .with_wallet_origins(wallet_origins(config))
+        .with_change_sides(fingerprint::change_sides(&txs));
+    // D53: the next-spend picks need the whole history and the stored answers too.
+    let next = next_spend::index(&txs, &index, &rows.checked, config.check_next_spends);
+    index.with_next_spends(next)
+}
+
+/// The one-transaction index from the DB rows and the engine's `pending` snapshot (tests):
+/// [`load_index`] then [`index_from`] in one call. The detail route keeps them apart so the DB
+/// lock is released before the pure part.
+#[cfg(test)]
+pub fn index(
+    conn: &Connection,
+    tx: &TxView<'_>,
+    pending: &[PendingTx],
+    config: &Config,
+    labels: &LabelIndex,
+) -> Result<HistoryIndex, Box<dyn Error>> {
+    Ok(index_from(
+        load_index(conn, tx, pending)?,
+        tx,
+        pending,
+        config,
+        labels,
+    ))
+}
+
+/// Each of `config`'s wallets that has a default origin (Settings → Wallets), by id: the data
+/// the index hands the heuristics, so none of them reads the config.
+fn wallet_origins(config: &Config) -> HashMap<String, Origin> {
+    config
+        .wallets
+        .iter()
+        .filter_map(|w| Some((w.id().ok()?, w.origin?)))
+        .collect()
+}
+
+/// Each of `config`'s wallets whose script kind stands out ([`wallet_script`]), by id.
+fn wallet_scripts(config: &Config) -> HashMap<String, WalletScript> {
+    config
+        .wallets
+        .iter()
+        .filter_map(|w| Some((w.id().ok()?, wallet_script(&w.parsed().ok()?)?)))
+        .collect()
+}
+
+// ---------- the whole history, for the per-coin notes (D40) ----------
+
+/// Every stored tx id with its block height, block time, fee, virtual size, version and
+/// locktime, in primary-key order.
+const TXS_SQL: &str =
+    "SELECT txid, height, block_time, fee, vsize, version, locktime FROM txs ORDER BY txid";
+
+/// Every stored input, in primary-key order, with the value and address of the coin it spends
+/// (from the input row or, where it lacks them, from the stored output) and that coin's owner —
+/// the detail's input query (`crate::wallet::transactions`) for all txs at once. `from_your_spend`
+/// is not asked per row here: [`load`] derives it from the same rows' owner tags.
+const ALL_INPUTS_SQL: &str = "
+    SELECT i.txid, i.vin, i.prev_txid, i.prev_vout,
+           COALESCE(i.value, p.value), COALESCE(i.address, p.address), a.wallet_id, a.chain,
+           a.addr_index, i.sequence, i.low_r
+      FROM inputs i
+      LEFT JOIN outputs p   ON p.txid = i.prev_txid AND p.vout = i.prev_vout
+      LEFT JOIN addresses a ON a.address = COALESCE(i.address, p.address)
+     ORDER BY i.txid, i.vin";
+
+/// Every stored output, in primary-key order, with its owner (NULL = external).
+const ALL_OUTPUTS_SQL: &str = "
+    SELECT o.txid, o.vout, o.value, o.address, a.wallet_id, a.chain, a.addr_index
+      FROM outputs o
+      LEFT JOIN addresses a ON a.address = o.address
+     ORDER BY o.txid, o.vout";
+
+/// One stored transaction's rows, owner-tagged like a detail's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredRows {
+    /// The transaction id.
+    pub txid: String,
+    /// The height of its block; `None` when not stored as confirmed (NULL or 0).
+    pub height: Option<u32>,
+    /// Its block's time (unix seconds); `None` when not stored.
+    pub time: Option<u64>,
+    /// Its fee in sats; `None` when not derivable (an input value unknown).
+    pub fee: Option<u64>,
+    /// Its virtual size in vB; `None` when not filled in.
+    pub vsize: Option<u64>,
+    /// Its `nVersion`; `None` = stored before schema v9 (D43).
+    pub version: Option<i32>,
+    /// Its `nLockTime`; `None` = stored before schema v9 (D43).
+    pub locktime: Option<u32>,
+    /// Every input, in order.
+    pub inputs: Vec<InputView>,
+    /// Every output, in order.
+    pub outputs: Vec<OutputView>,
+}
+
+/// Read every stored transaction's rows: three queries, one pass each (see the module docs).
+/// A row whose tx isn't stored (impossible: they are deleted together) is skipped.
+pub fn load(conn: &Connection) -> Result<Vec<StoredRows>, Box<dyn Error>> {
+    let mut txs: Vec<StoredRows> = conn
+        .prepare(TXS_SQL)?
+        .query_map([], |r| {
+            let height: Option<i64> = r.get(1)?;
+            // A negative number (never stored for a real tx) reads as unknown.
+            let positive = |n: Option<i64>| n.and_then(|n| u64::try_from(n).ok());
+            Ok(StoredRows {
+                txid: r.get(0)?,
+                height: height
+                    .filter(|&h| h > 0)
+                    .and_then(|h| u32::try_from(h).ok()),
+                time: positive(r.get(2)?),
+                fee: positive(r.get(3)?),
+                vsize: positive(r.get(4)?),
+                // `Option<T>` from a column: NULL reads as `None`, anything else must fit `T`.
+                version: r.get::<_, Option<i32>>(5)?,
+                locktime: r.get::<_, Option<u32>>(6)?,
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    // The input and output queries are ordered by txid, as `txs` is: walk both with one cursor
+    // instead of building a map of every txid (a copy of each id, on a 95,000-tx history).
+    let path = |chain: Option<u32>, index: Option<u32>| chain.zip(index);
+    let mut spends_yours: HashSet<String> = HashSet::new();
+    let mut at = 0usize;
+    let mut stmt = conn.prepare(ALL_INPUTS_SQL)?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let txid: String = r.get(0)?;
+        while at < txs.len() && txs[at].txid.as_str() < txid.as_str() {
+            at += 1;
+        }
+        if at == txs.len() || txs[at].txid != txid {
+            continue;
+        }
+        let owner: Option<String> = r.get(6)?;
+        if owner.is_some() {
+            // This tx spends at least one coin of yours.
+            spends_yours.insert(txid.clone());
+        }
+        txs[at].inputs.push(InputView {
+            vin: r.get(1)?,
+            prev_txid: r.get(2)?,
+            prev_vout: r.get(3)?,
+            value: r.get(4)?,
+            address: r.get(5)?,
+            owner,
+            change: false,
+            chain: r.get::<_, Option<u32>>(7)?.unwrap_or(0),
+            path: path(r.get(7)?, r.get(8)?),
+            sequence: r.get(9)?,
+            low_r: r.get(10)?,
+            from_your_spend: false,
+        });
+    }
+    // The whole history is loaded, so "the tx that made this coin spends coins of yours" is
+    // decided from those tags — no correlated EXISTS per input.
+    for tx in &mut txs {
+        for input in &mut tx.inputs {
+            input.from_your_spend = spends_yours.contains(&input.prev_txid);
+        }
+    }
+    let mut at = 0usize;
+    let mut stmt = conn.prepare(ALL_OUTPUTS_SQL)?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let txid: String = r.get(0)?;
+        while at < txs.len() && txs[at].txid.as_str() < txid.as_str() {
+            at += 1;
+        }
+        if at == txs.len() || txs[at].txid != txid {
+            continue;
+        }
+        txs[at].outputs.push(OutputView {
+            vout: r.get(1)?,
+            value: r.get(2)?,
+            address: r.get(3)?,
+            owner: r.get(4)?,
+            change: false,
+            chain: r.get::<_, Option<u32>>(5)?.unwrap_or(0),
+            path: path(r.get(5)?, r.get(6)?),
+        });
+    }
+    Ok(txs)
+}
+
+/// The history as [`HistoryTx`]s, **borrowing** both owners of the rows: the `stored` rows
+/// ([`load`]) and the engine's `pending` snapshot. `'a` is the shorter of the two borrows — the
+/// views can't outlive either. A pending tx already stored (it confirmed between the two
+/// reads) is taken once, as stored.
+pub fn views<'a>(stored: &'a [StoredRows], pending: &'a [PendingTx]) -> Vec<HistoryTx<'a>> {
+    let known: HashSet<&str> = stored.iter().map(|t| t.txid.as_str()).collect();
+    let stored_txs = stored.iter().map(|t| HistoryTx {
+        txid: &t.txid,
+        pending: false,
+        height: t.height,
+        time: t.time,
+        fee: t.fee,
+        vsize: t.vsize,
+        view: TxView::new(&t.inputs, &t.outputs)
+            .with_meta(TxMeta {
+                version: t.version,
+                locktime: t.locktime,
+                height: t.height,
+                fee: t.fee,
+                vsize: t.vsize,
+            })
+            .with_txid(&t.txid),
+    });
+    let pending_txs = pending
+        .iter()
+        .filter(|p| !known.contains(p.txid.as_str()))
+        .map(|p| {
+            let fee = p.fee.and_then(|f| u64::try_from(f).ok());
+            let vsize = u64::try_from(p.vsize).ok().filter(|&v| v > 0);
+            HistoryTx {
+                txid: &p.txid,
+                pending: true,
+                height: None,
+                time: None,
+                fee,
+                vsize,
+                // A pending tx's locktime is compared to the tip it was seen at.
+                view: TxView::new(&p.inputs, &p.outputs)
+                    .with_meta(TxMeta {
+                        version: Some(p.version),
+                        locktime: Some(p.locktime),
+                        height: Some(p.tip),
+                        fee,
+                        vsize,
+                    })
+                    .with_txid(&p.txid),
+            }
+        });
+    stored_txs.chain(pending_txs).collect()
+}
+
+/// [`coins_index`] with the next-spend rule's picks (D53) from the stored answers `checked`:
+/// what the server's whole-history routes use.
+pub fn full_index(
+    txs: &[HistoryTx<'_>],
+    labels: &LabelIndex,
+    config: &Config,
+    checked: &NextSpends,
+) -> HistoryIndex {
+    let index = coins_index(txs, labels, config);
+    let next = next_spend::index(txs, &index, checked, config.check_next_spends);
+    index.with_next_spends(next)
+}
+
+/// [`full_index`] with the wallets' change habits already known: a full report computes
+/// [`fingerprint::profiles`] once and takes them from [`fingerprint::change_sides_of`].
+pub fn full_index_with_sides(
+    txs: &[HistoryTx<'_>],
+    labels: &LabelIndex,
+    config: &Config,
+    checked: &NextSpends,
+    sides: HashMap<String, fingerprint::ChangeSide>,
+) -> HistoryIndex {
+    let index = coins_index_with_sides(txs, labels, config, sides);
+    let next = next_spend::index(txs, &index, checked, config.check_next_spends);
+    index.with_next_spends(next)
+}
+
+/// The [`HistoryIndex`] of the whole history: how many coins each of your addresses received
+/// (stored and pending outputs paying it — counted from `txs`, no query), the wallets' script
+/// kinds, the origin your label tags give every coin of yours (`labels`), the wallets' default
+/// origins, and their change habits (D43, [`fingerprint::change_sides`]).
+pub fn coins_index(txs: &[HistoryTx<'_>], labels: &LabelIndex, config: &Config) -> HistoryIndex {
+    coins_index_with_sides(txs, labels, config, fingerprint::change_sides(txs))
+}
+
+/// [`coins_index`] with the wallets' change habits already known (see [`full_index_with_sides`]).
+pub fn coins_index_with_sides(
+    txs: &[HistoryTx<'_>],
+    labels: &LabelIndex,
+    config: &Config,
+    sides: HashMap<String, fingerprint::ChangeSide>,
+) -> HistoryIndex {
+    let mut receives: HashMap<String, u32> = HashMap::new();
+    let mut origins: HashMap<String, (Origin, OriginFrom)> = HashMap::new();
+    for tx in txs {
+        for out in tx.view.outputs.iter().filter(|o| o.owned.is_some()) {
+            if let Some(address) = out.address {
+                let n = receives.entry(address.to_string()).or_insert(0);
+                *n = n.saturating_add(1);
+            }
+            if let Some(tagged) = labels.tagged_origin_from(tx.txid, out.n, out.address) {
+                origins.insert(outpoint_ref(tx.txid, out.n), tagged);
+            }
+        }
+    }
+    HistoryIndex::new(receives, wallet_scripts(config))
+        .with_origins(origins)
+        .with_wallet_origins(wallet_origins(config))
+        .with_change_sides(sides)
+}
+
+// ---------- your Lightning node (D50) ----------
+
+/// The inputs of one stored tx that spend a coin of yours: the coin, its address and its
+/// wallet (the detail's input join, for one txid — `idx` on `inputs`' primary key).
+const OWNED_INPUTS_SQL: &str = "
+    SELECT i.prev_txid, i.prev_vout, COALESCE(i.address, p.address), a.wallet_id
+      FROM inputs i
+      LEFT JOIN outputs p   ON p.txid = i.prev_txid AND p.vout = i.prev_vout
+      LEFT JOIN addresses a ON a.address = COALESCE(i.address, p.address)
+     WHERE i.txid = ?1 AND a.wallet_id IS NOT NULL
+     ORDER BY i.vin";
+
+/// One row of [`OWNED_INPUTS_SQL`]: the coin spent (`txid`, `vout`), its address, its wallet.
+type OwnedInput = (String, u32, Option<String>, String);
+
+/// What the Lightning findings read ([`super::lightning::NodeFacts`]): the node's announced
+/// addresses and open channels from `view` (the poll task's snapshot, in memory), the stored
+/// invoices' route hints, and each channel your node funded with the origins of your coins its
+/// funding tx spent — the same origin rule as everywhere (a label tag, else the wallet's
+/// default: [`HistoryIndex::coin_origin`]). Bounded: one pass over the node's invoices, one
+/// indexed query per funding tx (a few per channel).
+///
+/// Borrowing: everything comes in as `&` — the facts are new owned values, so the caller can
+/// release the DB lock and the session's view as soon as this returns.
+pub fn lightning_facts(
+    conn: &Connection,
+    view: &crate::lightning::LightningView,
+    config: &Config,
+    labels: &LabelIndex,
+    channels: &crate::lightning::channels::ChannelIndex,
+) -> Result<super::lightning::NodeFacts, Box<dyn Error>> {
+    use super::lightning::{Funding, NodeFacts, OpenChannel};
+    let invoices = match crate::lightning::store::node(conn)? {
+        Some(pubkey) => crate::lightning::store::invoice_hints(conn, &pubkey)?,
+        None => crate::lightning::store::InvoiceHints::default(),
+    };
+    // Each funding tx's owned inputs, once per tx (a batch open funds several channels).
+    let mut stmt = conn.prepare_cached(OWNED_INPUTS_SQL)?;
+    let mut inputs: HashMap<String, Vec<OwnedInput>> = HashMap::new();
+    for (txid, _) in channels.fundings() {
+        if inputs.contains_key(txid) {
+            continue;
+        }
+        let rows = stmt
+            .query_map([txid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        inputs.insert(txid.to_string(), rows);
+    }
+    let tagged = inputs
+        .values()
+        .flatten()
+        .filter_map(|(txid, vout, address, _)| {
+            let origin = labels.tagged_origin_from(txid, *vout, address.as_deref())?;
+            Some((outpoint_ref(txid, *vout), origin))
+        })
+        .collect();
+    let index = HistoryIndex::default()
+        .with_origins(tagged)
+        .with_wallet_origins(wallet_origins(config));
+    let fundings = channels
+        .fundings()
+        .map(|(txid, point)| Funding {
+            txid: txid.to_string(),
+            channel_point: point.to_string(),
+            public: channels.public(point),
+            yours: inputs
+                .get(txid)
+                .into_iter()
+                .flatten()
+                .map(|(prev, vout, _, wallet)| index.origin(prev, *vout, Some(wallet)))
+                .collect(),
+        })
+        .collect();
+    Ok(NodeFacts {
+        announced: view.node.as_ref().map(|n| n.announced),
+        channels: view.channels.as_ref().map(|cs| {
+            cs.iter()
+                .map(|c| OpenChannel {
+                    private: c.private,
+                    taproot: c.taproot,
+                })
+                .collect()
+        }),
+        invoices,
+        fundings,
+    })
+}

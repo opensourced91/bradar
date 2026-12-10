@@ -1,0 +1,1 @@
+no unused address up to index 24: that is the gap limit past your last used address — an address beyond it would not be found by a sync. Use an earlier one, or wait until one of them receives a payment.

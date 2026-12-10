@@ -1,0 +1,75 @@
+{
+  "source": "Bitcoin Core v31.2.0 (bitcoin-cli), getdescriptorinfo + deriveaddresses [0,4]",
+  "note": "Independent reference for the app's multisig derivation (D35). Public test data only: the xpub is the BIP84 test-vector account key; its child keys /0, /1, /2 are the three cosigners and /3 the Taproot internal key. Addresses are indexes 0..4 in order. Do not edit by hand: re-run the commands below on a Bitcoin Core node instead.",
+  "commands": [
+    "X=xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V",
+    "A=\"$X/0/0/*\"; B=\"$X/1/0/*\"; C=\"$X/2/0/*\"; I=\"$X/3/0/*\"",
+    "for d in \"wsh(sortedmulti(2,$A,$B,$C))\" \"wsh(multi(2,$A,$B,$C))\" \"wsh(multi(2,$C,$A,$B))\" \"sh(wsh(sortedmulti(2,$A,$B,$C)))\" \"tr($I,multi_a(2,$A,$B,$C))\"; do",
+    "  c=$(bitcoin-cli getdescriptorinfo \"$d\" | grep -o '\"checksum\": *\"[^\"]*\"' | cut -d'\"' -f4)",
+    "  echo \"== $d#$c\"; bitcoin-cli deriveaddresses \"$d#$c\" \"[0,4]\"",
+    "done"
+  ],
+  "xpub": "xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V",
+  "descriptors": [
+    {
+      "name": "wsh_sortedmulti",
+      "descriptor": "wsh(sortedmulti(2,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/0/0/*,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/1/0/*,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/2/0/*))",
+      "checksum": "657nsl42",
+      "addresses": [
+        "bc1qqw0086x8afcfynnulxjcfj42nlwgafls69sdtdun68hnc8dymxpshcdq70",
+        "bc1qx88eqn9sy0lc2g68jyplxufuzs025tw72qc8vylfde5zszytwehqtym9xw",
+        "bc1qz5tq98ehvs9jtsrway2cvl28tnd43cs2tnm4etp32cems32zcpfsjtyl5a",
+        "bc1qmyu65md5e6hrzlu4rz5mqaper04k6vhqs6pa924g6d3pw5nl2k9szu9q7h",
+        "bc1q58y697a7zft6jhjhxlsumj2ysc6wj5vk9m8e75pjnn6uwtqxaz5qpaj056"
+      ]
+    },
+    {
+      "name": "wsh_multi",
+      "descriptor": "wsh(multi(2,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/0/0/*,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/1/0/*,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/2/0/*))",
+      "checksum": "egwpn4qk",
+      "addresses": [
+        "bc1qnwz8s4wagnhwgu2uwclytp7cg5qq44hkxxa2862e863h0e7lt2nqsmy96h",
+        "bc1qx88eqn9sy0lc2g68jyplxufuzs025tw72qc8vylfde5zszytwehqtym9xw",
+        "bc1qz5tq98ehvs9jtsrway2cvl28tnd43cs2tnm4etp32cems32zcpfsjtyl5a",
+        "bc1qhc7vasvle95739239rkl96xcq55ltlr7d9qlanzvcsqdnluq4g8q7srznl",
+        "bc1qyzasa9nwntfajny5u57sc2dmk22n4c3236fmjyme3k2dmvyd59ss3pugj0"
+      ]
+    },
+    {
+      "name": "wsh_multi_reordered",
+      "descriptor": "wsh(multi(2,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/2/0/*,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/0/0/*,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/1/0/*))",
+      "checksum": "6wg3plaq",
+      "addresses": [
+        "bc1q7ghg9grel8wu3kscfhpvm0ztw7g77l8pc07vgl694nktc42zma4qtxt0nr",
+        "bc1qs7e6qn6vw0t95f7rln0ws7n2mjjlhjpn93mtzmpm66t8nqkn5lpsnmwvqd",
+        "bc1qplvpqx42pplewu02ag2kgnsyv37ksayjjajxmjzj2gdp7m25hjtqfzaxdx",
+        "bc1qwpc39kt28rc2gcf6l56ws9vhk2e8tne4h62q4f74fpnc6apfkx4qrnl0ym",
+        "bc1qfvpsyt28pwew4kp49wraklpqhs4vd7m2sa6n5k2q3h2nt5t5jamspaf2qm"
+      ]
+    },
+    {
+      "name": "sh_wsh_sortedmulti",
+      "descriptor": "sh(wsh(sortedmulti(2,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/0/0/*,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/1/0/*,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/2/0/*)))",
+      "checksum": "2e6kygee",
+      "addresses": [
+        "3JrrKcY9kGQBRLu8mU4sbzmpiZP2xDBcWB",
+        "36NebJX7xuvKB2NcCgbibDNpVndpYfybAT",
+        "3NLsMG7BqBfBDHzzbiQNRqX6PoRCRdLYw9",
+        "3Fr4F8ZjUVBht148p5oAY94CXonkZx71WM",
+        "3KBCTFFqN2JZyANW18BEPx6h7iqg937SzG"
+      ]
+    },
+    {
+      "name": "tr_multi_a",
+      "descriptor": "tr(xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/3/0/*,multi_a(2,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/0/0/*,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/1/0/*,xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/2/0/*))",
+      "checksum": "t6vdplzk",
+      "addresses": [
+        "bc1pturt9ydqscwwsyyxgy44gphx9s4s50sfahl4709pu0pq924ymwjsx608ld",
+        "bc1pekyrfpxwaw9dex3zvegexx38dk9cdgt3uhlu0svf83nln4era4ps4kus7v",
+        "bc1ps4kwc6p3ugdueq0t5q0ul5hr86adphkt3chqpa2c388q5ta7uhfs065rjc",
+        "bc1p935xpr8qektp3t9t2hcv06w5te4xxckt9cyxw6jh5grj6z33v37qpy29cp",
+        "bc1pl9p7yl77hach36l0zh3hu3m54x3hn4fl4pc8x0lyf87qknukun5ss22teu"
+      ]
+    }
+  ]
+}

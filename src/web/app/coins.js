@@ -1,0 +1,283 @@
+  // ---------- Coins ----------
+  // The coins to show (pure): filtered by wallet (and by the label search's matches, and by
+  // `pv`: { map, filter, group } — the privacy filter and the linked-coins group), sorted by
+  // value (largest first) or age (oldest first; pending coins, without a block, last).
+  function coinRows(p, wallet, sort, matches, pv) {
+    const rows = (p?.utxos || []).filter(u => (!wallet || p.wallets[u.wallet]?.id === wallet) &&
+      (!matches || matches.has(`${u.txid}:${u.vout}`)) && pvKeeps(pv, `${u.txid}:${u.vout}`));
+    const age = u => known(u.time) && u.confirmations !== 0 ? u.time : Infinity;
+    return rows.slice().sort(sort === "age"
+      ? (a, b) => age(a) - age(b) || b.value - a.value
+      : (a, b) => b.value - a.value || age(a) - age(b));
+  }
+  // Does the privacy filter keep coin `ref`? (pure) Without privacy data, a filter keeps nothing.
+  function pvKeeps(pv, ref) {
+    if (!pv) return true;
+    if (pv.group && !pv.group.refs.has(ref)) return false;
+    if (!pv.filter) return true;
+    const c = pv.map?.get(ref);
+    if (!c) return false;
+    if (pv.filter === "caution") return c.level === "caution" || c.level === "exposed";
+    if (pv.filter === "exposed") return c.level === "exposed";
+    if (pv.filter === "kyc") return c.kyc_linked === true;
+    if (pv.filter === "payout") return (Array.isArray(c.notes) ? c.notes : []).some(n => n?.kind === "exchange_payout");
+    return true;
+  }
+  function coinStatus(u) {
+    if (u.spending) return `<span class="tag pend" title="A pending transaction is spending this coin">Spending</span>`;
+    if (u.confirmations === 0) return `<span class="tag pend" title="Not confirmed yet: still in the mempool">Pending</span>`;
+    return `<span class="tag">Confirmed</span>${u.change ? `<span class="tag">Change</span>` : ""}`;
+  }
+  // A pending coin has no age yet (no block); its Status already says pending.
+  const NO_AGE = `<span aria-hidden="true">—</span><span class="sr">no age yet</span>`;
+  const ORIGIN_NAMES = { kyc: "KYC", non_kyc: "non-KYC", unknown: "Unknown" };
+  const cdId = ref => `cd-${ref.replace(":", "-")}`;
+  const pvcId = ref => `pvc-${ref.replace(":", "-")}`;
+  // The Privacy cell (pure): the chip of the coin's most serious note, or "No notes" (muted);
+  // empty while the coins' privacy isn't known.
+  function pvCell(c) {
+    if (!c) return "";
+    return hasOwn(LEVEL_NAMES, c.level) ? `<span class="pv-badge pv-${c.level}">${LEVEL_NAMES[c.level]}</span>`
+      : `<span class="nolvl">No notes</span>`;
+  }
+  // The letter of coin `ref`'s group ("B"), or "" when it is linked to no other coin.
+  function groupLetter(ref) {
+    const g = S.privacy.groups[S.privacy.groupOf.get(ref)];
+    return typeof g?.letter === "string" ? g.letter : "";
+  }
+  // A coin's privacy notes (pure): the notes with their Why? · What you can do, its origin, and
+  // "Group B · linked with N other coins" — on Coins a button that shows just that group; on
+  // Privacy (`inPrivacy`) the coin is already shown in its group, so a link to its transaction.
+  // "Set origin: KYC" (pure): a suggestion, offered only while the coin's origin is unknown (no
+  // tag, no wallet default) and labels can be edited (not while hidden). It opens the label
+  // editor of the coin's transaction with Origin preset to KYC; nothing is saved by itself.
+  function setOriginButton(txid, c) {
+    if (S.hide || !TXID.test(String(txid)) || c?.origin !== "unknown") return "";
+    return `<button type="button" class="btn-sm" data-set-origin="${esc(txid)}">Set origin: KYC</button>` +
+      ` <span class="muted small">Opens its transaction's label, ready to save.</span>`;
+  }
+  // A coin's notes as a list (pure): the 3 most serious, the others behind "Show N more notes";
+  // `id` names the fold. "" when it has none.
+  function coinNotesList(u, c, id) {
+    const d = { inputs: [], outputs: [{ vout: u.vout, value: u.value }], origin: c.origin };
+    const notes = byLevel(Array.isArray(c.notes) ? c.notes : [])
+      .map(n => findingHTML({ ...n, outputs: [u.vout], inputs: [] }, d, false)).filter(Boolean);
+    const fold = foldMore(notes, 3, "notes", id);
+    return notes.length ? `<ul class="pv-list">${fold.items}</ul>${fold.more}` : "";
+  }
+  // A coin's origin in words (pure): "KYC (wallet default)", "Unknown".
+  function originText(c) {
+    const known = hasOwn(ORIGIN_NAMES, c?.origin);
+    return `<b>${known ? ORIGIN_NAMES[c.origin] : "Unknown"}</b>${known && c.origin_default === true ? " (wallet default)" : ""}`;
+  }
+  const PV_NOTE = "What someone reading the blockchain could learn about this coin — worked out on this device. Advice is for your signing wallet. Set the origin in the coin's label (Origin: KYC or non-KYC), or for a whole wallet in Settings → Wallets.";
+  // A coin's notes on the Privacy tab (pure), under its row: the notes, its origin, a link to
+  // its transaction and its history (the coin is already shown in its group).
+  function coinNotesHTML(u, c) {
+    const ref = `${u.txid}:${u.vout}`;
+    const valid = coinRef(ref);
+    const history = valid ? ` <a class="link" href="${esc(historyHref("privacy", valid))}">Show history</a>` : "";
+    return `<div class="coin-pv" id="${esc(pvcId(ref))}">${coinNotesList(u, c, `pvn-${ref.replace(":", "-")}`) || `<p class="msg">No privacy notes for this coin.</p>`}
+        <p class="coin-pv-meta"><span>Origin: ${originText(c)}</span> <a class="link" href="#activity?tx=${esc(u.txid)}">View transaction</a>${history}</p>
+        <p class="note">${PV_NOTE}</p>
+      </div>`;
+  }
+  // A coin opened on Coins (pure over S): its address (whole), path, origin (with Set origin:
+  // KYC where it is offered), when it was received; its group; its notes (top 3 + more) or
+  // "No notes"; then Add label (a button: it does something) · View transaction · Show history
+  // (links: they go somewhere). `c` = its privacy data, undefined while not known.
+  function coinDetailHTML(u, c) {
+    const ref = `${u.txid}:${u.vout}`;
+    const tip = S.live.view?.phase === "live" ? S.live.view.tip : null;
+    const received = u.confirmations === 0 || !known(u.time) ? "Not confirmed yet"
+      : `${esc(fmtDay(u.time))}${known(tip) && u.confirmations > 0 ? ` · block ${esc(fmtNum(tip - u.confirmations + 1))}` : ""}`;
+    const payout = c && (Array.isArray(c.notes) ? c.notes : []).some(n => n?.kind === "exchange_payout");
+    const setOrigin = payout ? setOriginButton(u.txid, c) : "";
+    const facts = [
+      ["Address", `<code class="cd-addr">${esc(u.address)}</code>`],
+      ["Path", `<code>${esc(`${u.chain}/${u.index}`)}</code> · ${u.chain === 1 ? "change" : "receive"}`],
+      ["Origin", c ? `${originText(c)}${setOrigin ? ` ${setOrigin}` : ""}` : `<span class="muted">not known yet</span>`],
+      ["Received", received],
+    ];
+    let linkLine = "";
+    if (c) {
+      const linked = Array.isArray(c.linked) ? c.linked.length : 0;
+      const letter = groupLetter(ref);
+      linkLine = linked
+        ? `<button type="button" class="btn-link" data-pv-group="${esc(ref)}">${esc(`${letter ? `Group ${letter} · linked` : "Linked"} with ${fmtNum(linked)} other coin${linked === 1 ? "" : "s"}`)}</button>`
+        : `<span>Not linked with your other coins</span>`;
+      facts.push(["Linked", linkLine]);
+    }
+    const notes = !c ? `<p class="msg">${S.privacy.error ? "Privacy notes aren't available right now." : "Working out this coin's privacy…"}</p>`
+      : coinNotesList(u, c, `cn-${ref.replace(":", "-")}`) || `<p class="nolvl">No notes</p>`;
+    const valid = coinRef(ref);
+    const own = !!u.label && u.label.from === "coin";
+    const acts = [S.hide ? "" : `<button type="button" class="btn-sm" data-label-act="edit" data-kind="output" data-ref="${esc(ref)}">${own ? "Edit label" : "Add label"}</button>`,
+      `<a class="link" href="#activity?tx=${esc(u.txid)}">View transaction</a>`,
+      valid ? `<a class="link" href="${esc(historyHref("coins", valid))}">Show history</a>` : ""].filter(Boolean).join("");
+    return `<div class="cdetail">
+        <dl class="cd-facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
+        <div class="cd-notes">${notes}${c ? `<p class="note">${PV_NOTE}</p>` : ""}</div>
+        <div class="cd-acts">${acts}</div>
+      </div>`;
+  }
+  // The Coins wallet filter from a link (#coins?wallet=<id>, an Overview card): a wallet you
+  // don't have shows every coin, never an error. Before the portfolio arrives the id is kept,
+  // and checked when it does (renderWalletFilters).
+  function setCoinsWallet(id) {
+    const have = !S.p || S.p.wallets.some(w => w.id === id);
+    S.coins.wallet = have ? id : "";
+    fillWalletSelect($("coins-wallet"), S.coins.wallet);
+    S.dirty.add("coins");
+  }
+  // The address bar follows the wallet filter (without a new history entry), so a reload or a
+  // bookmark keeps it.
+  function syncCoinsHash() {
+    if (S.tab !== "coins" || S.hist.shown || !window.history?.replaceState) return;
+    window.history.replaceState(null, "", S.coins.wallet ? coinsHref(S.coins.wallet) : "#coins");
+  }
+  function renderCoins() {
+    const box = $("coins-table");
+    renderCoinGroup();
+    if (!S.p) { box.innerHTML = `<p class="msg">Loading…</p>`; return; }
+    showError("coins-error", S.coins.q ? S.coins.error : "");
+    showError("coins-pv-error", S.privacy.error && `Couldn't work out the coins' privacy: ${S.privacy.error}`);
+    if (S.coins.q && S.coins.error) { box.innerHTML = ""; return; }
+    const pv = { map: S.privacy.coins, filter: S.coins.pvFilter, group: S.coins.group };
+    const rows = coinRows(S.p, S.coins.wallet, S.coins.sort, S.coins.q ? S.coins.matches : null, pv);
+    if (!rows.length) {
+      box.innerHTML = S.coins.q
+        ? `<p class="msg">No coins match “${esc(S.coins.q)}”.</p>`
+        : S.coins.pvFilter || S.coins.group
+          ? `<p class="msg">${S.privacy.coins ? "No coins match this privacy filter." : "Privacy notes aren't available right now."}</p>`
+          : `<p class="msg">No coins${S.coins.wallet ? " in this wallet" : ""} yet.</p>`;
+      return;
+    }
+    const now = nowSec();
+    // The first 25 coins in the chosen order; the rest behind "Show N more coins" (all of them
+    // are already here: nothing more is fetched). Each coin is its own <tbody>, so a coin and its
+    // open notes fold together.
+    const fold = foldMore(rows.map(u => coinBodyHTML(u, now)), COINS_SHOWN, "coins", "coins-more");
+    box.innerHTML = `
+      <table>
+        <caption class="sr">Your coins (unspent outputs)</caption>
+        <thead><tr>
+          <th scope="col" class="n">Amount (${unitLabel()})</th><th scope="col">Label</th><th scope="col">Wallet</th>
+          <th scope="col">Age</th><th scope="col">Status</th><th scope="col">Privacy</th><th scope="col"><span class="sr">Open</span></th>
+        </tr></thead>
+        ${fold.items}
+      </table>${fold.more}`;
+  }
+  const COINS_SHOWN = 25;
+  // One coin (pure over S): its row — or its label editor — and, opened, its detail, in one
+  // <tbody>. The whole row opens it (wire.js); its last cell is the real button for the
+  // keyboard (Enter, Space), with aria-expanded.
+  const CHEVRON = `<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M6 3.5 10.5 8 6 12.5"/></svg>`;
+  function coinBodyHTML(u, now) {
+    const ref = `${u.txid}:${u.vout}`;
+    if (editing("output", ref)) {
+      return `<tbody>
+          <tr class="editing">
+            <td class="n">${amt(u.value, { unit: false })}</td>
+            <td class="lbl" colspan="6">${editorHTML("output", ref, u.label && u.label.from === "coin" ? u.label.text : "", "coin")}</td>
+          </tr></tbody>`;
+    }
+    const c = S.privacy.coins?.get(ref);
+    const open = S.coins.open === ref;
+    return `<tbody>
+          <tr data-coin="${esc(ref)}" class="coin-row${open ? " open" : ""}">
+            <td class="n">${amt(u.value, { unit: false })}</td>
+            <td class="lbl">${coinLabelHTML(u.label)}</td>
+            <td>${esc(walletLabel(S.p.wallets[u.wallet]?.name, u.wallet))}</td>
+            <td class="age">${u.confirmations === 0 || !known(u.time) ? NO_AGE : esc(fmtAge(now - u.time))}</td>
+            <td>${coinStatus(u)}</td>
+            <td class="pv-cell">${pvCell(c)}</td>
+            <td class="chev"><button type="button" class="coin-open" id="co-${esc(ref.replace(":", "-"))}" data-coin-open="${esc(ref)}" aria-expanded="${open}" aria-controls="${esc(cdId(ref))}">${CHEVRON}<span class="sr">${open ? "Close" : "Open"} this coin</span></button></td>
+          </tr>${open ? `
+          <tr class="coin-detail" id="${esc(cdId(ref))}"><td colspan="7">${coinDetailHTML(u, c)}</td></tr>` : ""}</tbody>`;
+  }
+  // The active linked-coins filter, above the table.
+  function renderCoinGroup() {
+    const g = S.coins.group;
+    $("coins-group").hidden = !g;
+    $("coins-group-text").textContent = g
+      ? `Showing a coin and the ${coinCount(g.refs.size - 1)} linked with it` : "";
+  }
+  // Open or close a coin (one at a time); the focus stays on its button.
+  function toggleCoin(ref) {
+    if (!(S.p?.utxos || []).some(u => `${u.txid}:${u.vout}` === ref)) return;
+    S.coins.open = S.coins.open === ref ? null : ref;
+    renderCoins();
+    $(`co-${ref.replace(":", "-")}`)?.focus();
+  }
+  // "Linked with N other coins": show that group only (an active filter, cleared by its button).
+  function showCoinGroup(ref) {
+    const c = S.privacy.coins?.get(ref);
+    if (!c) return;
+    S.coins.group = { ref, refs: new Set([ref, ...(Array.isArray(c.linked) ? c.linked : [])]) };
+    renderCoins();
+    $("coins-group-clear").focus();
+  }
+  function clearCoinGroup() {
+    S.coins.group = null;
+    renderCoins();
+    $("coins-pv").focus();
+  }
+  // Your coins' privacy, fetched by Coins and Privacy only (the portfolio never waits for it):
+  // one request for the coins' notes, the groups and the advice.
+  async function loadPrivacy() {
+    const P = S.privacy;
+    const gen = ++P.gen;
+    S.stale.pv = false;
+    try {
+      const r = await api("/api/privacy");
+      if (r.status === 401) return goHome();
+      if (!r.ok) throw new Error((await r.text()) || `error ${r.status}`);
+      const j = await r.json();
+      if (gen !== P.gen) return;
+      const list = a => Array.isArray(a) ? a : [];
+      P.coins = new Map(list(j.coins).map(c => [`${c.txid}:${c.vout}`, c]));
+      P.groups = list(j.groups).filter(g => g && Array.isArray(g.coins));
+      P.advice = list(j.advice).filter(a => a && typeof a === "object");
+      P.wallets = list(j.wallets).filter(w => w && typeof w.wallet === "string");
+      P.closeInTimeTruncated = j.close_in_time_truncated === true;
+      P.lightning = j.lightning && typeof j.lightning === "object" ? j.lightning : null;
+      const ns = j.next_spend;
+      P.nextSpend = ns && typeof ns === "object" ? { checking: ns.checking === true, unchecked: Math.max(0, Number(ns.unchecked) || 0) } : null;
+      P.groupOf = new Map(P.groups.flatMap((g, i) => g.coins.map(ref => [ref, i])));
+      P.error = "";
+    } catch (e) {
+      if (gen !== P.gen) return;
+      P.error = e.message;
+    }
+    refresh("coins", "privacy", "history");
+  }
+  // A coin's label cell (pure): own label, or inherited (muted, "from address/transaction").
+  function coinLabelHTML(lab) {
+    if (!lab) return `<span class="muted"><span aria-hidden="true">—</span><span class="sr">no label</span></span>`;
+    const inherited = lab.from !== "coin";
+    return labelHTML(lab.text, "lbl-text", inherited) +
+      (inherited && !S.hide ? `<span class="src">from ${lab.from === "address" ? "address" : "transaction"}</span>` : "");
+  }
+  // The Coins search, server-side: the matching coins, then a re-render.
+  async function searchCoins() {
+    const q = S.coins.q;
+    const gen = ++S.coins.gen;
+    S.coins.error = "";
+    if (!q) { S.coins.matches = null; renderCoins(); return; }
+    try {
+      const r = await api(`/api/labels/coins?q=${encodeURIComponent(q)}`);
+      if (r.status === 401) return goHome();
+      if (!r.ok) throw new Error((await r.text()) || `error ${r.status}`);
+      const m = await r.json();
+      if (gen !== S.coins.gen) return;
+      S.coins.matches = new Set(m.matches || []);
+    } catch (e) {
+      if (gen !== S.coins.gen) return;
+      // Like the other tabs: say the search failed — never "No coins match".
+      S.coins.matches = null;
+      S.coins.error = `Couldn't search your coins: ${e.message}`;
+    }
+    renderCoins();
+  }
+

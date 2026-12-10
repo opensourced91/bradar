@@ -1,0 +1,271 @@
+    // ---- 8. settings: each section saves only its own fields ----
+    BT = boot({ hash: "#settings" }); await settle();
+    const fields = ["tor_proxy", "electrum_onion", "electrum_port", "gap_limit", "auto_lock_minutes", "dust_threshold_sats"];
+    const base = BT.sectionPayload(config, "none", {}, "pw");
+    const conn = BT.sectionPayload(config, "connection",
+      { tor_proxy: "127.0.0.1:9150", electrum_onion: "x.onion", electrum_port: 1, gap_limit: 30 }, "pw");
+    eq(fields.filter(f => conn[f] !== base[f]), ["tor_proxy", "electrum_onion", "electrum_port", "gap_limit"], "connection changes only its fields");
+    eq(conn.wallets, base.wallets, "connection keeps the wallets");
+    const sec = BT.sectionPayload(config, "security", { auto_lock_minutes: 5 }, "pw");
+    eq(fields.filter(f => sec[f] !== base[f]), ["auto_lock_minutes"], "security changes only auto-lock");
+    const wal = BT.sectionPayload(config, "wallets", { wallets: [{ name: "A", descriptor: "d" }] }, "pw");
+    eq(fields.filter(f => wal[f] !== base[f]), [], "wallets change no connection/security field");
+    const priv = BT.sectionPayload(config, "privacy", { dust_threshold_sats: 2500 }, "pw");
+    eq(fields.filter(f => priv[f] !== base[f]), ["dust_threshold_sats"], "privacy changes only the dust threshold");
+    // D53: the next-spend setting travels with every section's save, and only Privacy changes it.
+    const offCfg = { ...config, check_next_spends: false };
+    eq([BT.sectionPayload(offCfg, "connection", conn, "pw").check_next_spends, BT.sectionPayload(config, "security", { auto_lock_minutes: 5 }, "pw").check_next_spends],
+       [false, true], "other sections keep the next-spend setting as stored (absent = on)");
+    eq(BT.sectionPayload(config, "privacy", { dust_threshold_sats: 1000, check_next_spends: false }, "pw").check_next_spends, false, "Privacy saves the next-spend setting");
+    // Through the real form + POST.
+    routes.unshift(["/config", (url, opts) => [200, ""]]);
+    // D58: the passphrase is asked when Save is pressed — no field in the form, an inline confirm.
+    const SET = readFile(`${root}/src/web/index.html`);
+    check(!/type="password"/.test(SET.slice(SET.indexOf('id="c-form"'), SET.indexOf('id="c-ask"'))) &&
+          !/type="password"/.test(SET.slice(SET.indexOf('id="set-privacy"'), SET.indexOf('id="p-ask"'))),
+          "no passphrase field in the forms themselves");
+    $("c-gap").value = "25";
+    $("c-save").click(); await settle();
+    check(fetchLog.every(c => c.url !== "/config") && !$("c-ask").hidden && document.activeElement === $("c-pass"),
+          "Save opens the confirm, the passphrase field focused; nothing sent yet");
+    eq($("c-ask-text").textContent, `Save the Electrum connection: ${config.electrum_onion.slice(0, 10)}…${config.electrum_onion.slice(-12)}:${config.electrum_port} through the Tor proxy ${config.tor_proxy}, gap limit 25. Enter your passphrase to confirm.`,
+       "…with one sentence saying what will be saved");
+    $("c-ask").dispatch("keydown", { key: "Escape" }); await settle();
+    check($("c-ask").hidden && document.activeElement === $("c-save") && fetchLog.every(c => c.url !== "/config"), "Escape cancels, focus back on Save");
+    $("c-save").click(); await settle();
+    $("c-ok").click(); await settle();
+    check(fetchLog.every(c => c.url !== "/config") && $("c-ask-error").textContent === "Enter your passphrase." && !$("c-ask").hidden,
+          "no passphrase: nothing sent, the confirm stays");
+    $("c-pass").value = "correct horse battery staple";
+    $("c-pass").dispatch("keydown", { key: "Enter" }); await settle();
+    const post = fetchLog.find(c => c.url === "/config");
+    const sent = JSON.parse(post.body);
+    eq([sent.gap_limit, sent.passphrase, sent.auto_lock_minutes, sent.tor_proxy, sent.wallets.length],
+       [25, "correct horse battery staple", config.auto_lock_minutes, config.tor_proxy, config.wallets.length],
+       "Save connection posts the server config with only the connection changed");
+    check($("c-pass").value === "" && $("c-ask").hidden, "Enter saves; the field is cleared and the confirm closes");
+    check(!fetchLog.some(c => /correct horse/.test(c.url)) && !Object.values(storage).some(v => /correct horse/.test(v)) &&
+          !$("c-ask").innerHTML.includes("correct horse"), "the passphrase never reaches a URL, the storage or the DOM");
+    // Wallets: removing one asks first; nothing is posted until confirmed.
+    fetchLog.length = 0;
+    const wl = $("w-list").innerHTML;
+    check(wl.includes("Multisig 2-of-3 · SegWit") && wl.includes("verify it on your coordinator") && wl.includes(config.wallets[2].first_address),
+          "wallet rows: type label, first receive address, multisig advice");
+    check(wl.includes("Vault &lt;b&gt;2-of-3&lt;/b&gt;"), "wallet row names are escaped");
+    check(!tagsIn(wl, (n, a) => a["data-act"] === "w-remove" || a["data-act"] === "w-remove-ask").length,
+          "a wallet row: Edit only — Remove lives in its editor's danger area");
+    $("w-list").click(targetFor(tagsIn(wl, (n, a) => n === "button" && a["data-act"] === "w-edit" && a["data-i"] === "1")[0])); await settle();
+    const ed = $("w-list").innerHTML;
+    check(ed.indexOf('data-act="w-done"') < ed.indexOf('class="danger"') && ed.includes("When you save, its stored history and its labels are deleted"),
+          "the editor: Done, then the danger area at the bottom, saying what is deleted");
+    $("w-list").click(targetFor(tagsIn(ed, (n, a) => n === "button" && a["data-act"] === "w-remove-ask")[0])); await settle();
+    check($("w-list").innerHTML.includes("Remove <bdi>'Taproot'</bdi>?") && document.activeElement === $("w-rm-yes-1"), "Remove… asks inline, focus on Remove");
+    $("w-list").click(targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-remove-no")[0])); await settle();
+    check(BT.S.cfg.draft.length === 3 && !$("w-list").innerHTML.includes("Remove <bdi>"), "Cancel keeps the wallet");
+    $("w-list").click(targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-remove-ask")[0])); await settle();
+    $("w-list").click(targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-remove")[0])); await settle();
+    $("w-save").click(); await settle();
+    check(!$("w-ask").hidden && !$("w-forget").hidden && fetchLog.every(c => c.url !== "/config"), "saving a removal: the confirm says what is deleted first");
+    check($("w-ask-text").textContent.startsWith("Save 1 change to your wallets: 'Taproot' removed."), "…what will be saved, in one sentence");
+    check($("w-confirm-list").textContent.includes("Removing 'Taproot' permanently deletes its history"), "the confirmation names the wallet");
+    eq($("w-ok").textContent, "Delete history, labels & save", "…and its button says it deletes");
+    $("w-pass").value = "correct horse battery staple";
+    $("w-ok").click(); await settle();
+    const wpost = JSON.parse(fetchLog.find(c => c.url === "/config").body);
+    eq(wpost.wallets.map(w => w.name), ["Segwit", "Vault <b>2-of-3</b>"], "confirmed: the wallets without the removed one");
+    eq([wpost.gap_limit, wpost.auto_lock_minutes], [config.gap_limit, config.auto_lock_minutes], "…and nothing else changed");
+    // A wallet's default origin: shown on its row, kept by every other section's save, set by
+    // the Origin selector of the wallet editor, posted with the wallets.
+    eq(base.wallets.map(w => w.origin), ["kyc", null, null], "the payload carries each wallet's default origin");
+    eq(conn.wallets.map(w => w.origin), ["kyc", null, null], "saving another section keeps the default origins");
+    BT = boot({ hash: "#settings" }); await settle();
+    routes.unshift(["/config", [200, ""]]);
+    let WL = $("w-list").innerHTML;
+    check(WL.includes('<span class="muted">Origin</span> KYC') && (WL.match(/>Origin</g) || []).length === 1,
+          "a wallet with a default origin shows it; the others show nothing");
+    $("w-list").click(targetFor(tagsIn(WL, (n, a) => n === "button" && a["data-act"] === "w-edit" && a["data-i"] === "1")[0])); await settle();
+    WL = $("w-list").innerHTML;
+    const sel = tagsIn(WL, (n, a) => n === "select" && a.id === "w-origin-1")[0];
+    check(sel && sel.attrs["aria-describedby"] === "w-origin-hint-1" && WL.includes('<label for="w-origin-1">Origin</label>') &&
+          WL.includes('id="w-origin-hint-1">For this wallet\'s coins whose labels have no #kyc or #nokyc tag.</span>'),
+          "the editor has an Origin selector, labelled, with its one-line hint");
+    eq(tagsIn(WL, n => n === "option").map(o => o.attrs.value), ["", "kyc", "non_kyc"], "its options: Unknown · KYC · non-KYC");
+    check(WL.includes('<option value="" selected>Unknown</option>') && WL.includes('<option value="non_kyc">non-KYC</option>') && $("w-origin-1").value === "",
+          "no default: Unknown is selected");
+    $("w-origin-1").value = "non_kyc";
+    $("w-list").click(targetFor(tagsIn(WL, (n, a) => n === "button" && a["data-act"] === "w-done" && a["data-i"] === "1")[0])); await settle();
+    check($("w-list").innerHTML.includes('<span class="muted">Origin</span> non-KYC'), "Done: the row shows the new origin");
+    fetchLog.length = 0;
+    await saveWith("w-save", "w", "pw");
+    const opost = JSON.parse(fetchLog.find(c => c.url === "/config").body);
+    eq(opost.wallets.map(w => [w.name, w.origin]), [["Segwit", "kyc"], ["Taproot", "non_kyc"], ["Vault <b>2-of-3</b>", null]],
+       "Save wallets posts each wallet's origin");
+    check($("w-forget").hidden && fetchLog.every(c => c.url !== "/api/wallet-id"), "an origin change forgets nothing and asks nothing more");
+    eq(BT.walletChanges(config, [{ ...BT.S.cfg.draft[0], name: "Daily" }, { id: "", name: "New", descriptor: "x", origin: "", orig: null }]),
+       ["'Segwit' renamed to 'Daily'", "'New' added", "'Taproot' removed", "'Vault <b>2-of-3</b>' removed"], "the changes in words");
+    // Editing a wallet that has a default keeps it selected.
+    $("w-list").click(targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-edit" && a["data-i"] === "0")[0])); await settle();
+    check($("w-origin-0").value === "kyc" && $("w-list").innerHTML.includes('<option value="kyc" selected>KYC</option>'), "a wallet's default is selected in its editor");
+
+    // A server error (D29 text) shows as text, never markup.
+    routes.unshift(["/config", [400, "Electrum host must be a v3 onion <img src=x onerror=alert(1)>"]]);
+    await saveWith("c-save", "c", "pw");
+    check($("c-ask-error").textContent.includes("<img src=x") && !$("c-ask-error").innerHTML.includes("<img"), "an error text is shown as text");
+
+    // ---- 9. hostile wallet names everywhere ----
+    const hostile = JSON.parse(JSON.stringify(portfolio));
+    hostile.wallets[0].name = `<img src=x onerror=alert(1)>"'`;
+    BT = boot({ p: hostile }); await settle();
+    for (const tab of ["overview", "activity", "coins", "receive"]) { G.location.hash = `#${tab}`; fire("hashchange"); await settle(); }
+    const all = ["wallet-cards", "recent", "tx-list", "coins-table", "recv-wallets", "act-wallet", "coins-wallet"].map(id => $(id).innerHTML).join("\n");
+    check(!all.includes("<img") && all.includes("&lt;img src=x onerror=alert(1)&gt;&quot;&#39;"), "a hostile wallet name is escaped on every tab");
+
+    // ---- 10. live: reload rules ----
+    const plan = BT.planReload(liveState, { ...liveState, version: liveState.version + 1 });
+    eq(plan, { portfolio: false, store: false, pendingTxs: false }, "a version-only change reloads nothing");
+    eq(BT.planReload(liveState, { ...liveState, store_version: 99 }).store, true, "a store change reloads stored data");
+    eq(BT.pillModel({ phase: "offline", tip: 140, retry_at: 100, last_contact: 40 }, 70, false).text,
+       "Offline — retrying in 30 s · last seen block 140, 30 s ago", "pill: offline countdown");
+
+    // ---- 11. truthful inputs, compact wallets, axes, fees, receive lines, badges, no plans ----
+    BT = boot({ hash: "#overview" }); await settle();
+    sources[0].emit("state", liveState); await settle();
+    const UNKNOWN_COIN = "Unknown coin — amount and address not stored";
+    const ext = { prev_txid: "ab".repeat(32), prev_vout: 0, owner: null, change: false, path: null };
+    eq(BT.ioLabel({ ...ext, value: null, address: null }, true, false), UNKNOWN_COIN, "an input of unknown value says so");
+    eq(BT.ioLabel({ ...ext, value: 5000, address: null }, true, false), "Non-standard script (no address)",
+       "a known value without an address is a non-standard script");
+    eq(BT.ioLabel({ ...ext, prev_txid: "0".repeat(64), value: null, address: null }, true, false),
+       "coinbase — newly mined coins", "a coinbase input keeps its label");
+    check(BT.ioLabel({ ...ext, value: null, address: null }, true, true).startsWith("Unknown while pending"),
+          "a pending tx's unresolved coin says why it is unknown");
+    eq(BT.ioLabel({ ...ext, value: 1, address: "bc1qx" }, false, false), "bc1qx", "a normal address is shown as is");
+    // Through the real detail view: a tx with an external input of unknown value and no size.
+    const legacy = JSON.parse(JSON.stringify(fx("detail_sent")));
+    legacy.txid = "cd".repeat(32);
+    legacy.vsize = null;
+    legacy.inputs.push({ vin: 1, prev_txid: "ef".repeat(32), prev_vout: 3, value: null, address: null,
+                         owner: null, change: false, path: null });
+    legacy.inputs.push({ vin: 2, prev_txid: "12".repeat(32), prev_vout: 0, value: 777, address: null,
+                         owner: null, change: false, path: null });
+    routes.unshift([`/api/transactions/${legacy.txid}`, [200, legacy]]);
+    G.location.hash = `#activity?tx=${legacy.txid}`; fire("hashchange"); await settle();
+    const focus = $("tx-focus").innerHTML;
+    check(focus.includes(UNKNOWN_COIN) && focus.includes("amount unknown"), "detail: the unknown input and its amount say so");
+    check(focus.includes("rate <b>unknown</b>") && !focus.includes(" vB</b>"), "detail: no size → the rate is unknown, no size shown");
+    check(!/catch-up|older version|not loaded/i.test(focus), "detail: no wording about versions or a later catch-up");
+    check(focus.includes("Non-standard script (no address)") && focus.includes("0.00 000 777"), "detail: a non-standard input with its value");
+    check(!focus.includes("0.00 000 000") && !focus.includes("no standard address") && !focus.replace("rate <b>unknown</b>", "").includes(">unknown<"),
+          "an unknown value is never shown as zero, nor as the old labels");
+    // Fees always in sats, under both units; amounts follow the switch.
+    const feeChecks = () => {
+      const l = $("tx-list").innerHTML, f = $("tx-focus").innerHTML;
+      return l.includes("fee 1,000 sats · ") && f.includes("Fee <b>1,000 sats</b>") && !/fee [0-9.]+ [0-9]{3} [0-9]{3} BTC/.test(l);
+    };
+    check(feeChecks() && $("tx-list").innerHTML.includes("−0.00 031 000"), "BTC unit: fees in sats, amounts in BTC");
+    $("unit-sats").click(); await settle();
+    check(feeChecks() && $("tx-list").innerHTML.includes("−31,000"), "sats unit: fees in sats, amounts in sats");
+    $("unit-btc").click(); await settle();
+    eq(BT.feeText(123456), "123,456 sats", "a fee's text");
+    // The Confirmed badge is neutral; green stays for received amounts.
+    check($("tx-list").innerHTML.includes('<span class="tag">Confirmed</span>') && !/tag ok/.test($("tx-list").innerHTML),
+          "Confirmed is a neutral badge in Activity");
+    check($("tx-list").innerHTML.includes('class="tx-amt in"'), "received amounts keep their green class");
+    // Coins: a pending coin's age is "—", and Confirmed is neutral there too.
+    G.location.hash = "#coins"; fire("hashchange"); await settle();
+    const coinsHTML = $("coins-table").innerHTML;
+    check(coinsHTML.includes('<td class="age"><span aria-hidden="true">—</span><span class="sr">no age yet</span></td>') && !coinsHTML.includes("<td>pending</td>"),
+          "a pending coin's age is —");
+    check(!/tag ok/.test(coinsHTML) && coinsHTML.includes('<span class="tag">Confirmed</span>'), "Confirmed is neutral in Coins");
+    // Overview: the wallet cards come after the chart, compact.
+    const INDEX = readFile(`${root}/src/web/index.html`);
+    const CSS = readFile(`${root}/src/web/app.css`);
+    check(INDEX.indexOf('id="chart"') < INDEX.indexOf('id="wallet-cards"') &&
+          INDEX.indexOf('id="wallet-cards"') < INDEX.indexOf('id="recent"'), "wallet cards sit below the chart, above recent activity");
+    check(/\.cards \{[^}]*calc\(\(100% - 2\.4rem\) \/ 4\)/.test(CSS), "at most four cards per row");
+    G.location.hash = "#overview"; fire("hashchange"); await settle();
+    const wc = $("wallet-cards").innerHTML;
+    const segCard = wc.split('<a class="wcard"')[1];
+    check(/<div class="wcard-head wcard-name"><span class="wname">Segwit<\/span><span class="kind">Native SegWit<\/span><\/div>/.test(segCard),
+          "card: the whole name (no title, no ellipsis), then the type on its own line");
+    check(/\.wcard-name \{[^}]*flex-direction: column/.test(CSS) && /\.wcard-name \.wname \{[^}]*white-space: normal/.test(CSS),
+          "…laid out one under the other, the name wrapping instead of cut");
+    check(segCard.startsWith(' href="#coins?wallet=3r0wrtd9">') && segCard.includes('<span class="wlink">Coins'),
+          "a card is a link to Coins filtered to its wallet");
+    check(/<div class="wmeta">5 coins · <span class="pending">pending /.test(segCard), "card: 'N coins · pending …' on one line");
+    check(segCard.indexOf('class="wmeta"') < segCard.indexOf('class="share"') && segCard.includes('viewBox="0 0 100 2"'),
+          "card: a thin share bar last");
+    check(segCard.includes('<span class="wshare">97%'), "card: the share next to the balance");
+    $("hide-toggle").click(); await settle();
+    const hiddenCards = $("wallet-cards").innerHTML;
+    check(!hiddenCards.includes("wshare") && !hiddenCards.includes('class="share"') && !hiddenCards.includes("0.00 046 000"),
+          "hide amounts masks balances, shares and bars");
+    $("hide-toggle").click(); await settle();
+    // A wallet's share never prints a false 0% or 100% (the bar width is unchanged).
+    const shareCard = (confirmed, total) => BT.walletCardsHTML({
+      wallets: [{ wallet: 0, id: "3r0wrtd9", name: "Segwit", kind: "Native SegWit", confirmed }],
+      utxos: [], total_confirmed: total });
+    const shareOf = (confirmed, total) => (shareCard(confirmed, total).match(/<span class="wshare">([^%]*)%/) || [])[1];
+    eq([shareOf(0, 1000), shareOf(500, 18000000), shareOf(525, 10000), shareOf(996, 1000), shareOf(1000, 1000), shareOf(994, 1000)],
+       ["0", "<0.1", "5.3", ">99", "100", "99"],
+       "a wallet's share: 0 and 100 exact, a tiny one <0.1%, 99.6 as >99%, 5.25 as 5.3%, 99.4 as 99%");
+    BT.S.hide = true;
+    check(!shareCard(525, 10000).includes("wshare"), "…and Hide amounts still masks it");
+    BT.S.hide = false;
+    // On a phone every field is 1rem, so iOS Safari does not zoom the page on focus.
+    const mediaBlock = (css, query) => {
+      const at = css.indexOf(query);
+      const open = at < 0 ? -1 : css.indexOf("{", at);
+      let depth = 0;
+      for (let i = open; i >= 0 && i < css.length; i++) {
+        if (css[i] === "{") depth++;
+        else if (css[i] === "}" && --depth === 0) return css.slice(open + 1, i).replace(/\/\*[\s\S]*?\*\//g, "");
+      }
+      return "";
+    };
+    const setsRem = (block, selector) => [...block.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .some(m => m[1].split(",").map(s => s.trim()).includes(selector) && /(?:^|;)\s*font-size:\s*1rem\s*(?:;|$)/.test(m[2]));
+    const phone = mediaBlock(CSS, "@media (max-width: 760px)");
+    const appFields = ["select", 'input[type="text"]', 'input[type="number"]', 'input[type="password"]', 'input[type="search"]', "input.mono", "textarea", "textarea.mono"];
+    check(appFields.every(s => setsRem(phone, s)), "phone: select and every text field (mono and textarea too) is 1rem");
+    const AUTH = readFile(`${root}/src/web/auth.css`);
+    check(["input", "input.mono", ".card input"].every(s => setsRem(mediaBlock(AUTH, "@media (max-width: 760px)"), s)),
+          "…and the setup and unlock pages' fields, the unlock card's included");
+    const viewports = [INDEX, readFile(`${root}/src/web/setup.html`), readFile(`${root}/src/web/unlock.html`)]
+      .map(html => (html.match(/<meta name="viewport" content="([^"]*)"/) || [])[1] || "");
+    check(viewports.every(v => v && !/maximum-scale|user-scalable/i.test(v)), "…with pinch-zoom kept (no maximum-scale or user-scalable)");
+    // Axes: nice ticks in the current unit; years when the range spans several.
+    const mant = v => Number(String(v).replace(/0+$/, "").replace(/^0+/, "") || 0);
+    const nice = [1, 2, 5, 97500, 123456789, 2.1e9, 999].map(m => BT.niceTicks(m));
+    check(nice.every((t, i) => [1, 2, 5].includes(mant(t.step)) && t.top >= [1, 2, 5, 97500, 123456789, 2.1e9, 999][i] &&
+          t.ticks.every(v => v % t.step === 0) && t.ticks.length >= 3 && t.ticks.length <= 9),
+          "ticks are multiples of a 1/2/5×10ⁿ step, covering the maximum");
+    eq(BT.niceTicks(97500), { step: 20000, top: 100000, ticks: [0, 20000, 40000, 60000, 80000, 100000] }, "97,500 sats → 0…100,000 by 20,000");
+    eq([BT.fmtAxis(40000, 20000), BT.fmtAxis(5e8, 1e8), BT.fmtAxis(25e6, 5e6)], ["0.0004", "5", "0.25"], "BTC tick labels: just the decimals the step needs");
+    const chartHTML = $("chart").innerHTML;
+    check(chartHTML.includes(">0.0010<") && chartHTML.includes(">0.0004<") && !chartHTML.includes("0.0010725"), "the chart uses the nice ticks");
+    const d2020 = Date.UTC(2020, 8, 14) / 1000, d2026 = Date.UTC(2026, 10, 1) / 1000;
+    check(BT.dateTicks(d2020, d2026, 5).every(t => /\d{4}$/.test(t.label)), "a multi-year range labels its years");
+    check(BT.dateTicks(Date.UTC(2026, 1, 1) / 1000, Date.UTC(2026, 9, 1) / 1000, 5).every(t => !/\d{4}$/.test(t.label)),
+          "a range within one year leaves the year out");
+    check(chartHTML.includes(", 2020<"), "the chart's dates carry the year");
+    $("unit-sats").click(); await settle();
+    check($("chart").innerHTML.includes(">100,000<") && $("chart").innerHTML.includes(">20,000<"), "sats unit: the same nice ticks in sats");
+    $("unit-btc").click(); await settle();
+    // Receive: whole groups per line, two balanced lines when long, never an orphan.
+    const lineOk = (a, lines) => lines.flat().join("") === a && lines.flat().every((g, i, all) => g.length === 4 || i === all.length - 1);
+    const p2wpkh = fx("receive_seg").address, p2tr = "bc1p" + "q".repeat(58), p2pkh = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2";
+    eq(BT.addressLines(p2wpkh).map(l => l.length), [6, 5], "a 42-character address: two lines of 6 and 5 groups");
+    eq(BT.addressLines(p2tr).map(l => l.length), [8, 8], "a 62-character address: two lines of 8");
+    eq(BT.addressLines("bc1q" + "x".repeat(28)).map(l => l.length), [8], "a short address: one line");
+    check([p2wpkh, p2tr, p2pkh].every(a => lineOk(a, BT.addressLines(a))), "lines break only on 4-character group boundaries");
+    G.location.hash = "#receive"; fire("hashchange"); await settle();
+    eq(($("recv-address").innerHTML.match(/class="addr-line"/g) || []).length, 2, "the address renders as two lines");
+    // No plans in the UI: not in the served page, not in anything rendered.
+    const served = INDEX + readFile(`${root}/src/web/setup.html`) + readFile(`${root}/src/web/unlock.html`);
+    check(!/epic|roadmap|coming soon|arrive with/i.test(served.replace(/<!--[\s\S]*?-->/g, "")), "no roadmap words in the served pages");
+    for (const tab of ["overview", "activity", "coins", "receive"]) { G.location.hash = `#${tab}`; fire("hashchange"); await settle(); }
+    const rendered = ["wallet-cards", "recent", "chart", "tx-list", "tx-focus", "coins-table", "recv-address", "recv-index"]
+      .map(id => $(id).textContent).join("\n");
+    check(!/epic|roadmap|coming soon|arrive with|\bphase\b|\bD\d+\b/i.test(rendered), "no roadmap words or decision numbers rendered");
+

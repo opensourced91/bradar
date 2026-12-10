@@ -1,0 +1,133 @@
+/* B-Radar — the setup and unlock pages (D32). Served as /auth.css under `style-src 'self'`.
+   Same palette as /app.css; text colors >= 4.5:1 on their backgrounds; --dim never for text. */
+:root {
+  color-scheme: dark;
+  --bg: #16120b; --panel: #1e1810; --line: #322818; --line-2: #241d13; --ink: #f2ece0;
+  --muted: #a5967d; --btc: #f7931a; --btc-dim: rgba(247,147,26,.16); --pending: #e2b552;
+  --bad: #e2735f;
+  --sans: system-ui, -apple-system, "Helvetica Neue", sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  --target: 2.75rem;
+  --sweep: 6s;            /* one turn of the sweep; the blips' delays are fractions of it */
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans);
+       line-height: 1.5; -webkit-font-smoothing: antialiased; }
+input, button { font: inherit; color: var(--ink); }
+input { font-size: .9rem; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+        padding: .55rem .7rem; width: 100%; min-height: var(--target); }
+input.mono { font-family: var(--mono); font-size: .84rem; }
+input:focus { outline: none; border-color: var(--btc); }
+input:focus-visible, button:focus-visible { outline: 2px solid var(--btc); outline-offset: 2px; }
+button { font-size: .88rem; background: var(--btc-dim); border: 1px solid var(--line);
+         border-radius: 8px; padding: .5rem 1rem; min-height: var(--target); cursor: pointer; }
+button:hover { border-color: var(--btc); }
+button:disabled { opacity: .55; cursor: default; border-color: var(--line); }
+.btn-sm { font-size: .82rem; padding: .3rem .75rem; min-height: 2.5rem; }
+.btn-danger { color: var(--pending); }
+.btn-danger:hover { border-color: var(--pending); }
+.btn-primary { background: var(--btc); color: var(--bg); border-color: var(--btc); font-weight: 600;
+               width: 100%; padding: .7rem; }
+.btn-primary:hover { border-color: var(--ink); }
+.error { color: var(--bad); font-size: .88rem; min-height: 1.3em; margin-top: .9rem; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* ---- setup ---- */
+.wrap { max-width: 580px; margin: 0 auto; padding: 4rem 1.25rem 4rem; position: relative;
+        isolation: isolate; }
+/* The smaller logo scrolls away with its radar; the form's own surfaces stay solid. */
+.logo-block { text-align: center; margin: 0 0 3rem; }
+.logo-block .logo { font-size: 1.9rem; font-weight: 300; letter-spacing: .32em; line-height: 1.1;
+                    margin: 0 -.32em .4rem 0; }
+.logo-block .logo .mark { font-weight: 500; letter-spacing: 0; margin-right: .32em; }
+.logo-block .tagline { font-size: .9rem; }
+h1 { font-size: 1.5rem; margin: 0 0 .35rem; }
+h1 b { color: var(--btc); }
+h2 { font-size: .9rem; font-weight: 600; color: var(--muted); margin: 2.4rem 0 .3rem; }
+.lede { color: var(--muted); margin: 0 0 1rem; font-size: .95rem; }
+.hint { color: var(--muted); font-size: .85rem; margin: 0 0 1.1rem; }
+.cfg-wallets { display: flex; flex-direction: column; gap: .9rem; margin-bottom: .9rem; }
+.cfg-wallet { border: 1px solid var(--line-2); border-radius: 10px; padding: .85rem .95rem;
+              background: var(--panel); }
+.cfg-wallet-head { display: flex; justify-content: space-between; align-items: center; gap: .6rem;
+                   margin-bottom: .4rem; }
+.cfg-wallet-head .idx { color: var(--muted); font-family: var(--mono); font-size: .8rem; }
+.field { display: flex; flex-direction: column; gap: .3rem; margin-bottom: .7rem; }
+.field:last-child { margin-bottom: 0; }
+label { color: var(--muted); font-size: .82rem; }
+.cfg-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .2rem 1rem; }
+.span-2 { grid-column: 1 / -1; }
+@media (max-width: 560px) { .cfg-grid { grid-template-columns: 1fr; } }
+.warn { background: var(--panel); border: 1px solid var(--pending); border-radius: 10px;
+        padding: .75rem .9rem; font-size: .88rem; margin: 1.4rem 0 1.2rem; }
+
+/* ---- unlock ---- */
+.stage { overflow: clip; }
+.unlock-body .stage { min-height: 100vh; display: grid; place-items: center; padding: 1rem; }
+/* isolation keeps the radar's z-index -1 behind the card's content, above the page colour. */
+.card { width: min(100%, 380px); text-align: center; position: relative; isolation: isolate; }
+.card h1 { font-size: 2.3rem; font-weight: 300; letter-spacing: .32em; line-height: 1.1;
+           margin: 0 -.32em .5rem 0; }
+/* The ₿'s own box has no spacing, so the radar is centred on the ₿; its margin restores the
+   gap before the dash. The negative h1 margin takes back the last letter's spacing. */
+.card h1 .mark { font-weight: 500; letter-spacing: 0; margin-right: .32em; }
+.card .tagline { margin-bottom: 2rem; }
+.card input { text-align: center; font-family: var(--mono); font-size: .95rem;
+              background: color-mix(in srgb, var(--bg) 82%, transparent); }
+.card .btn-primary { margin-top: .9rem; }
+.sr-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0);
+            white-space: nowrap; }
+
+/* ---- the logo and radar shared by Setup and Unlock ---- */
+.mark { position: relative; color: var(--btc); }
+.tagline { color: var(--muted); font-size: .92rem; margin: 0; letter-spacing: .02em;
+           text-wrap: balance; }
+.radar {
+  --size: min(760px, 140vmin);
+  position: absolute; left: 50%; top: 52%; z-index: -1;
+  width: var(--size); height: var(--size); transform: translate(-50%, -50%);
+  border-radius: 50%; pointer-events: none;
+  background:
+    /* crosshair */
+    linear-gradient(var(--line-2), var(--line-2)) center / 1px 100% no-repeat,
+    linear-gradient(var(--line-2), var(--line-2)) center / 100% 1px no-repeat,
+    /* range rings, the first one just around the ₿ */
+    repeating-radial-gradient(circle, transparent 0 44px, var(--line) 44px 45px);
+  -webkit-mask-image: radial-gradient(circle, #000 35%, transparent 70%);
+          mask-image: radial-gradient(circle, #000 35%, transparent 70%);
+}
+.sweep {
+  position: absolute; inset: 0; border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 0 270deg,
+                             rgba(247,147,26,.16) 358deg,
+                             rgba(247,147,26,.55) 359.6deg, transparent 360deg);
+  animation: turn var(--sweep) linear infinite;
+}
+@keyframes turn { to { transform: rotate(360deg); } }
+
+/* A blip lights as the sweep passes its angle, then fades. Base state = faded. */
+.blip {
+  position: absolute; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; border-radius: 50%;
+  background: var(--btc); box-shadow: 0 0 8px var(--btc); opacity: .1;
+  animation: ping var(--sweep) linear infinite;
+}
+@keyframes ping { 0% { opacity: .9; } 60% { opacity: .1; } 100% { opacity: .1; } }
+/* left = 50% + r·sin θ, top = 50% − r·cos θ   (r as % of the radar's width) */
+.b1 { left: 63%; top: 34%; animation-delay: calc(var(--sweep) *  40 / 360); }   /* θ  40°, r 21 */
+.b2 { left: 77%; top: 61%; animation-delay: calc(var(--sweep) * 112 / 360); }   /* θ 112°, r 29 */
+.b3 { left: 42%; top: 66%; animation-delay: calc(var(--sweep) * 208 / 360); }   /* θ 208°, r 18 */
+.b4 { left: 23%; top: 39%; animation-delay: calc(var(--sweep) * 293 / 360); }   /* θ 293°, r 29 */
+.b5 { left: 39%; top: 25%; animation-delay: calc(var(--sweep) * 336 / 360); }   /* θ 336°, r 27 */
+
+/* This must follow the base .blip rule: equal specificity makes the later opacity win. */
+@media (prefers-reduced-motion: reduce) { .blip { opacity: .7; } }
+
+/* iOS Safari zooms the page when a field under 16 px gets focus: on a phone every field
+   on Setup and Unlock is 1rem. `.mono` and `.card input` are named because their rules above
+   are more specific; desktop sizes stay as they are. */
+@media (max-width: 760px) {
+  input, input.mono, .card input { font-size: 1rem; }
+}

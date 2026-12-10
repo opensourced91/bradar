@@ -1,0 +1,257 @@
+    // ---- 1. boot, routing, focus ----
+    let BT = boot({ hash: "#overview" });
+    await settle();
+    sources[0].emit("state", liveState);
+    await settle();
+    check(document.activeElement === null, "the first route does not move focus");
+    check(!$("view-overview").hidden && $("view-activity").hidden, "overview shown at boot");
+    eq($("tab-overview").getAttribute("aria-current"), "page", "the current tab is marked aria-current=page");
+    check($("total").innerHTML.includes("0.00 047 500") && $("total").innerHTML.includes("BTC"), "total in satcomma BTC");
+    eq($("pill-text").textContent, "Live · block 140", "pill: Live");
+    const pillTones = [
+      BT.pillModel(null, 70, false), BT.pillModel({ phase: "connecting" }, 70, false),
+      BT.pillModel({ phase: "catching_up" }, 70, false), BT.pillModel({ phase: "live", tip: 140 }, 70, false),
+      BT.pillModel({ phase: "offline", retry_at: 100 }, 70, false), BT.pillModel({ phase: "failed" }, 70, false),
+      BT.pillModel({ phase: "too_many_addresses", address_limit: 20000 }, 70, false),
+      BT.pillModel(null, 70, true), BT.pillModel({}, 70, false)
+    ].map(m => m.tone);
+    eq(pillTones, ["busy", "busy", "busy", "live", "off", "fail", "off", "off", "busy"],
+       "pillModel uses exactly the tones live, busy, off and fail for the radar");
+    check(sources.length === 1, "one event stream for the whole app");
+    G.location.hash = "#activity"; fire("hashchange"); await settle();
+    check(!$("view-activity").hidden && $("view-overview").hidden, "hashchange shows Activity");
+    check(document.activeElement === $("h-activity"), "focus moves to the tab's h1");
+    eq($("tab-overview").getAttribute("aria-current"), null, "the old tab loses aria-current");
+    eq(document.title, "Activity · B-Radar", "the title follows the tab");
+    G.location.hash = "#coins"; fire("hashchange"); await settle();
+    check(document.activeElement === $("h-coins"), "Back/Forward (another hashchange) focuses that h1");
+    eq(BT.parseHash("#nonsense").tab, "overview", "an unknown hash falls back to Overview");
+    eq(BT.parseHash("#activity?tx=xyz").tx, null, "a malformed txid in the hash is ignored");
+    eq([BT.parseHash("#activity?source=onchain").source, BT.parseHash("#activity?source=ONCHAIN").source, BT.parseHash("#coins").source],
+       ["onchain", "all", null], "D58: Activity's source in the hash — exactly a known one, else All; other tabs none");
+    check(sources.length === 1, "tab changes reuse the one event stream");
+    // D58: five tabs; Receive and Settings open from the top bar, still as routes.
+    const TOP = readFile(`${root}/src/web/index.html`);
+    const brandHTML = TOP.slice(TOP.indexOf('<div class="brand"'), TOP.indexOf('<nav class="tabs"'));
+    check(/<span class="sr-label">B-Radar<\/span>/.test(brandHTML), "the top bar's accessible name is B-Radar");
+    eq(tagsIn(brandHTML, (n, a) => n === "span" && a["aria-hidden"] === "true").length, 1,
+       "the top bar's visual logo is aria-hidden");
+    const navHTML = TOP.slice(TOP.indexOf('<nav class="tabs"'), TOP.indexOf("</nav>"));
+    eq(tagsIn(navHTML, n => n === "a").map(a => a.attrs.href), ["#overview", "#activity", "#coins", "#privacy", "#lightning"],
+       "the nav: Overview · Activity · Coins · Privacy · Lightning");
+    const toolsHTML = TOP.slice(TOP.indexOf('<div class="tools">'), TOP.indexOf("</header>"));
+    const order = ['id="pill"', 'id="top-receive"', 'id="unit-btc"', 'id="hide-toggle"', 'id="top-settings"', 'id="lock"'].map(k => toolsHTML.indexOf(k));
+    check(order.every((v, i) => v >= 0 && (i === 0 || v > order[i - 1])), "the top bar's right side: pill · Receive · unit · hide · settings · Lock");
+    const recvA = tagsIn(toolsHTML, (n, a) => a.id === "top-receive")[0];
+    check(recvA.tagName === "A" && recvA.attrs.href === "#receive" && recvA.className === "btn-receive" &&
+          /id="top-receive"[^>]*><svg[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/svg>Receive<\/a>/.test(toolsHTML), "Receive: a primary link with an icon and the word");
+    const hideB = tagsIn(toolsHTML, (n, a) => a.id === "hide-toggle")[0];
+    check(hideB.tagName === "BUTTON" && hideB.attrs["aria-label"] === "Hide amounts" && hideB.attrs.title === "Hide amounts" &&
+          hideB.attrs["aria-pressed"] === "false" && hideB.className === "icon-btn", "Hide amounts: an eye icon button with its name, a tooltip and aria-pressed");
+    const gearA = tagsIn(toolsHTML, (n, a) => a.id === "top-settings")[0];
+    check(gearA.tagName === "A" && gearA.attrs.href === "#settings" && gearA.attrs["aria-label"] === "Settings" && gearA.attrs.title === "Settings",
+          "Settings: a gear link with its name and a tooltip");
+    check(!/<img|url\(|<use /.test(toolsHTML) && (toolsHTML.match(/<svg /g) || []).length === 3, "the icons are inline SVG (no files, no fonts)");
+    const CSS1 = readFile(`${root}/src/web/app.css`);
+    check(/\.icon-btn \{[^}]*width: 2\.5rem;[^}]*height: 2\.5rem/.test(CSS1) && /\.btn-receive \{[^}]*min-height: 2\.5rem/.test(CSS1) &&
+          /\.seg-sm button \{[^}]*min-height: 2\.5rem/.test(CSS1), "the smaller controls keep 40 px targets");
+    check(/@media \(max-width: 760px\) \{[\s\S]*\.tabs \{[^}]*overflow-x: auto/.test(CSS1), "on a phone the tabs scroll sideways");
+    G.location.hash = "#receive"; fire("hashchange"); await settle();
+    check(!$("view-receive").hidden && document.activeElement === $("h-receive"), "#receive still routes, focus to its h1");
+    eq([$("top-receive").getAttribute("aria-current"), $("tab-coins").getAttribute("aria-current")], ["page", null], "…the Receive button marked current");
+    G.location.hash = "#settings"; fire("hashchange"); await settle();
+    check(!$("view-settings").hidden && document.activeElement === $("h-settings"), "#settings still routes, focus to its h1");
+    eq([$("top-settings").getAttribute("aria-current"), $("top-receive").getAttribute("aria-current")], ["page", null], "…the gear marked current, Receive no more");
+    // Coins filtered to a wallet by its link (an Overview card).
+    eq(BT.parseHash("#coins?wallet=3r0wrtd9").wallet, "3r0wrtd9", "#coins?wallet=<id> names the wallet");
+    for (const bad of ["#coins?wallet=", "#coins?wallet=3R0WRTD9", "#coins?wallet=<b>x</b>", "#coins?wallet=3r0wrtd9&x=1", "#coins?wallet=bbbbbbbb", "#activity?wallet=3r0wrtd9"]) {
+      eq(BT.parseHash(bad).wallet, null, `a malformed wallet id is ignored: ${bad}`);
+    }
+    G.location.hash = "#coins?wallet=3r0wrtd9"; fire("hashchange"); await settle();
+    check(!$("view-coins").hidden && BT.S.coins.wallet === "3r0wrtd9" && $("coins-wallet").value === "3r0wrtd9", "the link filters Coins to that wallet");
+    check(BT.coinRows(portfolio, BT.S.coins.wallet, "value").length > 0 && $("coins-table").innerHTML.includes("data-coin"), "…and lists its coins");
+    G.location.hash = "#coins?wallet=zzzzzzzz"; fire("hashchange"); await settle();
+    check(BT.S.coins.wallet === "" && $("coins-wallet").value === "" && !$("coins-error").textContent && $("coins-table").innerHTML.includes("data-coin"),
+          "an unknown wallet: the unfiltered list, no error");
+    eq(G.location.hash, "#coins", "…and the address says so");
+    $("coins-wallet").value = "sg6uwpvu"; $("coins-wallet").dispatch("change"); await settle();
+    eq(G.location.hash, "#coins?wallet=sg6uwpvu", "choosing a wallet puts it in the address (a reload keeps it)");
+    BT = boot({ hash: "#coins?wallet=sg6uwpvu" }); await settle();
+    check(BT.S.coins.wallet === "sg6uwpvu" && $("coins-wallet").value === "sg6uwpvu", "a bookmark: the filter holds once the portfolio arrives");
+    BT = boot({ hash: "#coins?wallet=qqqqqqqq" }); await settle();
+    check(BT.S.coins.wallet === "" && $("coins-wallet").value === "", "a bookmark of a wallet you no longer have: every coin");
+    BT = boot({ hash: "#overview" }); await settle();
+    sources[0].emit("state", liveState); await settle();
+
+    // ---- 2. overview: wallet cards, labels from the server, pending callout, recent ----
+    G.location.hash = "#overview"; fire("hashchange"); await settle();
+    const cards = $("wallet-cards").innerHTML;
+    check(cards.includes("Multisig 2-of-3 · SegWit") && cards.includes("Native SegWit") && cards.includes("Taproot"),
+          "wallet cards show the server's type labels");
+    check(cards.includes("Vault &lt;b&gt;2-of-3&lt;/b&gt;") && !cards.includes("<b>2-of-3"), "a wallet name is escaped");
+    check(cards.includes('class="share-fg" width="'), "share bars are SVG geometry (no style attribute)");
+    const callout = $("pending-callout");
+    check(!callout.hidden && callout.innerHTML.includes("4 pending transactions"), "pending callout counts the pending txs");
+    check(callout.innerHTML.includes("Incoming") && callout.innerHTML.includes("Outgoing") && callout.innerHTML.includes('href="#activity"'),
+          "pending callout: incoming, outgoing, a link to Activity");
+    check(callout.innerHTML.includes("+0.00 029 234") && callout.innerHTML.includes("−0.00 020 000"),
+          "incoming in + and outgoing in − (U+2212)");
+    const recent = $("recent").innerHTML;
+    eq((recent.match(/<li>/g) || []).length, 5, "recent activity: five rows");
+    check(recent.indexOf("Pending · first seen") < recent.indexOf("Sep "), "pending rows come first in recent activity");
+    eq(BT.pendingCallout({ loaded: false }), null, "callout: absent before the list loads");
+    eq(BT.pendingCallout({ loaded: true, available: true, pending: [] }), null, "callout: absent when nothing is pending");
+    check(BT.pendingCallout({ loaded: true, available: false, pending: [] }, "offline").html.includes("unavailable while offline"),
+          "callout: unavailable while offline when offline");
+    check(["failed"].every(ph => BT.pendingCallout({ loaded: true, available: false, pending: [] }, ph).tone === "off"),
+          "callout: unavailable too while sync is stopped");
+    check([null, "connecting", "catching_up"].every(ph => BT.pendingCallout({ loaded: true, available: false, pending: [] }, ph) === null),
+          "callout: nothing (never 'offline') while connecting or catching up");
+
+    // ---- 3. activity: filters (server-side), groups, rows, details ----
+    G.location.hash = "#activity"; fire("hashchange"); await settle();
+    const list = $("tx-list").innerHTML;
+    check(list.indexOf(">Pending<") < list.indexOf("September 2020"), "Pending group first, then month headings");
+    check(list.includes("Unconfirmed until mined — as reported by your node."), "the pending note");
+    check(list.includes("replaceable"), "pending rows say replaceable");
+    check(/<button type="button" class="tx-row" aria-expanded="false" aria-controls="txd-[0-9a-f]{64}"/.test(list),
+          "rows are real buttons with aria-expanded/aria-controls");
+    check(list.includes('class="tx-amt in"><span class="amt">+0.00 007 000'), "received: + and the green class");
+    check(list.includes('class="tx-amt out"><span class="amt">−0.00 031 000'), "sent: − (never a red class)");
+    check(!/class="[^"]*bad/.test(list), "no error color on amounts");
+    $("act-type").value = "sent"; $("act-type").dispatch("change"); await settle();
+    eq(fetchLog[fetchLog.length - 1].url, "/api/transactions?type=sent", "the type filter is a server query");
+    check($("tx-list").innerHTML.includes("Sent") && !$("tx-list").innerHTML.includes(">Received<"), "only sent rows shown");
+    $("act-wallet").value = "3r0wrtd9"; $("act-wallet").dispatch("change"); await settle();
+    eq(fetchLog[fetchLog.length - 1].url, "/api/transactions?wallet=3r0wrtd9&type=sent", "wallet + type together");
+    eq(BT.txQuery("", "received", "110:ab"), "?type=received&before=110%3Aab", "the cursor rides along with the filter");
+    $("act-wallet").value = ""; $("act-type").value = ""; $("act-type").dispatch("change"); await settle();
+    const sentId = fx("detail_sent").txid;
+    const rowBtn = tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-tx"] === sentId)[0];
+    $("tx-list").click(targetFor(rowBtn)); await settle();
+    eq(rowBtn.getAttribute("aria-expanded"), "true", "a row expands in place");
+    const region = $(`txd-${sentId}`);
+    check(!region.hidden && region.innerHTML.includes("yours (Segwit, 0/0)"), "detail: yours (Wallet, chain/index)");
+    check(region.innerHTML.includes(">external<") && region.innerHTML.includes(">change<"), "detail: external and change");
+    check(region.innerHTML.includes("Copy transaction ID") && /size <b>\d+ vB/.test(region.innerHTML) && region.innerHTML.includes("sat/vB"),
+          "detail: copy button, size and rate");
+    const copyBtn = tagsIn(region.innerHTML, (n, a) => n === "button" && a["data-copy"])[0];
+    $("tx-list").click(targetFor(copyBtn)); await settle();
+    eq(clipboard[clipboard.length - 1], sentId, "Copy transaction ID copies the txid");
+    $("tx-list").click(targetFor(rowBtn)); await settle();
+    check(region.hidden && rowBtn.getAttribute("aria-expanded") === "false", "and collapses again");
+    G.location.hash = `#activity?tx=${fx("detail_pending").txid}`; fire("hashchange"); await settle();
+    check(!$("tx-focus").hidden && $("tx-focus").innerHTML.includes("waiting") === false && $("tx-focus").innerHTML.includes("Pending"),
+          "a #activity?tx= link opens that transaction on top");
+
+    // ---- 4. coins ----
+    G.location.hash = "#coins"; fire("hashchange"); await settle();
+    const coins = $("coins-table").innerHTML;
+    check(coins.includes('<th scope="col" class="n">Amount (BTC)</th>') && coins.includes('<th scope="col">Age</th>'), "a real table with scoped headers");
+    eq((coins.match(/<tr data-coin="/g) || []).length, portfolio.utxos.length, "every coin across all wallets");
+    check(coins.includes(">Spending<") && coins.includes(">Pending<") && coins.includes(">Change<") && coins.includes(">Confirmed<"),
+          "statuses in one casing: Spending, Pending, Confirmed, Change");
+    // D44: the tag is the server's change rule, not the chain: a chain-1 coin a stranger paid is no Change.
+    {
+      const strangers = { ...portfolio, utxos: portfolio.utxos.map(u => ({ ...u, change: false })) };
+      BT = boot({ hash: "#coins", p: strangers }); await settle();
+      check(portfolio.utxos[0].chain === 1 && !$("coins-table").innerHTML.includes(">Change<"),
+        "a chain-1 coin the server doesn't call change has no Change tag");
+      BT = boot({ hash: "#coins" }); await settle();
+    }
+    check(!coins.includes("<a ") && !coins.includes("<th scope=\"col\">Address</th>") && !coins.includes("<th scope=\"col\">Path</th>"),
+          "no links in the rows; no Address or Path column");
+    BT.S.coins.open = `${portfolio.utxos[0].txid}:${portfolio.utxos[0].vout}`; BT.renderAll(); await settle();
+    check($("coins-table").innerHTML.includes(`<a class="link" href="#activity?tx=${portfolio.utxos[0].txid}">View transaction</a>`),
+          "the opened coin links to its transaction in Activity");
+    BT.S.coins.open = null; BT.renderAll(); await settle();
+    const byAge = BT.coinRows(portfolio, "", "age");
+    check(byAge[0].time === Math.min(...portfolio.utxos.filter(u => u.time).map(u => u.time)) && byAge[byAge.length - 1].time === null,
+          "sort by age: oldest first, pending last");
+    const byValue = BT.coinRows(portfolio, "3r0wrtd9", "value");
+    check(byValue.every(u => portfolio.wallets[u.wallet].id === "3r0wrtd9") && byValue[0].value === 20000, "filter by wallet, sort by value");
+
+    // ---- 5. receive ----
+    G.location.hash = "#receive"; fire("hashchange"); await settle();
+    const seg = fx("receive_seg");
+    eq($("recv-address").textContent, BT.addressGroups(seg.address).join(" "), "the address in groups of four");
+    check(BT.addressGroups(seg.address).every((g, i, all) => g.length === 4 || i === all.length - 1), "groups are 4 characters");
+    const qrFetch = fetchLog.find(f => f.url === `/api/receive/qr?wallet=3r0wrtd9&index=${seg.index}`);
+    check(qrFetch && qrFetch.headers["X-BT-Key"] === PAGE_KEY, "the QR code is fetched through api(), with the page key");
+    check(/^blob:/.test($("recv-qr").src) && !$("recv-qr").hidden && $("recv-qr-failed").hidden,
+          "…and shown from an object URL of the answer");
+    eq(blobs.made[blobs.made.length - 1].type, "image/svg+xml", "…the server's SVG");
+    const firstQr = $("recv-qr").src;
+    check($("recv-multisig").hidden, "no multisig warning for a single-key wallet");
+    $("recv-copy").click(); await settle();
+    eq(clipboard[clipboard.length - 1], seg.address, "Copy address");
+    $("recv-copy-uri").click(); await settle();
+    eq(clipboard[clipboard.length - 1], `bitcoin:${seg.address}`, "Copy bitcoin: link (lowercase scheme)");
+    $("recv-next").click(); await settle();
+    check(fetchLog.some(f => f.url === `/api/receive?wallet=3r0wrtd9&index=${seg.index + 1}`), "Next asks for index + 1");
+    eq(fetchLog[fetchLog.length - 1].url, `/api/receive/qr?wallet=3r0wrtd9&index=${seg.index + 1}`, "…then its QR code");
+    check(blobs.revoked.has(firstQr) && $("recv-qr").src !== firstQr && !blobs.revoked.has($("recv-qr").src),
+          "the previous QR code's object URL is revoked when it is replaced");
+    const viewHTML = ["recv-wallets", "recv-address", "recv-index", "recv-label"].map(id => $(id).innerHTML).join(" ");
+    check(!/BTC|sats|\d\.\d\d \d{3}/.test(viewHTML), "no amounts on the Receive view");
+    const msBtn = tagsIn($("recv-wallets").innerHTML, (n, a) => n === "button" && a["data-wallet"] === "sg6uwpvu")[0];
+    $("recv-wallets").click(targetFor(msBtn)); await settle();
+    check(!$("recv-multisig").hidden, "a multisig wallet shows the verify-on-your-coordinator warning");
+    check(readFile(`${root}/src/web/index.html`).match(/id="recv-multisig"[\s\S]*?<\/div>/)[0].includes("more than one address"),
+          "the multisig warning asks to compare more than one address");
+    check($("recv-wallets").innerHTML.includes('data-wallet="sg6uwpvu" aria-pressed="true"'), "the wallet selector uses aria-pressed");
+    const segBtn = tagsIn($("recv-wallets").innerHTML, (n, a) => n === "button" && a["data-wallet"] === "3r0wrtd9")[0];
+    $("recv-wallets").click(targetFor(segBtn)); await settle();
+    BT.S.recv.data = { ...seg, index: 24 };
+    $("recv-next").disabled = false;
+    $("recv-next").click(); await settle();
+    eq($("recv-error").textContent, fxText("receive_409.txt"), "at the gap limit: the server's message, as text");
+
+    // ---- 6. hide amounts: every amount on every tab masked ----
+    $("hide-toggle").click(); await settle();
+    eq($("hide-toggle").getAttribute("aria-pressed"), "true", "Hide amounts is a pressed toggle");
+    eq(storage["bradar.hide_amounts"], "1", "hide amounts persists");
+    for (const tab of ["overview", "activity", "coins"]) {
+      G.location.hash = `#${tab}`; fire("hashchange"); await settle();
+    }
+    BT.renderAll();
+    const everything = ["total", "pending-callout", "wallet-cards", "recent", "chart", "tx-list", "tx-focus", "coins-table"]
+      .map(id => $(id).innerHTML).join("\n");
+    const leaked = AMOUNTS.filter(a => everything.includes(asBtc(a)) || everything.includes(asSats(a)));
+    eq(leaked, [], "no amount (BTC or sats form) left visible");
+    check(everything.includes("•••• ••• •••") && $("chart").innerHTML.includes("•••"), "masked amounts and chart axis");
+    check(!$("wallet-cards").innerHTML.includes("% of total"), "shares hidden too");
+    check(!/\d\.\d sat\/vB/.test(everything) && everything.includes("••• sat/vB"), "fee rates hidden too (with the size they give the fee away)");
+    $("hide-toggle").click(); await settle();
+
+    // ---- 7. unit preference: persisted; works without localStorage ----
+    $("unit-sats").click(); await settle();
+    eq(storage["bradar.unit"], "sats", "the unit persists");
+    BT = boot({ keepStorage: true }); await settle();
+    eq(BT.S.unit, "sats", "a new page load reads the unit");
+    check($("total").innerHTML.includes("47,500") && $("total").innerHTML.includes("sats"), "total in sats");
+    eq($("unit-sats").getAttribute("aria-pressed"), "true", "the unit switch reflects it");
+    BT = boot({ throwStorage: true }); await settle();
+    eq(BT.S.unit, "btc", "storage throwing: defaults apply");
+    let threw = false;
+    try { $("unit-sats").click(); $("hide-toggle").click(); await settle(); } catch (_) { threw = true; }
+    check(!threw && BT.S.unit === "sats" && BT.S.hide, "storage throwing: the switches still work");
+
+    // ---- 8. D60: the storage keys moved from btc_tracker.* to bradar.* ----
+    storage = { "btc_tracker.key": PAGE_KEY, "btc_tracker.unit": "sats", "btc_tracker.hide_amounts": "1" };
+    BT = boot({ keepStorage: true }); await settle();
+    eq([storage["bradar.key"], storage["bradar.unit"], storage["bradar.hide_amounts"]], [PAGE_KEY, "sats", "1"],
+       "the old keys are copied to the new names");
+    eq(["btc_tracker.key", "btc_tracker.unit", "btc_tracker.hide_amounts"].filter(k => k in storage), [],
+       "…and the old keys are gone");
+    eq([BT.S.unit, BT.S.hide], ["sats", true], "the copied values are in use");
+    check(fetchLog.length > 0 && fetchLog.every(f => f.headers["X-BT-Key"] === PAGE_KEY),
+          "the copied page key works for the page's requests");
+    storage = { "btc_tracker.unit": "sats", "bradar.unit": "btc",
+                "btc_tracker.hide_amounts": "1", "bradar.hide_amounts": "0" };
+    BT = boot({ keepStorage: true }); await settle();
+    eq([BT.S.unit, BT.S.hide, storage["bradar.unit"], storage["bradar.hide_amounts"]], ["btc", false, "btc", "0"],
+       "a key that is already set is not overwritten");
+    eq(["btc_tracker.unit", "btc_tracker.hide_amounts"].filter(k => k in storage), [],
+       "…and the old keys are dropped all the same");
+

@@ -1,0 +1,69 @@
+{
+ "txid": "2c39c1ac9df3e02797ce9587841a737617aaed98872ceaea6bbd4a466971523e",
+ "height": 130,
+ "time": 1600078000,
+ "type": "sent",
+ "net": -31000,
+ "nets": [
+  {
+   "wallet": "3r0wrtd9",
+   "net": -31000
+  }
+ ],
+ "fee": 1000,
+ "fee_shared": false,
+ "tx_fee": 1000,
+ "vsize": 113,
+ "wallets": [
+  "3r0wrtd9"
+ ],
+ "inputs": [
+  {
+   "vin": 0,
+   "prev_txid": "73232f566bcbc21eae0605759a177987033a0ba61fddfa6adc37865ef4a1f8cb",
+   "prev_vout": 0,
+   "value": 50000,
+   "address": "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu",
+   "owner": "3r0wrtd9",
+   "change": false,
+   "path": [
+    0,
+    0
+   ]
+  }
+ ],
+ "outputs": [
+  {
+   "vout": 0,
+   "value": 30000,
+   "address": "bc1q42424242424242424242424242424242ty9ll3",
+   "owner": null,
+   "change": false,
+   "path": null
+  },
+  {
+   "vout": 1,
+   "value": 19000,
+   "address": "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el",
+   "owner": "3r0wrtd9",
+   "change": true,
+   "path": [
+    1,
+    0
+   ]
+  }
+ ],
+ "privacy": [
+  {
+   "kind": "change_identifiable",
+   "reasons": [
+    "round_payment"
+   ],
+   "level": "caution",
+   "outputs": [
+    1
+   ],
+   "inputs": []
+  }
+ ]
+}

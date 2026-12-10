@@ -1,0 +1,699 @@
+//! Your node's payments and invoices (D46): what they are to this app, the rules every value
+//! from the node must pass, and the sync that copies them into `history.db` page by page.
+//!
+//! ```text
+//!   poll task, each round (after the channel reads):
+//!     bind the node (GetInfo's pubkey): another node's rows → purged
+//!     for payments, then invoices — if the macaroon allows the call:
+//!       ① newer:   index_offset = highest stored index, forwards      ─┐ ≤ CATCH_UP_PAGES
+//!       ② older:   index_offset = lowest stored index, reversed       ─┘   pages a round
+//!                  (until a short page = the beginning, or MAX_ROWS)
+//!       ③ reused top (invoices): while the highest stored row is canceled, one reversed page
+//!                  of ≤ CANCELED_TOP_PAGE entries ending there; native SQLite can reuse that id
+//!       ④ unfinished (in flight / open, any expiry): re-read from the lowest, ≤ REREAD_PAGES
+//!                    a checked page proves an open invoice absent → canceled
+//!     summary + the latest movements → the view
+//! ```
+//!
+//! **Paging, as LND documents it.** `index_offset` is *exclusive*; a forward page lists the
+//! entries after it in ascending index order, `reversed=true` the entries before it (offset 0 =
+//! from the newest). A page shorter than asked means there is nothing further that way. The
+//! sync checks every page against this — indexes unique, all past the offset in the asked
+//! direction, no more than asked — and refuses one that isn't ([`check_page`]): a node that
+//! pages otherwise can't be paged safely, so nothing of that page is stored.
+//!
+//! **Rereads can meet fresh entries.** An entry can be created between the newer and reread
+//! passes; LND's native-SQL invoice backend can also reuse its highest deleted `add_index`.
+//! Fresh entries are stored while room remains. At [`MAX_ROWS`], known rows still update, but a
+//! fresh entry is ignored and logged as `history full` rather than replacing a stored row.
+//!
+//! **Bounded.** ≤ [`PAGE_MAX`] entries a page (halved, down to [`PAGE_MIN`], while an answer is
+//! larger than the 2 MiB cap), ≤ [`MAX_ROWS`] stored per kind (older ones are then not fetched
+//! and the oldest are dropped as new ones come), one canceled-top invoice page of at most
+//! [`CANCELED_TOP_PAGE`] entries a round, and a memo ≤ [`MAX_MEMO_BYTES`].
+//!
+//! **Written only by the current task.** Every DB step runs through [`HistoryDb`], which checks
+//! the hub's generation *under the DB lock*: a task that a config save, a rescan or Lock
+//! replaced can't write a row after the purge that replaced it.
+
+use super::macaroon::{self, Allowed};
+use super::{Hub, LightningNode, NodeError, Unavailable};
+use crate::lightning::store::{self, Movement};
+use crate::util::locked;
+use rusqlite::Connection;
+use serde::Serialize;
+use std::collections::HashSet;
+use std::error::Error;
+use std::sync::{Arc, Mutex};
+
+/// Most entries asked for in one page (a chosen cap; LND accepts more).
+pub const PAGE_MAX: u32 = 500;
+/// Smallest page the sync shrinks to when answers are too large.
+pub const PAGE_MIN: u32 = 25;
+/// Invoices read by the canceled-top reconciliation in one round. Deleted indexes do not occupy
+/// the page, so a deleted canceled run of any length still leaves the remaining and reused top
+/// here. The 25 entries (the ordinary [`PAGE_MIN`]) cover up to 25 replacements between rounds;
+/// a larger burst can leave older reused indexes undiscovered. The small fixed page bounds the
+/// repeated Tor download and upserts when an expired unpaid invoice leaves a canceled top.
+pub const CANCELED_TOP_PAGE: u32 = PAGE_MIN;
+/// Most rows stored per kind (payments, invoices).
+pub const MAX_ROWS: u64 = 100_000;
+/// Longest memo kept, in bytes (cut on a character boundary).
+pub const MAX_MEMO_BYTES: usize = 1_024;
+/// Pages of new or older entries fetched per kind and round (more come in the next round,
+/// a few seconds later).
+pub const CATCH_UP_PAGES: usize = 5;
+/// Pages of unfinished entries re-read per kind and round.
+pub const REREAD_PAGES: usize = 5;
+/// 21 million BTC in millisatoshis: no amount can be larger.
+pub const MAX_MSAT: u64 = 21_000_000 * 100_000_000 * 1_000;
+/// The largest index or time accepted (2^53: exact as a JSON number in the page, and far
+/// beyond any real node).
+pub const MAX_INDEX: u64 = 1 << 53;
+/// No Lightning payment predates Bitcoin: 2009-01-03.
+pub const MIN_TIME: i64 = 1_230_940_800;
+/// A node's clock may run ahead a little; a day more is not a clock any more.
+pub const CLOCK_SLACK: i64 = 86_400;
+/// An invoice's expiry is cut to ten years (only the "waiting to be paid" list reads it).
+pub const MAX_EXPIRY: i64 = 10 * 365 * 86_400;
+
+// ---------- what the app keeps of a payment and an invoice ----------
+
+/// The two lists the node keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// `ListPayments`: what you sent.
+    Payments,
+    /// `ListInvoices`: what you asked to be paid (and what was).
+    Invoices,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 2] = [Kind::Payments, Kind::Invoices];
+
+    /// The macaroon call that reads it.
+    pub fn call(self) -> &'static str {
+        match self {
+            Kind::Payments => macaroon::LIST_PAYMENTS,
+            Kind::Invoices => macaroon::LIST_INVOICES,
+        }
+    }
+
+    /// Its name, as the view's `unavailable` features and the store's keys say it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Payments => "payments",
+            Kind::Invoices => "invoices",
+        }
+    }
+
+    fn slot(self) -> usize {
+        match self {
+            Kind::Payments => 0,
+            Kind::Invoices => 1,
+        }
+    }
+}
+
+/// One page to ask the node for: the entries after `offset` (or before it, `reversed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageRequest {
+    pub offset: u64,
+    pub max: u32,
+    pub reversed: bool,
+}
+
+/// Where a payment is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaymentStatus {
+    /// Still trying, or waiting for the last hop (also LND's `INITIATED` and anything this app
+    /// doesn't know yet: re-read until it is final).
+    InFlight,
+    Succeeded,
+    Failed,
+}
+
+impl PaymentStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PaymentStatus::InFlight => "in_flight",
+            PaymentStatus::Succeeded => "succeeded",
+            PaymentStatus::Failed => "failed",
+        }
+    }
+}
+
+/// Where an invoice is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvoiceStatus {
+    /// Waiting to be paid (also a hold invoice whose payment is held: `ACCEPTED`).
+    Open,
+    Settled,
+    Canceled,
+}
+
+impl InvoiceStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InvoiceStatus::Open => "open",
+            InvoiceStatus::Settled => "settled",
+            InvoiceStatus::Canceled => "canceled",
+        }
+    }
+}
+
+/// A payment you sent, as stored. Never its preimage, its payment request or its route — only
+/// the destination of the attempt that succeeded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Payment {
+    /// LND's `payment_index` (1, 2, …).
+    pub index: u64,
+    /// 64 lowercase hex.
+    pub hash: String,
+    /// What the payee got, fees excluded.
+    pub amount_msat: u64,
+    pub fee_msat: u64,
+    pub status: PaymentStatus,
+    /// Unix seconds.
+    pub created: i64,
+    /// When it succeeded (unix seconds), if it did and the node says.
+    pub settled: Option<i64>,
+    /// The last hop of the succeeded attempt's route (66 hex); `None` otherwise.
+    pub destination: Option<String>,
+}
+
+/// An invoice you made, as stored. Never its preimage or its payment request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Invoice {
+    /// LND's `add_index` (1, 2, …).
+    pub index: u64,
+    /// 64 lowercase hex.
+    pub hash: String,
+    /// Settled: what was paid. Otherwise what it asks (0 = any amount).
+    pub amount_msat: u64,
+    pub status: InvoiceStatus,
+    pub created: i64,
+    pub settled: Option<i64>,
+    /// `created` + its expiry (cut to [`MAX_EXPIRY`]).
+    pub expires: i64,
+    /// The invoice's text, cleaned ([`clean_memo`]); `None` for keysend / AMP.
+    pub memo: Option<String>,
+    /// A keysend or AMP payment: no invoice was shown to anyone, so no memo.
+    pub keysend: bool,
+    /// How many route hints it carried (D50): each names a private channel of yours to whoever
+    /// is shown the invoice. 0 = none.
+    pub route_hints: u32,
+}
+
+/// One page of either list.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Batch {
+    Payments(Vec<Payment>),
+    Invoices(Vec<Invoice>),
+}
+
+impl Batch {
+    /// The page's indexes, in its order.
+    pub fn indexes(&self) -> Vec<u64> {
+        match self {
+            Batch::Payments(p) => p.iter().map(|p| p.index).collect(),
+            Batch::Invoices(i) => i.iter().map(|i| i.index).collect(),
+        }
+    }
+}
+
+// ---------- the rules every value from the node passes ----------
+
+/// An entry's index: 1 ..= [`MAX_INDEX`].
+pub fn check_index(n: u64) -> Result<u64, String> {
+    if (1..=MAX_INDEX).contains(&n) {
+        Ok(n)
+    } else {
+        Err(format!("an index out of range ({n})"))
+    }
+}
+
+/// A payment hash: exactly 64 hex characters (lowercased here).
+pub fn check_hash(text: &str) -> Result<String, String> {
+    if text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(text.to_ascii_lowercase())
+    } else {
+        Err("a payment hash that isn't 64 hex characters".into())
+    }
+}
+
+/// A node's public key: 66 hex characters, starting 02 or 03 (lowercased here).
+pub fn check_pubkey(text: &str) -> Result<String, String> {
+    let lower = text.to_ascii_lowercase();
+    if lower.len() == 66
+        && (lower.starts_with("02") || lower.starts_with("03"))
+        && lower.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        Ok(lower)
+    } else {
+        Err("a node key that isn't 66 hex characters".into())
+    }
+}
+
+/// An amount: at most 21 million BTC, in msat. (Negative numbers never get here: the JSON
+/// reader takes only unsigned ones.)
+pub fn check_msat(n: u64) -> Result<u64, String> {
+    if n <= MAX_MSAT {
+        Ok(n)
+    } else {
+        Err("an amount larger than 21 million BTC".into())
+    }
+}
+
+/// A time (unix seconds): after Bitcoin began, and not more than a day ahead of `now`.
+pub fn check_time(t: u64, now: i64) -> Result<i64, String> {
+    match i64::try_from(t) {
+        Ok(t) if (MIN_TIME..=now + CLOCK_SLACK).contains(&t) => Ok(t),
+        _ => Err(format!("a time out of range ({t})")),
+    }
+}
+
+/// A memo as the app keeps it: control characters (line breaks, NUL, direction overrides…)
+/// turned into spaces, the ends trimmed, cut to [`MAX_MEMO_BYTES`] on a character boundary.
+/// The page escapes it again: this is not what makes it safe to show, only tidy and bounded.
+pub fn clean_memo(text: &str) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|c| if c.is_control() || is_bidi(c) { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    let mut end = trimmed.len().min(MAX_MEMO_BYTES);
+    while !trimmed.is_char_boundary(end) {
+        end -= 1; // back to the start of the character the cut fell in
+    }
+    trimmed[..end].trim_end().to_string()
+}
+
+/// Unicode's directional formatting characters (they could reorder the page's text).
+fn is_bidi(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}')
+}
+
+/// Does `page` page the way LND documents (see the module notes) for `request`? Indexes
+/// unique, at most `request.max`, and all after the offset (forwards) or before it (reversed,
+/// offset > 0).
+pub fn check_page(request: PageRequest, page: &Batch) -> Result<(), String> {
+    let indexes = page.indexes();
+    let unique: HashSet<u64> = indexes.iter().copied().collect();
+    let beyond = |i: &u64| {
+        if request.reversed {
+            request.offset == 0 || *i < request.offset
+        } else {
+            *i > request.offset
+        }
+    };
+    if indexes.len() > request.max as usize
+        || unique.len() != indexes.len()
+        || !indexes.iter().all(beyond)
+    {
+        return Err(format!(
+            "your node's {} list doesn't page the way this app reads it, so it isn't shown",
+            match page {
+                Batch::Payments(_) => "payment",
+                Batch::Invoices(_) => "invoice",
+            }
+        ));
+    }
+    Ok(())
+}
+
+// ---------- the DB, written only by the current task ----------
+
+/// `history.db` as the poll task uses it: every step on the blocking pool, under the DB lock,
+/// and only while the task's generation is still the hub's current one.
+#[derive(Clone)]
+pub struct HistoryDb {
+    db: Arc<Mutex<Connection>>,
+    hub: Arc<Hub>,
+    generation: u64,
+}
+
+/// A step that didn't run: the task is stale (replaced), or the DB failed.
+#[derive(Debug, PartialEq)]
+pub enum DbStop {
+    /// A newer task (config save, rescan, Lock) replaced this one: stop quietly.
+    Stale,
+    /// The DB said no (the text says why).
+    Failed(String),
+}
+
+impl HistoryDb {
+    pub fn new(db: Arc<Mutex<Connection>>, hub: Arc<Hub>, generation: u64) -> Self {
+        HistoryDb {
+            db,
+            hub,
+            generation,
+        }
+    }
+
+    /// Run `step` on the DB — if this task is still current. The generation is checked while
+    /// the DB lock is held, so a queued step of a replaced task never starts. A step that already
+    /// passed the check may finish after teardown; a purge of the same session takes this same DB
+    /// lock, so it is ordered after that running commit, never before it.
+    ///
+    /// Ownership: `step` is moved into the blocking task (`'static`), and so are clones of the
+    /// two `Arc`s — the closure owns what it uses, the caller keeps its own handles.
+    pub async fn run<T: Send + 'static>(
+        &self,
+        step: impl FnOnce(&mut Connection) -> Result<T, Box<dyn Error>> + Send + 'static,
+    ) -> Result<T, DbStop> {
+        let (db, hub, generation) = (Arc::clone(&self.db), Arc::clone(&self.hub), self.generation);
+        tokio::task::spawn_blocking(move || {
+            let mut conn = locked(&db);
+            if !hub.is_current(generation) {
+                return Err(DbStop::Stale);
+            }
+            step(&mut conn).map_err(|e| DbStop::Failed(e.to_string()))
+        })
+        .await
+        .unwrap_or_else(|e| Err(DbStop::Failed(e.to_string())))
+    }
+}
+
+// ---------- the sync ----------
+
+/// How far the copy in `history.db` is, for the page ("N payments loaded…").
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub struct HistorySummary {
+    /// Payments stored.
+    pub payments: u64,
+    /// Invoices stored.
+    pub invoices: u64,
+    /// Older entries are still being fetched (the first sync takes several rounds).
+    pub loading: bool,
+    /// [`MAX_ROWS`] reached for a kind: older entries aren't fetched.
+    pub capped: bool,
+}
+
+/// The task's memory between rounds (lost with the task: it only tunes the next requests).
+#[derive(Debug)]
+pub struct SyncState {
+    /// Page size per kind, halved while answers are too large.
+    page_size: [u32; 2],
+    /// Where the next re-read of unfinished entries starts, per kind (after this index).
+    reread_after: [u64; 2],
+    /// Rows kept per kind: [`MAX_ROWS`] (tests use fewer).
+    max_rows: u64,
+}
+
+impl Default for SyncState {
+    fn default() -> Self {
+        SyncState {
+            page_size: [PAGE_MAX; 2],
+            reread_after: [0; 2],
+            max_rows: MAX_ROWS,
+        }
+    }
+}
+
+impl SyncState {
+    /// Tests: smaller pages and a smaller row cap, to reach the edges with few entries.
+    #[cfg(test)]
+    pub fn small(page: u32, max_rows: u64) -> Self {
+        SyncState {
+            page_size: [page; 2],
+            reread_after: [0; 2],
+            max_rows,
+        }
+    }
+}
+
+/// One round's outcome.
+#[derive(Debug, PartialEq)]
+pub struct Synced {
+    /// `None` when neither list may be read (the macaroon allows neither call).
+    pub summary: Option<HistorySummary>,
+    /// The newest movements (the Overview card's).
+    pub latest: Vec<Movement>,
+    /// A list that couldn't be read or stored, and why.
+    pub unavailable: Vec<Unavailable>,
+    /// More to fetch: the next round should come soon.
+    pub more: bool,
+}
+
+/// What a missing call means for the payments (listed in the Activity feed, D58).
+fn not_allowed(kind: Kind) -> String {
+    let name = kind.call().rsplit('/').next().unwrap_or(kind.call());
+    format!(
+        "Your macaroon doesn't allow {name}, so your {} aren't shown.",
+        kind.name()
+    )
+}
+
+/// Ask for one page — the [`PageRequest`] at the kind's current size, halved while the node's
+/// answer is too large — and check that it pages as documented.
+async fn fetch_page<N: LightningNode>(
+    node: &N,
+    kind: Kind,
+    offset: u64,
+    reversed: bool,
+    size: &mut u32,
+) -> Result<(PageRequest, Batch), NodeError> {
+    loop {
+        let request = PageRequest {
+            offset,
+            max: *size,
+            reversed,
+        };
+        let page = match kind {
+            Kind::Payments => node.payments(request).await.map(Batch::Payments),
+            Kind::Invoices => node.invoices(request).await.map(Batch::Invoices),
+        };
+        match page {
+            Err(NodeError::TooLarge(_)) if *size > PAGE_MIN => *size = (*size / 2).max(PAGE_MIN),
+            Err(e) => return Err(e),
+            Ok(batch) => {
+                check_page(request, &batch).map_err(NodeError::Invalid)?;
+                return Ok((request, batch));
+            }
+        }
+    }
+}
+
+/// Why a kind's sync stopped early.
+enum Stop {
+    /// The node: unreachable or refused ends the round; denied/unreadable marks the kind.
+    Node(NodeError),
+    Db(DbStop),
+}
+
+impl From<NodeError> for Stop {
+    fn from(e: NodeError) -> Self {
+        Stop::Node(e)
+    }
+}
+
+impl From<DbStop> for Stop {
+    fn from(e: DbStop) -> Self {
+        Stop::Db(e)
+    }
+}
+
+/// One kind's round: newer entries, older ones, a canceled invoice top, then the unfinished.
+/// Returns whether more is left to fetch.
+async fn sync_kind<N: LightningNode>(
+    node: &N,
+    kind: Kind,
+    db: &HistoryDb,
+    pubkey: &str,
+    state: &mut SyncState,
+) -> Result<bool, Stop> {
+    let slot = kind.slot();
+    let key = pubkey.to_string();
+    let progress = {
+        let key = key.clone();
+        db.run(move |c| store::progress(c, &key, kind)).await?
+    };
+    let mut budget = CATCH_UP_PAGES;
+    let (mut max, mut min) = (progress.max_index, progress.min_index);
+    let mut backfilled = progress.backfilled;
+    let mut count = progress.count;
+    let mut more = false;
+    let cap = state.max_rows;
+
+    // ① Newer entries: from the highest index stored, until a short page. An empty store
+    // starts with ② instead, from the newest (so a capped history keeps the newest).
+    while budget > 0 && (count > 0 || backfilled) {
+        budget -= 1;
+        let (request, batch) =
+            fetch_page(node, kind, max, false, &mut state.page_size[slot]).await?;
+        let full = batch.indexes().len() == request.max as usize;
+        let key = key.clone();
+        let stored = db
+            .run(move |c| store::store(c, &key, &batch, store::Mark::Newer, cap))
+            .await?;
+        (max, count) = (stored.max_index, stored.count);
+        if !full {
+            break;
+        }
+        more = budget == 0;
+    }
+
+    // ② Older entries: before the lowest index stored (offset 0 = the newest), reversed,
+    // until a short page (the beginning) or MAX_ROWS.
+    while budget > 0 && !backfilled {
+        budget -= 1;
+        if count >= cap {
+            db.run(move |c| store::mark_backfilled(c, kind, true))
+                .await?;
+            break;
+        }
+        let offset = if count == 0 { 0 } else { min };
+        let (request, batch) =
+            fetch_page(node, kind, offset, true, &mut state.page_size[slot]).await?;
+        let full = batch.indexes().len() == request.max as usize;
+        let mark = if full {
+            store::Mark::Older
+        } else {
+            store::Mark::Beginning
+        };
+        let key = key.clone();
+        let stored = db
+            .run(move |c| store::store(c, &key, &batch, mark, cap))
+            .await?;
+        (min, count) = (stored.min_index, stored.count);
+        backfilled = !full || stored.backfilled; // the beginning, or the row cap
+    }
+    more |= !backfilled;
+
+    // ③ Native SQLite can reuse the highest invoice add_index after LND deletes a canceled row.
+    // Only a canceled stored top can hide that replacement: LND deletes no other invoice state.
+    // The exclusive reversed offset includes the top itself. `store`'s upsert replaces the whole
+    // row when the reused index has a different payment hash; the ordinary row cap still applies.
+    if kind == Kind::Invoices && max > 0 {
+        let top_key = key.clone();
+        let canceled_top = db
+            .run(move |c| store::top_invoice_canceled(c, &top_key))
+            .await?;
+        if canceled_top {
+            let mut page_size = CANCELED_TOP_PAGE;
+            let (_, batch) = fetch_page(node, kind, max + 1, true, &mut page_size).await?;
+            let key = key.clone();
+            db.run(move |c| store::store(c, &key, &batch, store::Mark::Reread, cap))
+                .await?;
+        }
+    }
+
+    // ④ The unfinished: in-flight payments, open invoices (any expiry) — re-read from the
+    // lowest one, jumping over finished stretches; where the last re-read stopped is kept, so
+    // more than a round's pages of them are all reached in turn. A checked invoice page also
+    // proves that open rows missing from its covered range were deleted after cancellation.
+    for _ in 0..REREAD_PAGES {
+        let after = state.reread_after[slot];
+        let next = {
+            let key = key.clone();
+            db.run(move |c| store::next_unfinished(c, &key, kind, after))
+                .await?
+        };
+        let Some(next) = next else {
+            state.reread_after[slot] = 0; // all reached: start from the lowest next round
+            break;
+        };
+        let (request, batch) =
+            fetch_page(node, kind, next - 1, false, &mut state.page_size[slot]).await?;
+        let indexes = batch.indexes();
+        let full = indexes.len() == request.max as usize;
+        let last = indexes.iter().copied().max().unwrap_or(next);
+        let upper = full.then_some(last);
+        let key = key.clone();
+        db.run(move |c| {
+            let stored = store::store(c, &key, &batch, store::Mark::Reread, cap)?;
+            if kind == Kind::Invoices {
+                store::cancel_absent(c, &key, next, upper, &indexes)?;
+            }
+            Ok(stored)
+        })
+        .await?;
+        state.reread_after[slot] = last;
+    }
+    Ok(more)
+}
+
+/// One round of the sync for the node `pubkey` (from this round's `GetInfo`). An unreachable
+/// node or a refused macaroon ends it with that error (the round failed: the loop shows it);
+/// a list the node denies, or answers unreadably, is marked unavailable and the other goes on.
+/// A stale task stops quietly (`Ok` with nothing new).
+pub async fn sync<N: LightningNode>(
+    node: &N,
+    allowed: Allowed,
+    db: &HistoryDb,
+    pubkey: &str,
+    state: &mut SyncState,
+) -> Result<Synced, NodeError> {
+    let mut synced = Synced {
+        summary: None,
+        latest: Vec::new(),
+        unavailable: Vec::new(),
+        more: false,
+    };
+    let kinds: Vec<Kind> = Kind::ALL
+        .into_iter()
+        .filter(|k| {
+            let ok = allowed.allows(k.call());
+            if !ok {
+                synced.unavailable.push(Unavailable {
+                    feature: k.name(),
+                    reason: not_allowed(*k),
+                });
+            }
+            ok
+        })
+        .collect();
+    if kinds.is_empty() {
+        return Ok(synced);
+    }
+    let failed = |e: String| Unavailable {
+        feature: "payments",
+        reason: format!("Your payments couldn't be stored ({e})."),
+    };
+    // Rows of another node (a different pubkey behind the configured address) go first.
+    let key = pubkey.to_string();
+    match db.run(move |c| store::bind_node(c, &key)).await {
+        Ok(_) => {}
+        Err(DbStop::Stale) => return Ok(synced),
+        Err(DbStop::Failed(e)) => {
+            synced.unavailable.push(failed(e));
+            return Ok(synced);
+        }
+    }
+    for kind in kinds {
+        match sync_kind(node, kind, db, pubkey, state).await {
+            Ok(more) => synced.more |= more,
+            Err(Stop::Node(e @ (NodeError::Unreachable(_) | NodeError::Refused(_)))) => {
+                return Err(e);
+            }
+            Err(Stop::Node(e)) => synced.unavailable.push(Unavailable {
+                feature: kind.name(),
+                reason: e.to_string(),
+            }),
+            Err(Stop::Db(DbStop::Stale)) => return Ok(synced),
+            Err(Stop::Db(DbStop::Failed(e))) => synced.unavailable.push(failed(e)),
+        }
+    }
+    let key = pubkey.to_string();
+    let read = db
+        .run(move |c| {
+            let summary = store::summary(c, &key)?;
+            let latest = store::latest(c, &key, 3)?;
+            Ok((summary, latest))
+        })
+        .await;
+    match read {
+        Ok((mut summary, latest)) => {
+            summary.loading |= synced.more;
+            synced.summary = Some(summary);
+            synced.latest = latest;
+        }
+        Err(DbStop::Stale) => {}
+        Err(DbStop::Failed(e)) => synced.unavailable.push(failed(e)),
+    }
+    Ok(synced)
+}
+
+#[cfg(test)]
+mod tests;

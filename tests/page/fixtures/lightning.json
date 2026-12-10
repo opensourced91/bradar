@@ -1,0 +1,168 @@
+{
+  "balance": {
+    "local": 1880000,
+    "pending_open_local": 740000,
+    "pending_open_remote": 0,
+    "remote": 1560000,
+    "unsettled_local": 0,
+    "unsettled_remote": 0
+  },
+  "channels": [
+    {
+      "active": true,
+      "capacity": 2000000,
+      "channel_point": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1:0",
+      "local": 1250000,
+      "peer_alias": "peer-alpha",
+      "private": false,
+      "taproot": false,
+      "remote": 730000,
+      "remote_pubkey": "02a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+      "active": true,
+      "capacity": 1000000,
+      "channel_point": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2:0",
+      "local": 150000,
+      "peer_alias": "peer-bravo",
+      "private": true,
+      "taproot": true,
+      "remote": 830000,
+      "remote_pubkey": "02b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+    },
+    {
+      "active": false,
+      "capacity": 500000,
+      "channel_point": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3:0",
+      "local": 480000,
+      "peer_alias": "peer-charlie",
+      "private": false,
+      "taproot": false,
+      "remote": 0,
+      "remote_pubkey": "02c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+    }
+  ],
+  "closed": [
+    {
+      "capacity": 500000,
+      "channel_point": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7:1",
+      "close_height": 120,
+      "close_type": "COOPERATIVE_CLOSE",
+      "remote_pubkey": "02a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+      "settled": 400000,
+      "time_locked": 0,
+      "closing_txid": "a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8",
+      "sweeps": []
+    },
+    {
+      "capacity": 1000000,
+      "channel_point": "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6:0",
+      "close_height": 95,
+      "close_type": "REMOTE_FORCE_CLOSE",
+      "remote_pubkey": "02f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6",
+      "settled": 0,
+      "time_locked": 0,
+      "closing_txid": "f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7",
+      "sweeps": [
+        "f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8"
+      ]
+    }
+  ],
+  "error": null,
+  "history": {
+    "capped": false,
+    "invoices": 6,
+    "loading": false,
+    "payments": 5
+  },
+  "last_contact": 1794870828,
+  "latest": [
+    {
+      "amount_msat": 8000000,
+      "cursor": "1763378800:p:5",
+      "destination": null,
+      "fee_msat": 0,
+      "keysend": false,
+      "kind": "sent",
+      "memo": null,
+      "status": "in_flight",
+      "time": 1763378800
+    },
+    {
+      "amount_msat": 2100000,
+      "cursor": "1763293660:i:2",
+      "destination": null,
+      "fee_msat": null,
+      "keysend": true,
+      "kind": "received",
+      "memo": null,
+      "status": "settled",
+      "time": 1763293660
+    },
+    {
+      "amount_msat": 30000000,
+      "cursor": "1763207200:p:4",
+      "destination": "021111111111111111111111111111111111111111111111111111111111111111",
+      "fee_msat": 12000,
+      "keysend": false,
+      "kind": "self",
+      "memo": "Move to the savings channel",
+      "status": "succeeded",
+      "time": 1763207200
+    }
+  ],
+  "node": {
+    "active_channels": 2,
+    "announced": {
+      "ipv4": 1,
+      "ipv6": 0,
+      "onion": 1,
+      "other": 0
+    },
+    "alias": "fake-node",
+    "block_height": 140,
+    "inactive_channels": 1,
+    "network": "mainnet",
+    "pending_channels": 2,
+    "pubkey": "021111111111111111111111111111111111111111111111111111111111111111",
+    "synced_to_chain": true,
+    "synced_to_graph": true,
+    "version": "0.18.4-beta commit=v0.18.4-beta"
+  },
+  "pending": {
+    "channels": [
+      {
+        "blocks_til_maturity": null,
+        "capacity": 750000,
+        "channel_point": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4:1",
+        "kind": "opening",
+        "limbo": 0,
+        "local": 740000,
+        "remote": 0,
+        "remote_pubkey": "02d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+        "closing_txid": null,
+        "private": false,
+        "taproot": false
+      },
+      {
+        "blocks_til_maturity": 42,
+        "capacity": 300000,
+        "channel_point": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5:0",
+        "kind": "force_closing",
+        "limbo": 120000,
+        "local": 120000,
+        "remote": 175000,
+        "remote_pubkey": "02e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+        "closing_txid": "e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6",
+        "private": null,
+        "taproot": null
+      }
+    ],
+    "total_limbo": 120000
+  },
+  "privacy_findings": 3,
+  "retry_at": null,
+  "state": "connected",
+  "unavailable": [],
+  "version": 2
+}

@@ -1,0 +1,22 @@
+{
+ "phase": "live",
+ "tip": 140,
+ "version": 30,
+ "store_version": 15,
+ "pending_version": 30,
+ "pending": [
+  {
+   "wallet": "3r0wrtd9",
+   "sats": -15766
+  },
+  {
+   "wallet": "sg6uwpvu",
+   "sats": 25000
+  }
+ ],
+ "progress": null,
+ "last_contact": 1793565131,
+ "retry_at": null,
+ "address_limit": null,
+ "error": null
+}
