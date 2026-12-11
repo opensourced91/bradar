@@ -2924,7 +2924,7 @@ Four guards keep the rule:
 |---|---|---|
 | Page harness (`tests/page/page_test.js`) | Its DOM stand-in records every `src`/`href` the page sets (property, attribute or `innerHTML` markup), every `new Image` and `EventSource` URL, and every `fetch` without `X-BT-Key`; the last check of the run fails if any went to a gated route (`/api/…` other than the event stream with `?k=`, `/config`, `/passphrase`, `/rescan`) — over every tab and page the harness drives. A self-test proves the recorder notices each way. | Only the paths the harness drives; CSS `url()` isn't recorded (the static check covers it). |
 | Static check (`server::tests::assets::pages_reach_gated_routes_only_through_api`) | Over `app.js` (part by part: a finding names the part and its line), `unlock.js`, `setup.js`, the three HTML pages and both stylesheets, comments blanked: a gated URL appears only right after `api(` and a quote, or as the event stream's `?k=` line; a bare `fetch(` only in `api()` itself or to the pre-unlock routes `/unlock` and `/setup` (ungated: no key exists yet); no `new Image(`; and every route of the gated router — read from the sources of `server/` (the one file that holds it; a `.route(` anywhere else fails) and compared both ways with `GATED_ROUTES` — is fetched through `api()` somewhere, or is the event stream. Fails naming the file, the line and the rule. | It reads text, it doesn't run it: a URL glued from pieces, or a URL that came from an `api(` literal and is later handed to an `<img>`; a `//` comment is told apart by the character before it. |
-| Screenshot run (`tools/capture.js`, `tools/screenshots.sh`) | Before every shot, the real WebKit page: any `<img>` on screen that is `complete` with `naturalWidth` 0 fails the run, naming it; after each capture, any `session: refused …` line in the app's log fails it. | Only the screens it shoots. |
+| Screenshot run (`tools/capture.js`, `tools/screenshots.sh`) | Before every shot, the real WebKit page: any `<img>` on screen that is `complete` with `naturalWidth` 0 fails the run, naming it, and a clock check formats the demo anchor and reads its local getters, so a page not in UTC fails naming the shot; after each capture, any `session: refused …` line in the app's log fails it. | Only the screens it shoots. |
 | Gate test (`every_session_route_needs_the_cookie_and_the_page_key`) | Every gated route, `/api/receive/qr` named explicitly, refuses nothing / the cookie alone / the key alone / a previous key; and the QR route refuses exactly what an `<img src>` sends (this session's cookie, no key). | — |
 
 ### Threats and mitigations
@@ -3266,6 +3266,13 @@ pages are driven and captured by `tools/capture.js` (WKWebView via JXA), then do
   uses the page's `BT.route` test hook to re-read recent activity and waits for both pending
   transactions to render before any Overview shot. `addr`/`chg` refuse an index
   already handed out in the run, so two plans can't pay one address by accident.
+- **UTC, not the machine's timezone**: the page shows times in the browser's timezone, which is
+  right for its user, but an image must not depend on where it was captured (`TZ=UTC` does not
+  reach WKWebView, which follows the system timezone). `capture.js` injects a `WKUserScript` at
+  document start, before any page script runs: it makes `Date`'s local getters report the UTC
+  values and pins every `toLocale…` formatter to `timeZone: "UTC"`, so the demo ledger's midnight
+  anchor is 12:00 AM in every image. Before every shot the page formats that anchor and reads its
+  local getters; anything but UTC fails the run, naming the shot.
 - **The right state, the whole element**: a shot of a short-lived state (the Offline and
   Catching-up pills) carries its condition, checked just before and just after the snapshot;
   an image taken while the state changed is thrown away and retaken, bounded by the shot's
