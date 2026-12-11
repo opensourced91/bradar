@@ -108,6 +108,27 @@ fn caps_lines_sanitizes_labels_and_keeps_the_last_duplicate() {
     );
 }
 
+// RUSTSEC-2026-0650: serde_json before 1.0.157 restarted its parser on the string inside a map
+// whose only key is "$serde_json::private::RawValue", with a fresh nesting limit, so a crafted
+// label file could overflow the stack — and a stack overflow aborts the whole process. An import
+// file is untrusted input: every such file must come back as an ordinary error.
+#[test]
+fn crafted_raw_value_nesting_is_rejected_not_a_stack_overflow() {
+    let mut nested = String::from("1");
+    for _ in 0..200 {
+        let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        nested = format!("{{\"$serde_json::private::RawValue\":\"{text}\"}}");
+    }
+    assert!(
+        nested.len() <= MAX_IMPORT_BYTES,
+        "one line within the byte cap"
+    );
+    let err = parse(nested.as_bytes()).unwrap_err();
+    assert!(err.0.contains("not valid JSON"), "{err}");
+}
+
 #[test]
 fn export_lines_are_json_with_only_known_fields_and_round_trip() {
     let hostile = "a\"b\\c</script>\u{e9}";

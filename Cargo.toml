@@ -32,7 +32,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # wrap) — the Lightning history's indexes and msat amounts (D46).
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl", "fallible_uint"] }
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.150"
+serde_json = "1.0.157"
 subtle = "2.6.1"
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
