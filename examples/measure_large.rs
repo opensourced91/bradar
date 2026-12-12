@@ -1,4 +1,4 @@
-//! Opt-in large-history measurement runner. See `docs/architecture.md` § Measuring.
+//! Opt-in large-history measurement runner. See `docs/architecture/testing.md` § Measuring.
 //!
 //! The example compiles the production modules with an instrumented `util::locked`. It never
 //! changes production code, uses only the public test xpub and made-up Lightning data, and binds

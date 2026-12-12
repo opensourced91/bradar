@@ -1,6 +1,6 @@
 //! The labels' HTTP routes (D34) — every one session-gated; every POST also behind the Origin
 //! (CSRF) guard like the rest of the app, with its own body-size limit. The routes, their bodies
-//! and answers: `docs/architecture.md` § Label routes.
+//! and answers: `docs/architecture/page.md` § Label routes.
 //!
 //! **Import is two steps.** The preview parses and checks the whole file and keeps the result
 //! in the session's memory ([`PendingImport`]: one at a time, a few minutes, single use; gone at

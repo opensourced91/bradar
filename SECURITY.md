@@ -23,7 +23,7 @@ vectors and the fakes are enough to show a problem.
 
 ## What is in scope
 
-The threat model is [`docs/architecture.md` § Security model](docs/architecture.md#security-model):
+The threat model is [`docs/architecture/security.md` § Security model](docs/architecture/security.md#security-model):
 a single user on their own machine, with the network, other machines on the LAN, malicious web
 pages in the same browser, other local web servers, local processes without a session, a hostile
 or broken Electrum peer, and anyone who obtains the data files as adversaries. Out of scope by

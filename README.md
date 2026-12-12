@@ -61,8 +61,8 @@ The [user guide](docs/user-guide.md#start-here) walks through each step with scr
 
 - **[User guide](docs/user-guide.md)** — setup, every tab with screenshots, labels, settings,
   sync and the status pill, locking, backup and restore, privacy, troubleshooting.
-- **[Architecture](docs/architecture.md)** — how the pieces fit: routes, data at rest, the
-  live engine, the security model, labels, testing.
+- **[Architecture](docs/architecture.md)** — how the pieces fit, in an entry page and its
+  parts: routes, data at rest, the live engine, the security model, labels, testing.
 - **[Code map](docs/code-map.md)** — where each thing is in the code, and where to start for a
   change.
 
@@ -85,14 +85,14 @@ The [user guide](docs/user-guide.md#start-here) walks through each step with scr
 - **Manual run:** `cargo run --example fake_electrum` serves the fake node; drive its chain
   with stdin commands (`pay`, `spend`, `replace`, `block`, `reorg`, `orphan`, `drop`, …). Run
   the app against it **always with a scratch `--data-dir` and another `--port`** — see
-  [Architecture → Testing](docs/architecture.md#testing).
+  [Architecture → Testing](docs/architecture/testing.md#testing).
 - **Screenshots:** `tools/screenshots.sh` rebuilds every image in `docs/images/` from the real
   app against the fake node (macOS: WKWebView via `osascript`, `sips`, `jq`). It uses a fresh
   scratch folder under the repo's git-ignored `tmp/` (never `/tmp` or `$TMPDIR`) and ports
   47610–47612 (fixed: `APP_PORT` accepts only 47610, so the images do not depend on the runner;
   port 3000 is refused), builds into `$CARGO_TARGET_DIR`
   if set (else `tmp/target-shots`), and stops everything and deletes the scratch folder on
-  exit. Test keys only. See [Architecture → Screenshots](docs/architecture.md#screenshots).
+  exit. Test keys only. See [Architecture → Screenshots](docs/architecture/testing.md#screenshots).
 
 ## License
 
