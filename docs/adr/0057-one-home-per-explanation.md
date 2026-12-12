@@ -79,3 +79,11 @@ prints the holder and waits up to 1800 s before stopping with a message naming i
 (PID not a running `screenshots.sh`, or no PID file older than the wait limit) is taken over. The
 port check still runs with the lock held, so a foreign listener on the trio fails at once. No new
 dependency (macOS has no `flock`) and no app code, image or schema change.
+
+**2026-12-11 — screenshots in UTC.** The page shows times in the browser's timezone, which is right
+for its user, but the captures were taken on a machine whose offset then showed in the images.
+`TZ` is no help: WKWebView follows the system timezone. The decided fix is a `WKUserScript` at
+document start that pins the page to UTC, plus a clock check before every shot that fails a run
+which is not in UTC (architecture § Screenshots). The alternatives were an app change, which would
+change what users see, and accepting the offset in every image. No app code or schema change;
+only the images' times change.

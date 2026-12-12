@@ -30,6 +30,12 @@
 // Before every shot it checks the page's images (D51): one that is on screen but didn't load
 // (`complete` with `naturalWidth` 0 — e.g. an <img src> to a gated route, which gets a 401 for
 // want of the page key) fails the run, naming the shot and the image.
+//
+// The page's clock is UTC, not the machine's: a WKUserScript injected at document start, before
+// any page script runs, makes Date's local getters report the UTC values and pins its toLocale…
+// formatters to timeZone "UTC" — the app itself keeps the browser's timezone for its user. Before
+// every shot the page formats the demo ledger's anchor (2026-11-29T00:00:00Z) and reads its local
+// getters; anything but UTC fails the run, naming the shot.
 ObjC.import("Cocoa");
 ObjC.import("WebKit");
 
@@ -37,6 +43,48 @@ const WIDTH = 1280;
 const HELPERS = "const $ = id => document.getElementById(id); const click = el => el && el.click(); " +
   "const pill = () => document.getElementById('pill-text').textContent;";
 const inPage = source => `{ ${HELPERS}\n${source}\n}`;
+// The page's clock, made UTC for every load: an off-screen capture must not depend on the
+// machine's timezone, while a user's page keeps theirs. The toLocale… formatters are pinned too,
+// because the page formats every date through them; the getters cover "Saved at" and the chart's
+// year. Public APIs only, and injected before any page script can capture the originals.
+const UTC_SCRIPT = `(() => {
+  for (const [local, utc] of [["getFullYear", "getUTCFullYear"], ["getMonth", "getUTCMonth"],
+    ["getDate", "getUTCDate"], ["getDay", "getUTCDay"], ["getHours", "getUTCHours"],
+    ["getMinutes", "getUTCMinutes"], ["getSeconds", "getUTCSeconds"],
+    ["getMilliseconds", "getUTCMilliseconds"]]) {
+    Object.defineProperty(Date.prototype, local, {
+      configurable: true, writable: true,
+      value() { return Date.prototype[utc].call(this); },
+    });
+  }
+  Object.defineProperty(Date.prototype, "getTimezoneOffset", {
+    configurable: true, writable: true, value() { return 0; },
+  });
+  for (const name of ["toLocaleString", "toLocaleDateString", "toLocaleTimeString"]) {
+    const original = Date.prototype[name];
+    Object.defineProperty(Date.prototype, name, {
+      configurable: true, writable: true,
+      value(locales, options) {
+        return original.call(this, locales, Object.assign({}, options, { timeZone: "UTC" }));
+      },
+    });
+  }
+})();`;
+// The demo LND's anchor (`DEMO_NOW` in src/testing/fake_lnd.rs, 2026-11-29T00:00:00Z), formatted
+// the page's way and read through its local getters; the check needs both to say UTC.
+const CLOCK_PROBE = `(() => {
+  const at = new Date(1795910400 * 1000);
+  const stamp = (y, mo, d, h, mi, s) => \`\${y}-\${String(mo + 1).padStart(2, "0")}-\` +
+    \`\${String(d).padStart(2, "0")}T\${[h, mi, s].map(n => String(n).padStart(2, "0")).join(":")}\`;
+  const opts = { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" };
+  return {
+    local: stamp(at.getFullYear(), at.getMonth(), at.getDate(), at.getHours(), at.getMinutes(), at.getSeconds()),
+    utc: stamp(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate(), at.getUTCHours(), at.getUTCMinutes(), at.getUTCSeconds()),
+    offset: at.getTimezoneOffset(),
+    shown: at.toLocaleString("en-US", opts),
+    reference: at.toLocaleString("en-US", Object.assign({}, opts, { timeZone: "UTC" })),
+  };
+})()`;
 
 function readFile(path) {
   const s = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null);
@@ -60,6 +108,9 @@ function run(argv) {
 
   const config = $.WKWebViewConfiguration.alloc.init;
   config.websiteDataStore = $.WKWebsiteDataStore.nonPersistentDataStore;
+  config.userContentController.addUserScript($.WKUserScript.alloc
+    .initWithSourceInjectionTimeForMainFrameOnly(UTC_SCRIPT,
+      $.WKUserScriptInjectionTimeAtDocumentStart, true));
   const frame = $.NSMakeRect(0, 0, WIDTH, 900);
   const web = $.WKWebView.alloc.initWithFrameConfiguration(frame, config);
   // An off-screen window, so layout, timers and snapshots behave as on screen.
@@ -104,6 +155,17 @@ function run(argv) {
     }
   }
 
+  // The page must report and format time in UTC (see UTC_SCRIPT): an image must not depend on
+  // the machine's timezone.
+  function checkClock(name) {
+    const c = evalJS(CLOCK_PROBE);
+    if (!c || c.local !== c.utc || c.offset !== 0 || c.shown !== c.reference) {
+      throw new Error(`shot ${name}: the page is not in UTC (local ${c && c.local}, UTC ${c && c.utc}, ` +
+        `offset ${c && c.offset} min; "${c && c.shown}" vs "${c && c.reference}") — the UTC user ` +
+        "script did not run");
+    }
+  }
+
   // The clip's rectangle in the window: [x, y, width, height], the element plus its padding.
   function clipRect(step) {
     return evalJS(`(() => { const b = document.querySelector(${JSON.stringify(step.clip)})
@@ -127,6 +189,7 @@ function run(argv) {
       width = w;
       resize(900); // re-layout at the new width before measuring anything
     }
+    checkClock(step.shot);
     checkImages(step.shot);
     let height = step.height || (step.clip ? null : 900);
     if (height === "full") {
