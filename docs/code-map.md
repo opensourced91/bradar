@@ -2,8 +2,8 @@
 
 Where things are: one line per file, then where to start for common changes. What a module does
 and what must hold in it is its `//!` header; how the pieces fit is
-[`architecture.md`](architecture.md); why is the ADR for it in
-[`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hardening.md`).
+[`architecture.md`](architecture.md) and its parts under `docs/architecture/`; why is the ADR
+for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hardening.md`).
 
 ## `src/` (the root)
 
@@ -150,7 +150,7 @@ and what must hold in it is its `//!` header; how the pieces fit is
 - `testing/multisig_vectors.rs` — `CoreVectors` (from `tests/vectors/multisig_core.json`).
 - `examples/fake_electrum.rs`, `examples/fake_lnd.rs` — the fakes as programs, for manual runs.
 - `examples/measure_large.rs` — the release-mode S/M/L runner: 1/4/16 concurrency, latency, RSS,
-  DB wait/hold and fake-node request counts (see architecture § Measuring).
+  DB wait/hold and fake-node request counts (see `architecture/testing.md` § Measuring).
 
 ## `src/web/` — what the browser gets (compiled in)
 

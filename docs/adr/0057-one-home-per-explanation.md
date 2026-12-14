@@ -87,3 +87,19 @@ document start that pins the page to UTC, plus a clock check before every shot t
 which is not in UTC (architecture § Screenshots). The alternatives were an app change, which would
 change what users see, and accepting the offset in every image. No app code or schema change;
 only the images' times change.
+
+**2026-12-12 — the architecture in parts.** `docs/architecture.md` reached 3,451 lines (≈ 300 KB),
+too long to read or navigate on GitHub. It is now an entry page — the opening, Overview, Module
+map, Where to look next, and an index of the parts, one line each — and eight parts under
+`docs/architecture/` hold its sections: `http.md` (routes and the session model), `data.md` (data
+at rest), `sync.md` (the live engine, the store pipeline, the gap walk, live updates, the
+portfolio, the retired Refresh), `page.md` (the page, the transaction history view, labels),
+`privacy.md` (findings, coin privacy, the Privacy tab, the fingerprint, chain analysis,
+next-spend change, a coin's history), `lightning.md` (the node, payments, its wallet, channel
+transactions, lightning privacy), `security.md` (the security model; limits and caps), and
+`testing.md` (testing, measuring). Every moved section keeps its heading text and level, so its
+anchor keeps its name in its part; only the part's title, the link back to the entry page, link
+targets, and the section separators dropped at part boundaries are different. The entry page stays
+because it is the one page a newcomer reads first and the page the other documents link to. The
+rejected alternative was one file with a table of contents: the length and the reading cost stay.
+The split lands before 0.1.0, so a link to a section names its part from the start.

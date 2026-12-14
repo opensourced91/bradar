@@ -25,8 +25,9 @@ repository (D57).
    kinds of change.
 2. The named items (`file::function`), each item's `///` doc and its module's `//!` header.
 3. The decision behind a choice: `docs/adr/README.md` is the index; `D46` is `docs/adr/0046-*`.
-4. `docs/architecture.md` by section (`grep -n '^## ' docs/architecture.md`, then read that
-   section). `cargo doc --no-deps --open` for the API docs.
+4. `docs/architecture.md`, the entry page, then the one part under `docs/architecture/` that
+   holds the section you need (the entry page's index names them). `cargo doc --no-deps --open`
+   for the API docs.
 
 ## 3. Scope and design
 
@@ -62,8 +63,9 @@ Every change is hardened as it is written, not later:
 - Threat-model the change: who can reach it (browser page, local process, node), and what a
   malformed or oversized input does.
 - **Bound every input:** no unbounded read, line, allocation, loop or queue. Bounds are named
-  constants with a `///` doc giving the value and the reason, listed in architecture § Limits and
-  caps. Size them from measured legitimate use; a large honest wallet must still work.
+  constants with a `///` doc giving the value and the reason, listed in
+  `docs/architecture/security.md` § Limits and caps. Size them from measured legitimate use; a
+  large honest wallet must still work.
 - **Cost repeated requests by size × frequency:** state the page or payload size, how often the
   trigger holds on an ordinary node, and the volume per day.
 - **No panic on malformed input:** no `unwrap` / `expect` / indexing on data from the network,
@@ -105,7 +107,7 @@ that its home says it; if not, move it there, never delete a fact.
 | a module's purpose or an invariant | its `//!` header |
 | an item's behaviour, field, limit | its `///` doc |
 | a diagram of one module | that module's header (the docs link to it) |
-| a cross-module flow, a route, a threat, data at rest, a bound | `docs/architecture.md`, by section (an overview, no per-item lists) |
+| a cross-module flow, a route, a threat, data at rest, a bound | `docs/architecture.md` (the entry page) or its part under `docs/architecture/` (an overview, no per-item lists) |
 | a file or named item added, moved or renamed | `docs/code-map.md`: every name in it must exist |
 | something a user can notice | `docs/user-guide.md` (and `README.md` if it is in its overview) |
 | a design choice and its alternatives | `docs/adr/`: a dated `## Amendments` entry in the ADR that decided it, or a new ADR (the next free number) for a new decision; the rules are in `docs/adr/README.md` |

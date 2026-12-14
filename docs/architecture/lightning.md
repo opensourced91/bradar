@@ -1,0 +1,359 @@
+# Architecture: Lightning
+
+[The architecture](../architecture.md) — the overview, the module map and where to look next.
+
+## Lightning (D45)
+
+Read-only access to **your own LND**, over Tor: the node, its channels and their balances —
+and your payments and invoices ([Lightning payments](#lightning-payments-d46)). The app never
+sends, pays, opens or closes anything. The channel and balance snapshot lives in memory; the
+node's settings are in the vault, and its payments, invoices and channel transactions are stored
+encrypted in `history.db` (payments and invoices v10, memo index v11, channel transactions v12).
+
+```mermaid
+flowchart LR
+  subgraph session["Unlocked session (server/)"]
+    U["Unlocked.lightning: Lightning"]
+    H[("Hub<br/>snapshot + version<br/>(generation = write gate)")]
+  end
+  U -- owns --> H
+  U -- "start · apply (a save) · drop = abort" --> P["poll::&lt;N: LightningNode&gt;<br/>tokio task"]
+  P -- "update(generation, …)" --> H
+  H -- "watch&lt;u64&gt;" --> E["GET /api/events<br/>event: lightning"]
+  H -- "view()" --> A["GET /api/lightning"]
+  P -- "info · balance · channels ·<br/>pending · closed" --> L["Lnd (lnd.rs)"]
+  L -- "spawn_blocking: SOCKS5 by name" --> T["Tor proxy"]
+  L -- "tokio-rustls (tls.rs) → hyper http1 GET<br/>Grpc-Metadata-macaroon" --> T
+  T ==> N["Your LND REST<br/>v3 .onion"]
+```
+
+### The macaroon check
+
+`lightning/macaroon.rs::check` runs when a macaroon is saved (and again when a task starts).
+It decodes the binary v2 format (`0x02`, a header section with the identifier, caveat
+sections, the 32-byte signature) and LND's identifier (`0x03` + protobuf `MacaroonId { nonce,
+storageId, repeated Op { entity, repeated actions } }`) — reading every length against what is
+left, varints of at most 10 bytes, at most 64 caveats / ops / actions, at most 4 KiB, refusing
+unknown fields, fields out of order and trailing bytes. No signature is checked: only the node
+holds the root key. The rule:
+
+| Permission | Result |
+|---|---|
+| `uri:` + one of `CALLS` (`GetInfo`, `ListChannels`, `PendingChannels`, `ClosedChannels`, `ChannelBalance`, `ListPayments`, `ListInvoices`, `WalletKit.ListAccounts`) | allowed |
+| any other `uri:` action, any other entity (`info:read`, `offchain:read`, `macaroon:generate`, …) | **refused** (`TooBroad`, naming up to four) |
+| none of the calls, or no `GetInfo` | **refused** (`NoGetInfo`) |
+| a third-party caveat | **refused** (needs a discharge the app can't get) |
+| first-party caveats (`time-before`, `ipaddr`, …) | accepted, unread: they only restrict |
+
+A refusal's text ends with the bake command. A subset is accepted: the task doesn't make the
+calls it doesn't allow, and their features carry an `Unavailable` reason.
+
+### Transport and TLS
+
+- **Path.** `Lnd::connect`: TCP to the Tor proxy + SOCKS5 `CONNECT <onion>:<port>` by name
+  (`chain/socks5.rs`, blocking — on the blocking pool, with a 10 s proxy-connect limit) →
+  `set_nonblocking` → `tokio::net::TcpStream::from_std` → `tokio_rustls::TlsConnector` → hyper 1
+  `client::conn::http1::handshake` (its connection future driven by a spawned task, aborted
+  when the connection drops). No HTTP is parsed by hand. One absolute deadline covers TCP, SOCKS,
+  TLS and HTTP setup: `DeadlineStream` gives each blocking read/write the smaller of its 60 s
+  per-operation limit and the time left, so the blocking pool's work ends at the deadline even
+  when the async caller has gone away; the async TLS and HTTP handshakes use the same deadline.
+- **Requests.** `GET` of an `Endpoint` only: `/v1/getinfo`, `/v1/channels?peer_alias_lookup=true`,
+  `/v1/channels/pending`, `/v1/channels/closed`, `/v1/balance/channels`, the paged
+  `/v1/payments?include_incomplete=true&index_offset=N&max_payments=M[&reversed=true]` and
+  `/v1/invoices?index_offset=N&num_max_invoices=M[&reversed=true]`, and `/v2/wallet/accounts`
+  (asked only when you choose to watch the node's on-chain wallet). Every request carries `Host`,
+  `Accept: application/json` and `Grpc-Metadata-macaroon: <hex>` (marked sensitive). Each
+  request — connect included — is bounded by `REQUEST_TIMEOUT` (90 s); the body by
+  `http_body_util::Limited` (2 MiB).
+- **One connection per fetch.** The connection is taken out of its slot for a request and put
+  back only after a complete exchange (an error simply drops it); one idle > 30 s, or closed by
+  the node, is replaced. So a fetch's GETs share one Tor stream, and each minute's fetch
+  starts a fresh one.
+- **TLS** (`tls.rs`): the `ring` provider only, TLS 1.3 and 1.2 (LND's certificate is ECDSA
+  P-256), ALPN `http/1.1`. `NodeVerifier::verify_server_cert` accepts the server name only if it
+  is the configured `.onion`; then a **pinned** certificate must equal the presented one byte
+  for byte (else `PIN_MISMATCH`, shown as such), and **without a pin** any well-formed
+  certificate is accepted — the onion address is the hash of the service's key, so Tor already
+  authenticated the node. `verify_tls12_signature` / `verify_tls13_signature` are rustls' own
+  with the provider's algorithms: the handshake proves the server holds the certificate's key
+  (tested with a fake node that presents a certificate but signs with another key).
+- **Errors.** LND answers errors as `{code, message}` with HTTP 500: *permission denied* →
+  `Denied` (that feature unavailable; for `GetInfo`, refused); *verification failed*, *root key*,
+  *macaroon*, 401/403 → `Refused`; anything else → `Invalid` (≤ 200 characters of the node's
+  text). Tor, TLS and timeouts → `Unreachable`. 64-bit numbers arrive as JSON strings (a plain
+  number is accepted too; negative or fractional → the answer is refused).
+
+### The task and the snapshot
+
+- **One `Hub` per session** holds the `LightningView` and a `watch::Sender<u64>` of its
+  version. `Lightning::start` (at unlock) and `Lightning::apply` (after a save that changed the
+  node or the Tor proxy) `reset` it — a new **generation** — and spawn `poll` for an `Lnd`;
+  `update(generation, …)` drops a write from an older generation, so an aborted task that was
+  mid-publish can't bring old data back. A version moves only when something other than
+  `last_contact` changed.
+- **`poll`** (generic over `N: LightningNode`): `GetInfo` first. `Lnd::info` accepts exactly
+  `chains[0].network = "mainnet"`; a missing, empty or other value is `Invalid`, ending the round
+  before any balance/channel call, `store::bind_node` or history sync. Then each allowed call runs
+  in turn; success → `connected` (or `syncing` while `synced_to_chain` is false), next fetch in
+  60 s; unreachable or an unsupported network → `offline` with `retry_at`, backoff 15 s → 5 min,
+  the last data kept; refused by the node → `refused`, retried after 10 min.
+- **The page** (`app.js`): `loadLightning()` at start, on `event: lightning`, after a
+  reconnection and after a Lightning save; `lightningHTML` / `lightningCardHTML` /
+  `lnStatusModel` are pure. The Overview total is on-chain + `balance.local`.
+- **Lock** drops the session's `Lightning`: its generation moves on, queued history writes become
+  stale and the poll task is aborted. The snapshot and its DB handle are freed once any step already
+  inside its DB closure finishes; that one step may commit, but no later step starts.
+
+---
+
+## Lightning payments (D46)
+
+Your node's payments and invoices, copied into `history.db` by the poll task and listed in the
+Activity feed (D58). Rationale: [D46](../adr/0046-lightning-payments.md).
+
+```mermaid
+flowchart LR
+  P["Poll::run (tokio task)"] -- "fetch_all: GetInfo + channels" --> L["Lnd"]
+  P -- "history::sync(node, allowed, db, pubkey)" --> S["sync"]
+  S -- "payments / invoices (PageRequest)" --> L
+  L -- "checked Vec&lt;Payment&gt; / Vec&lt;Invoice&gt;" --> S
+  S -- "check_page → HistoryDb::run" --> G{"generation<br/>still current?<br/>(under the DB lock)"}
+  G -- yes --> D[("history.db<br/>ln_payments · ln_invoices")]
+  G -- "no: a save, a rescan, Lock" --> X["dropped"]
+  D -- "summary · latest 3" --> H[("Hub → LightningView")]
+  D -- "lightning::store::list" --> A["GET /api/transactions (the feed, D58)"]
+```
+
+### The fetch: paging as LND documents it
+
+LND's REST `ListPayments` / `ListInvoices`: `index_offset` is **exclusive**; a forward page lists
+the entries after it in **ascending** index order (`payment_index`, `add_index`); `reversed=true`
+lists the entries before it (offset 0 = from the newest), the answer still ascending; a page
+shorter than asked means nothing further that way. The app relies on exactly this and checks
+every page (`history::check_page`): indexes unique, at most the size asked, all past the offset
+in the asked direction. A page that isn't is refused — nothing of it stored, the list marked
+unavailable — since a node that pages otherwise can't be paged safely. `include_incomplete=true`
+makes in-flight and failed payments part of the list.
+
+Per round and per kind (payments, then invoices), if the macaroon allows the call:
+
+```mermaid
+flowchart TD
+  B["bind_node(pubkey): another node's rows → deleted"] --> E{"rows stored,<br/>or older ones done?"}
+  E -- "no (first sync)" --> O
+  E -- yes --> N["① newer: offset = highest idx, forwards,<br/>until a short page"]
+  N --> O{"older done?"}
+  O -- no --> R["② older: offset = lowest idx (0 = newest), reversed,<br/>until a short page (done) or MAX_ROWS (capped)"]
+  O -- yes --> C
+  R --> C{"invoices, and highest<br/>stored row canceled?"}
+  C -- yes --> T["③ canceled top: one reversed page, ≤ 25 entries,<br/>ending at the highest stored invoice"]
+  C -- no --> U
+  T --> U["④ unfinished: in-flight payments, open invoices at any expiry —<br/>from the lowest, jumping finished stretches, ≤ 5 pages, rotating"]
+  U --> V["summary + latest 3 → the view"]
+```
+
+- ③ applies to invoices only, while the highest stored row is canceled: one reversed page of at
+  most `CANCELED_TOP_PAGE` (25) entries, whose exclusive offset is that index + 1, so the page
+  includes the top. Deleted indexes do not occupy the page, so a deleted canceled run longer than
+  25 still leaves the remaining and reused top in it. Up to 25 replacement invoices between rounds
+  are covered; a larger burst can leave older reused indexes undiscovered. LND deletes only
+  canceled invoices, and native SQLite can reuse the highest deleted `add_index`; a settled or open
+  stored top therefore needs no extra request. A reused index with a different payment hash
+  replaces the whole stored row through the ordinary upsert. This page follows the same paging
+  checks and reread row-cap rules, and does not change `cancel_absent`'s absence proof.
+- ④ rereads every non-terminal entry, including expired open invoices (`ACCEPTED` hold invoices
+  are stored as open), from the lowest unfinished index for at most `REREAD_PAGES` (5) pages a
+  round. The saved offset rotates through larger sets, and each page keeps the same page-size
+  bounds. LND's `SETTLED` or `CANCELED` makes an invoice terminal. An open invoice the node no
+  longer lists also counts as canceled when a checked reread page proves it absent: a full page
+  covers the range from the first unfinished index through its last returned index; a short or
+  empty page covers every stored open invoice from that first index onward. The page's upsert and
+  these cancellations share one DB step. A reread can include fresh indexes (created between
+  passes, or a native-SQL invoice ID reused after deletion): `store` accepts them while the kind
+  has room. At `MAX_ROWS` it still updates known rows, but ignores each additional fresh index,
+  logs `history full`, and marks the summary capped; it does not delete a stored row to make room.
+  Expiry filters only the Activity feed's `waiting` presentation.
+- ① + ② take at most `CATCH_UP_PAGES` (5) pages a round; when more is left, the next round
+  comes after `Timing::catch_up` (2 s) instead of a minute, and the view says
+  `history.loading` with the counts so far. A Lock interrupts nothing that matters: the next
+  session continues from what is stored.
+- Starting with ② (from the newest) means a history above `MAX_ROWS` keeps its **newest**
+  100,000 rows; ① then adds new ones and the lowest indexes go (`lightning::store::store`'s cap).
+- A page answered over 2 MiB (`NodeError::TooLarge`) is asked again at half the size, down to
+  `PAGE_MIN` (25); the smaller size stays for the task's life.
+- **Every value checked** in `lnd.rs` through `history`'s rules — index 1..2^53, hash 64 hex
+  (invoices: base64 of 32 bytes), destination 66 hex `02`/`03`, amounts ≤ 21 M BTC in msat (the
+  JSON reader takes only unsigned integers), times from 2009 to a day ahead, expiry cut to ten
+  years, memo cleaned (controls and bidi marks → spaces) and cut to 1,024 bytes on a character
+  boundary. One bad value refuses the whole page. Preimages and payment requests aren't fields
+  of the raw structs: they are never read out of the JSON. Unknown statuses read as unfinished
+  (re-read).
+- **Errors.** Unreachable / refused ends the round like any fetch (offline / refused); denied,
+  unreadable or a DB failure marks that list in `unavailable` and the other goes on.
+
+### The store: one node at a time
+
+- Rows are keyed `(node_pubkey, idx)`; `meta.ln_node` names the node. `bind_node` runs first
+  each round: a different `GetInfo` pubkey behind the configured address deletes every row, in
+  one transaction with naming the new one (`secure_delete` on; VACUUM best effort).
+- **Removing the node** (a save with no `lightning`): `access::save_config` writes the vault
+  first, then `lightning::store::forget` — D44's order; a failed purge is logged and finished by
+  `lightning::store::reconcile` at the next unlock (no node configured → no rows).
+- **The write gate reaches the DB.** `HistoryDb::run` takes the DB lock, then checks the task's
+  generation against the hub. A config save calls `Lightning::suspend` (generation + 1) before
+  its vault write; a rescan and dropping `Lightning` (Lock, session replacement) advance it too. A step
+  still queued therefore finds itself stale and never writes. The one step that already passed the
+  check may finish after teardown. Within one session, config-save and rescan purges take that same
+  DB lock, so the running commit is ordered before the purge; Lock or session replacement may
+  return while it finishes, with no subsequent step and its DB/hub clones released when it ends.
+- **Rescan from scratch** starts a fresh task whose first step is `forget`; it then fetches
+  everything again (② from offset 0).
+
+### The list (in the Activity feed)
+
+| Row | From | Rule |
+|---|---|---|
+| `sent` | `ln_payments` | not to yourself; `failed` only with `failed=1` |
+| `self` (to yourself) | `ln_payments` | one of your invoices has its hash — one row, your invoice's memo, its fee |
+| `received` | `ln_invoices` | `settled`, and no non-failed payment of yours has its hash |
+
+Newest first by `(time, kind, idx)` — a payment's time is `created`, an invoice's `settled`; at
+the same second a payment comes first. Each table is walked along its own index up to
+`limit + 1` rows from the cursor's bound (after a payment row `(T, p, I)`: payments below
+`(T, I)`, invoices below `(T, +∞)`; after an invoice row `(T, i, I)`: payments below `(T, 0)`,
+invoices below `(T, I)`), and the two are merged: a page is O(page). `failed_count` counts the
+failed payments in the filter; `waiting` lists open, unexpired, non-keysend invoices (≤ 50).
+`lightning::store::latest` (the Overview card's three rows) reads the same rows with the failed
+count skipped — it never shows that number, and counting every failed payment each sync round
+was pure cost (D59).
+`lightning::store::list` is the Lightning part of the Activity feed (`GET /api/transactions`,
+[the merged feed](page.md#the-merged-feed-d58)), which carries this cursor as its `l:` part, adds
+`waiting` and the missing calls (`ln_missing`) on its first page, and maps its type filter to
+this one. The Lightning tab keeps a *Payments* card that links there.
+
+## Watching the node's wallet (D48)
+
+Settings → Wallets → *Watch the node's on-chain wallet* (shown once a Lightning node is set): a one-time, confirmed import.
+
+```mermaid
+sequenceDiagram
+  participant P as Page (Settings → Wallets)
+  participant M as server/
+  participant L as Lnd (over Tor)
+  participant A as lightning::accounts
+  P->>M: GET /api/lightning/accounts (the button)
+  M->>M: macaroon allows ListAccounts? (else {missing})
+  M->>L: GET /v2/wallet/accounts
+  L-->>M: accounts (keys, types, paths, counts) — each value checked
+  M->>A: propose(accounts, config, last_used from the store)
+  A-->>P: per account: descriptors, watched_by, gap warnings
+  P->>M: POST /config (passphrase; wallets in force + the ticked ones)
+  Note over M: the normal config save: validate, vault, engine restart
+```
+
+- **One operation at a time.** `AppState::ln_accounts` has one permit. After the route acquires it,
+  a spawned operation task owns it through the LND read and the store-backed proposal; dropping
+  the browser's handler only detaches that task's `JoinHandle`, so the permit is released when the
+  work itself finishes. A concurrent request gets 429.
+- **The REST mapping relied on.** LND's `walletrpc.WalletKit.ListAccounts` is served by its REST
+  proxy as `GET /v2/wallet/accounts` (`walletkit.yaml`); the answer is `{accounts: [{name,
+  address_type, extended_public_key, master_key_fingerprint, derivation_path,
+  external_key_count, internal_key_count, watch_only}]}` (`walletkit.proto`), `bytes` as base64,
+  `uint32` as numbers (strings read too), enums by name (numbers read too).
+- **Key conversion** (`mainnet_xpub`): `bitcoin::base58::decode_check` (checksum), 78 bytes,
+  the version among xpub/ypub/zpub/Ypub/Zpub (mainnet) — tpub/upub/vpub/Upub/Vpub refused as
+  another network — swapped for xpub's, `Xpub::decode` (the key itself checked). No crypto here.
+- **Descriptors** by `address_type`: `WITNESS_PUBKEY_HASH` → `wpkh(K/<0;1>/*)`,
+  `NESTED_WITNESS_PUBKEY_HASH` → `sh(wpkh(K/<0;1>/*))`, `TAPROOT_PUBKEY` → `tr(K/<0;1>/*)`,
+  `HYBRID_NESTED_WITNESS_PUBKEY_HASH` (np2wkh receive, p2wkh change, as `walletkit.proto`
+  documents) → `sh(wpkh(K/0/*))` + `wpkh(K/1/*)`, only when the node derived an address in it.
+  `K` carries `[fingerprint/path]` only when LND gives a non-zero fingerprint and the path has
+  the key's depth and last step. An empty key (the imported single keys) or an unknown type is
+  skipped, said.
+- **Already watched**: an existing wallet's chain (`Wallet::chains`) derives the same first
+  address — same key and script type, whatever origin either has.
+- **The markers (D49)**: every proposed wallet carries `source: node`, the hybrid change wallet
+  also `chain: change`. An already-watched wallet without them gets a `mark` (`mark_for`): its
+  id, `source: node`, and `chain: change` when it is a single-path wallet of the node's change
+  chain. The page shows *already watched — mark as the node's wallet* with a tick; saving sets
+  the fields on that wallet (descriptor and id unchanged) through `POST /config`.
+- **The gap warning**: a walk with gap limit `G` reaches index `L + G` (`L` = the last used
+  index the store knows on an already-watched chain, else none: index `G − 1`); the node's `N`
+  derived addresses need `G ≥ N − (L + 1)`. A larger number is shown with the account, and the
+  largest as `gap_needed`.
+- Wallets added this way are config wallets marked as the node's (Receive leaves them out);
+  removing the node keeps them. The hybrid change wallet's addresses are recorded as chain 1
+  (its marker), so its coins are change.
+
+## Channel transactions (D48)
+
+- **Filled from what the poll already reads**: `lightning::channels::from_node` over this round's
+  `ListChannels` (channel point → *open*), `PendingChannels` (*open*; `closing_txid` of waiting
+  and force closes → *close*) and `ClosedChannels` (*open*; `closing_tx_hash` → *close*;
+  `resolutions[].sweep_txid` → *sweep*). Checked (txid 64 hex, `txid:vout`, peer 66 hex,
+  capacity ≤ 21 M BTC) or left out; `bind_node` then `store` (upsert) through the write gate,
+  before `history::sync` — also with a macaroon that reads no payments.
+- **Activity** (`transactions::channel_of` → `lightning::channels::tag_of`): a tx's own row (open,
+  then close, then sweep), else a sweep when an input spends a close's output (a force close
+  pays a script that isn't yours, so the close itself isn't stored; its sweep is). Rows,
+  pending rows (`pending_tx::summaries` takes the tags, read under the same lock) and the detail
+  carry `channel: {role, channel_point, peer, capacity}`. The amounts are the classifier's. The
+  type filter (`TypeFilter::matches_tagged`): open = sent, close and sweep = received. The page
+  writes *Channel open* / *Channel close* / *Channel close · swept*, the peer's alias from the
+  Lightning view (escaped) or its short key, the capacity as an amount.
+- **A coin's history** (`provenance::history(.., channels, ..)` with `lightning::channels::index`): a
+  step spending a channel point, or a close's output, is `from_channel` and the walk ends with
+  `End::Channel`; a step that funded a channel is `channel_open` (the coin is its change) and
+  the walk goes on.
+- **The unified total** is unchanged: a funding output pays the channel's 2-of-2 script, never an
+  address of yours, so it is never a coin (tested).
+- The privacy notes of channel coins (D50) are in [Lightning privacy](#lightning-privacy-privacylightningrs-d50).
+
+## Lightning privacy (`privacy/lightning.rs`, D50)
+
+What your node shows an observer — a mirror like the rest of the privacy module: Note · Caution ·
+Exposed, no score, pure functions, the page writes the sentences. **No new macaroon permission
+and no new request**: everything comes from what the poll already reads and the store keeps.
+
+```mermaid
+flowchart LR
+  GI["GetInfo uris"] -- "AddressKind::of_uri<br/>(std::net, D29's onion rule)" --> AC["AddressCounts<br/>(kinds only, in the view)"]
+  LC["ListChannels / PendingChannels<br/>private · commitment_type"] -- "from_node → store (learn, spread)" --> CT[("ln_channel_txs<br/>public · taproot (v13)")]
+  LI["ListInvoices route_hints"] -- "count" --> IV[("ln_invoices.route_hints (v13)")]
+  AC & CT & IV --> F["history::lightning_facts<br/>(+ funding txs' owned inputs → origins)"]
+  F --> NF["node_findings · advice"]
+  CT --> CN["coin_notes → merged into each coin's notes<br/>(Coins, groups, a coin's history)"]
+  NF --> R["GET /api/privacy · lightning"]
+  NF --> C["GET /api/lightning · privacy_findings"]
+```
+
+The channel store spreads `public` and `taproot` with one set-based update: it groups each node's
+rows by channel point and writes only a row whose `NULL` can learn a value. Duplicate rows within
+one poll round first coalesce each fact independently, including a known `false`. The v15 index on
+(`node_pubkey`, `channel_point`) serves the aggregate and the update. Rows whose facts remain
+unknown are not rewritten, and rows a channel list no longer names stay as history.
+
+| Finding | When | Level |
+|---|---|---|
+| `ln_clearnet_address` (node) | an announced uri is an IPv4 or IPv6 address | Exposed |
+| `ln_hybrid` (node) | an onion **and** a clearnet IP (always with the one above) | Caution |
+| `ln_leaf_node` (node) | exactly one open channel, or ≥ 1 and all private (`ListChannels` read) | Caution |
+| `ln_invoice_hints` (node) | invoices you issued (keysend left out) carried route hints: count, newest | Caution |
+| `ln_kyc_link` (node) | a public (or unknown → *maybe public*) channel whose funding tx spent a coin of yours of KYC origin (D40: a label tag, else the wallet's default) | Caution |
+| `ln_public_funding` (coin) | the coin is the change of a public / maybe-public channel's funding, or came out of such a channel's close or a sweep of it | Caution |
+| `ln_channel_close` (coin) | the coin came out of a **classic** channel's close: the funding output's script type as the close's input shows it (P2WSH classic, P2TR Taproot), else what the node said; unknown → nothing | Note |
+
+An onion-only node is not a finding: `LightningReport.announced` lets the page say it is fine.
+The funding tx's own merge stays the common-input-ownership finding (Activity's sentence says
+*to open a Lightning channel*). "From a channel" follows the coin history's rule (D48): a tx
+spending a channel point, a close's output (a sweep), or a recorded close. The funding change is
+any coin of yours a funding tx created (the funding output is never yours) — no second change
+rule. Advice (`ln_fund_non_kyc`, `ln_onion_only` (Exposed), `ln_private_or_taproot` (Note when
+only a classic close calls for it), `ln_fund_one_group` (a funding spent ≥ 2 of your coins),
+`ln_keep_change_apart`) appears only when a finding or a note makes it relevant.
+
+Bounded: the report path reads the channel index (a few rows per channel), one pass over the
+node's invoices and one indexed input query per funding tx; `GET /api/lightning` does the same
+without the history, so its count never scans the history. Only kinds and counts of the node's
+addresses ever leave `lnd.rs`: the uris themselves are dropped as they are parsed.
