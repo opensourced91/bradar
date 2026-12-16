@@ -59,7 +59,8 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
   `ensure_private_dir`, `lock_data_dir`.
 - `ownership.rs` — `forgotten_ids`, `reconcile`, `align_chains`.
 - Tests: `<file>/tests.rs` beside each; `store/fixture_tests.rs` opens
-  `tests/vectors/history_v9_sqlcipher.db`.
+  `tests/vectors/history_v9_sqlcipher.db` and `vault/tests.rs` opens
+  `tests/vectors/vault_age_0_12.age`.
 
 ## `src/wallet/` — what you watch and what it means (pure)
 
@@ -176,7 +177,8 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
   `07-privacy-tab.js`, `08-coin-history.js`, `09-fingerprint.js`, `10-lightning.js`,
   `11-settings-lightning.js`, `12-node-wallet.js`, `13-lightning-privacy.js`, `14-url-rule.js`,
   `15-long-lists.js`.
-- `tests/vectors/` — `multisig_core.json`, `history_v9_sqlcipher.db` (public test data).
+- `tests/vectors/` — `multisig_core.json`, `history_v9_sqlcipher.db`, `vault_age_0_12.age`,
+  `labels_age_0_12.age` (public test data).
 - `tools/gates.sh` — every Definition-of-Done gate, one line each (`--shots` for screenshots).
 - `tools/screenshots.sh` + `tools/capture.js` + `tools/pngdiff.py` — capture the pages against the
   fakes and install the changed `docs/images/` files.

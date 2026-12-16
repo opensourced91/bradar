@@ -112,16 +112,15 @@ Every dependency change is checked with `cargo audit` (the RustSec advisory DB),
 0. It is its own command, not one of `tools/gates.sh`'s gates: run it on a dependency change and
 before a release. An advisory is fixed by an upgrade where one exists; one that can't be fixed and doesn't
 reach this app is accepted in `.cargo/audit.toml`, each with its reason there. Accepted now —
-all three come in through `age` 0.12.1, its newest release, and are rechecked when `age` updates.
+one comes in through `age` 0.13.0 and is rechecked when `age` updates.
 The Lightning client's dependencies (D45: `hyper` client, `hyper-util`, `http-body-util`,
 `rustls` with the `ring` provider, `tokio-rustls`; `rcgen` for tests) added none, and neither
-did D46's (`base64` 0.22, already in the tree through `age`; rusqlite's `fallible_uint` feature):
+did D46's (`base64` 0.22, declared directly because `age` 0.13 uses base64 0.23; rusqlite's
+`fallible_uint` feature):
 
 | Advisory | Crate | Why it doesn't reach us |
 |---|---|---|
-| RUSTSEC-2026-0387 — timing variability in constant-time operations | `crypto-bigint` 0.5.5, via `age` → `p256` / `hpke` | It is the arithmetic of age's plugin and P-256 recipients. The app uses age's **scrypt passphrase mode only** (the vault, the labels export and import): only an scrypt identity ever unwraps a file key, so no P-256 secret is ever used. |
 | RUSTSEC-2026-0374 — unmaintained (no vulnerability) | `basic-toml` 0.1.10, via `age` → `i18n-embed-fl` | A proc-macro reading age's translation config at **compile time**: it never runs in the app and never sees its data. |
-| RUSTSEC-2026-0620 — arithmetic bug in the AVX-512 scalar multiplication backend | `curve25519-dalek` 4.1.3, via `age` → `x25519-dalek` | It is the arithmetic of age's X25519 recipients. The app uses age's **scrypt passphrase mode only**, so no X25519 key is ever generated or used. The fix is `curve25519-dalek` ≥ 5.1.0, which `age` 0.12.1 does not accept. |
 
 ### Out of scope
 

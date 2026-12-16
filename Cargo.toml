@@ -7,11 +7,11 @@ rust-version = "1.89"
 license = "AGPL-3.0-or-later"
 
 [dependencies]
-age = "0.12.1"
+age = "0.13.0"
 axum = "0.8.9"
 axum-extra = { version = "0.12.6", features = ["cookie"] }
-# LND's invoice payment hashes are protobuf `bytes`, base64 in its JSON (D46). Already in the
-# tree through `age`.
+# LND's invoice payment hashes are protobuf `bytes`, base64 in its JSON (D46). Declared directly:
+# `age` 0.13 uses base64 0.23, while this crate uses 0.22.
 base64 = "0.22.1"
 bitcoin = "0.32.101"
 dirs = "7.0.0"
