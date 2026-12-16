@@ -1,5 +1,45 @@
 use super::*;
 
+/// Made-up passphrase and paths for the fixture written by age 0.12 (never real data).
+const AGE_0_12_PASSPHRASE: &str = "made-up fixture passphrase";
+const AGE_0_12_VAULT_FIXTURE: &str = "tests/vectors/vault_age_0_12.age";
+
+fn age_0_12_vault_path() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(AGE_0_12_VAULT_FIXTURE)
+}
+
+/// A vault written by age 0.12 still opens after the crate update.
+#[test]
+fn vault_fixture_written_by_age_0_12_opens() {
+    let contents = load(&age_0_12_vault_path(), AGE_0_12_PASSPHRASE).unwrap();
+    assert_eq!(contents.db_key, DbKey::test());
+    assert_eq!(contents.config.wallets.len(), 1);
+    assert_eq!(contents.config.wallets[0].name, "Test");
+    assert_eq!(contents.config.tor_proxy, "127.0.0.1:9050");
+    let err = load(&age_0_12_vault_path(), "not the fixture passphrase")
+        .err()
+        .unwrap();
+    assert!(err.downcast_ref::<WrongPassphrase>().is_some());
+}
+
+/// Writes the fixture with age 0.12.1 and the test work factor. Run once:
+/// `cargo test write_vault_age_0_12_fixture -- --ignored`.
+#[test]
+#[ignore = "writes tests/vectors/vault_age_0_12.age; run once, never regenerate"]
+fn write_vault_age_0_12_fixture() {
+    let path = age_0_12_vault_path();
+    assert!(
+        !path.exists(),
+        "the fixture exists: it must never be regenerated"
+    );
+    save(
+        &path,
+        &VaultContents::new(config(), DbKey::test()),
+        AGE_0_12_PASSPHRASE,
+    )
+    .unwrap();
+}
+
 #[test]
 fn encrypt_then_decrypt_roundtrips() {
     let ct = encrypt("correct horse battery staple", b"descriptors and onion").unwrap();

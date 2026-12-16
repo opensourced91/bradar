@@ -2,6 +2,52 @@
 
 use super::*;
 
+/// Made-up passphrase and path for the labels export fixture written by age 0.12.
+const AGE_0_12_PASSPHRASE: &str = "made-up fixture passphrase";
+const AGE_0_12_LABELS_FIXTURE: &str = "tests/vectors/labels_age_0_12.age";
+
+fn age_0_12_labels_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(AGE_0_12_LABELS_FIXTURE)
+}
+
+/// Fake BIP329 records (test data only), kept identical by the fixture's writer and reader.
+fn age_0_12_labels_plaintext() -> Vec<u8> {
+    format!(
+        "{{\"type\":\"tx\",\"ref\":\"{}\",\"label\":\"Fixture label\"}}\n\
+         {{\"type\":\"addr\",\"ref\":\"bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu\",\"label\":\"Fixture address\"}}\n",
+        "aa".repeat(32)
+    )
+    .into_bytes()
+}
+
+/// An encrypted labels export written by age 0.12 still decrypts after the crate update.
+#[test]
+fn labels_fixture_written_by_age_0_12_decrypts() {
+    let bytes = std::fs::read(age_0_12_labels_path()).unwrap();
+    let plain = age_0_12_labels_plaintext();
+    let opened = server::routes::labels::decrypt(AGE_0_12_PASSPHRASE, &bytes).unwrap();
+    assert_eq!(opened.as_slice(), plain.as_slice());
+    assert_eq!(
+        server::routes::labels::decrypt("not the fixture passphrase", &bytes).unwrap_err(),
+        server::routes::labels::AgeFail::WrongPassphrase
+    );
+}
+
+/// Writes the fixture with age 0.12.1 and the test work factor. Run once:
+/// `cargo test write_labels_age_0_12_fixture -- --ignored`.
+#[test]
+#[ignore = "writes tests/vectors/labels_age_0_12.age; run once, never regenerate"]
+fn write_labels_age_0_12_fixture() {
+    let path = age_0_12_labels_path();
+    assert!(
+        !path.exists(),
+        "the fixture exists: it must never be regenerated"
+    );
+    let sealed =
+        server::routes::labels::encrypt(AGE_0_12_PASSPHRASE, &age_0_12_labels_plaintext()).unwrap();
+    std::fs::write(&path, sealed).unwrap();
+}
+
 /// The list (as JSON) for a label search `q` (and no other filter).
 async fn search(state: &Arc<AppState>, jar: &Creds, q: Option<&str>) -> Value {
     let p = TxListParams {
