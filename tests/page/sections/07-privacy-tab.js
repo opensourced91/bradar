@@ -17,6 +17,21 @@
     let PTX = unesc(PT.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ");
     check(PTX.includes("1 of your 7 coins is Exposed and 3 need caution. The other 3 have none."), "summary: coins per level, in a sentence");
     check(PTX.includes("Your coins form 2 groups an observer could link. 3 coins aren't linked to any other."), "summary: groups and loose coins");
+    check(PTX.includes("2 coins (0.00 020 500 BTC) have their public key visible on the blockchain.") && PT.includes('id="pv-key"'),
+          "summary: how many coins have their public key visible, and their total");
+    check(!PTX.includes("027 500") && !PTX.includes("27,500"),
+          "the total counts visible keys only: revealed_by_next_spend is on Coins, not in it");
+    {
+      const saved = BT.S.privacy.coins;
+      BT.S.privacy.coins = new Map([...saved].map(([ref, c]) => [ref, {
+        ...c, key_visible: c.key_visible === "revealed_by_next_spend" ? "revealed_by_next_spend" : null,
+      }]));
+      const none = BT.privacyTabHTML();
+      check(none.includes("1 of your 7 coins is Exposed") && !none.includes('id="pv-key"') &&
+            !none.includes("public key visible on the blockchain"),
+            "no coin with a visible key: the total sentence is absent");
+      BT.S.privacy.coins = saved;
+    }
     check(!PT.includes('class="alert-line"'), "the summary has no Exposed line for group A: the advice that names it says it");
     const adv0 = (PT.split('<li class="pv-item adv">')[1] || "");
     check(adv0.includes("<b>Group A links coins you marked non-KYC to a coin you marked KYC and already spent.</b> An observer who knows a KYC coin is yours can tie the others to you as well."),
@@ -123,7 +138,15 @@
           PT.includes("Exposed <b>1 coin</b>") && PT.includes("Caution <b>3 coins</b>") && PT.includes('aria-label="Coins by privacy level: Exposed 1 coin, Caution 3 coins, Note 0 coins, No notes 3 coins"') &&
           !/\d+%/.test(PT.split('class="lvwrap"')[1].split("</div>")[0] + PT.split('class="lvkeys"')[1].split("</ul>")[0]),
           "hidden: the bar counts coins, and says so — no share of the balance");
+    check(PT.includes('id="pv-key"') && PT.includes("2 coins (") && PT.includes("have their public key visible on the blockchain.") &&
+          PT.includes('class="amt masked"') && !PT.includes("020 500") && !PT.includes("20,500"),
+          "hidden: the visible-key total stays, its amount masked");
     $("hide-toggle").click(); await settle();
+    $("unit-sats").click(); await settle();
+    check(unesc($("privacy-body").innerHTML.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ")
+      .includes("2 coins (20,500 sats) have their public key visible on the blockchain."),
+      "the visible-key total follows the sats unit");
+    $("unit-btc").click(); await settle();
     // The portfolio reloads (a live change): the report follows while the tab is shown.
     const beforeReload = fetchLog.filter(c => c.url === "/api/privacy").length;
     sources[0].emit("state", { ...liveState, rev: 99, height: 141, stored_txs: 99 }); await settle();

@@ -106,7 +106,7 @@ flowchart LR
   cfg["config<br/>(Wallet.origin)"] --> cix
   views --> graph["graph::build<br/>union-find + peel chains<br/>+ why (links kept)"]
   cix --> graph
-  graph --> coins["coins::analyze_with<br/>notes · level · linked · origin"]
+  graph --> coins["coins::analyze_with<br/>notes · level · linked · origin<br/>· key_visible (D66)"]
   cix --> coins
   graph --> groups["groups::build<br/>letters · order · links"]
   cix --> groups
@@ -153,7 +153,15 @@ flowchart LR
    per tx) that point at its output — `address_reuse`, `dust`, `change_identifiable`,
    `toxic_change`, `coinjoin_mixed`; `peel_chain {length}` (Caution) from `PEEL_CHAIN_MIN` = 3;
    `kyc_link {kyc_coins}` when its group holds a coin of KYC origin (spent or not) — Exposed if
-   the coin is non-KYC, Caution if unknown, none if KYC; sorted most serious first.
+   the coin is non-KYC, Caution if unknown, none if KYC; sorted most serious first; and
+   `key_visible` (D66) — whether its public key is visible on the blockchain: `taproot` for
+   `P2tr`; `spent_from` for `P2pkh`, `P2wpkh`, `P2sh`, `P2wsh` when the address has been an
+   input of your transactions (stored or pending); `revealed_by_next_spend` when it has not been
+   spent from and two or more of your unspent coins sit at that address; `null` when only its
+   hash is on the chain or its type is unknown. It is a fact apart from `level`, never a finding
+   or a privacy note. The spent-from set is one linear pass over the inputs (your own addresses
+   only, borrowed from the rows); the unspent-per-address count comes from the unspent set
+   (`HistoryIndex::receives` counts every received coin, spent or not, so it is not used there).
 
 ```json
 {"coins": [{"txid": "…", "vout": 1, "level": "caution",
@@ -161,7 +169,7 @@ flowchart LR
                       {"kind": "peel_chain", "length": 3, "level": "caution"},
                       {"kind": "kyc_link", "kyc_coins": 2, "level": "caution"}],
             "linked": ["…:0", "…:0"], "origin": "unknown", "origin_default": false,
-            "kyc_linked": true}]}
+            "kyc_linked": true, "key_visible": "taproot"}]}
 // a coin whose origin a label tag decided also has "origin_from": "coin" | "address" | "transaction"
 ```
 
@@ -169,7 +177,9 @@ flowchart LR
 it is the wallet's default (the page adds *(wallet default)*); `origin_from` = whose label's tag
 decided it (absent when none did; D44 — the label editor shows *Effective origin: KYC — from its
 transaction's label*, since its Origin selector edits only the label being edited); `kyc_linked` = the group holds a
-KYC coin (this one included) — the page's *Linked to KYC* filter.
+KYC coin (this one included) — the page's *Linked to KYC* filter; `key_visible` = `taproot` ·
+`spent_from` · `revealed_by_next_spend` · `null` (D66) — a fact about the coin, not part of
+`level`.
 
 **Origin tags.** `labels::origin_tag`: the words `#kyc` / `#nokyc` (split on whitespace, ASCII
 case-insensitive; both = unknown). `LabelIndex::tagged_origin`: the coin's own label, then its
@@ -194,14 +204,19 @@ No cap: the history is already bounded by what the store holds.
 goes stale on every portfolio load, i.e. every engine change and every label save); both tabs
 read the one result in `S.privacy`. The table has seven columns (Amount · Label · Wallet · Age ·
 Status · Privacy · a chevron) and no links: `pvCell` shows the highest level's chip (the Activity
-classes, amber, never red) or a muted *No notes*. **The row opens the coin** (D58): a click
+classes, amber, never red) or a muted *No notes*, and — when `key_visible` is set (D66) —
+`keyMark` adds a small neutral marker (`Key visible` for `taproot` and `spent_from`, `Key not
+yet visible` for `revealed_by_next_spend`; muted, never red or a privacy-level colour, with the
+words in `KEY_VISIBLE`). **The row opens the coin** (D58): a click
 anywhere on it (not on a control or selected text), or its last cell's `<button aria-expanded
 aria-controls>` (the keyboard's way in: Enter, Space), opens `coinDetailHTML` in a row below —
 the whole address, the path, the origin (with *Set origin: KYC* where it is offered), when it
 was received, *Group B · linked with N other coins* (the Privacy tab's letter, from the report's
 `groups`) → `S.coins.group` (a visible, clearable filter), the notes through the Activity
 renderer (`findingHTML(…, places = false)`; the coin's own value feeds the change sentence,
-through `amt()` so *Hide amounts* masks it; three shown, the rest folded), then *Add label* (a
+through `amt()` so *Hide amounts* masks it; three shown, the rest folded), then when
+`key_visible` is set one *Public key* line with the reason and its explanation behind the
+*Why?* expansion (`KEY_VISIBLE`), and *Add label* (a
 button) · *View transaction* · *Show history* (links). It opens before the privacy data
 arrives, with the facts it has. One coin is open at a time (`S.coins.open`); the focus stays on
 its button. Each coin is its own `<tbody>`, so the first 25 show and the rest fold together with
@@ -304,7 +319,11 @@ wallets it is about, `backLinksHTML` writes the links; the focus moves to the it
 - **Summary** — `summaryText` (coins per level and groups in sentences, never a score), and
   `levelBarHTML`: a thin stacked SVG bar (rect
   geometry as attributes — the CSP forbids `style`), weighed by value, or **counted** when
-  *Hide amounts* is on (and it says so), with a key and an `aria-label`. A group tying KYC and
+  *Hide amounts* is on (and it says so), with a key and an `aria-label`. When any coin's key is
+  visible (`taproot` or `spent_from`, D66), `privacySummaryHTML` adds one sentence from the same
+  report: *N coins (X BTC) have their public key visible on the blockchain*, the amount through
+  `amt()` so the unit and *Hide amounts* apply; a `revealed_by_next_spend` coin is not counted
+  and the sentence is absent when none is visible. A group tying KYC and
   non-KYC coins is said by the advice that names it (`mixedIn`: never mix for its KYC side, keep
   apart for its group; `mixLines` starts that item with `mixSentence`); only a mix no advice
   names keeps an Exposed line here.

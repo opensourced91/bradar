@@ -12,8 +12,16 @@
         (CP.match(/pv-badge pv-note">/g) || []).length, (CP.match(/class="nolvl">No notes</g) || []).length], [1, 3, 0, 3],
        "Privacy: the coin's highest level as a chip; No notes (muted) where it has none");
     check(!/class="[^"]*\b(error|bad|danger|btn-danger)\b/.test(CP), "no error or danger classes in the Coins table");
+    const keyMarks = tagsIn(CP, (n, a) => n === "span" && "data-key-visible" in a);
+    eq(keyMarks.map(m => m.dataset.keyVisible).sort(), ["revealed_by_next_spend", "spent_from", "taproot"],
+       "a neutral key marker on the row: Taproot, spent from, and the next-spend case");
+    check((CP.match(/>Key visible</g) || []).length === 2 && (CP.match(/>Key not yet visible</g) || []).length === 1,
+          "the marker words: Key visible, Key not yet visible");
     const COIN_CSS = (readFile(`${root}/src/web/app.css`).match(/\/\* coins \(D40, D58\)[\s\S]*?\.active-filter[^}]*\}/) || [""])[0];
     check(COIN_CSS.includes(".coin-open") && !COIN_CSS.includes("--bad"), "no red in the coins' styles");
+    check(COIN_CSS.includes(".key-mark") && /\.key-mark \{[^}]*color: var\(--muted\)/.test(COIN_CSS) &&
+          !/\.key-mark[^}]*--(bad|pending|lv-)/.test(COIN_CSS),
+          "the key marker is neutral: muted, not red or a privacy-level colour");
     const exposedRef = refOfC(pvFx.coins[1]);
     const openBtn = ref => tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && a["data-coin-open"] === ref)[0];
     const cdOf = ref => `cd-${ref.replace(":", "-")}`;
@@ -57,6 +65,24 @@
           BT.coinDetailHTML({ txid: "a", vout: 0, address: "x", chain: 1, index: 3, confirmations: 0 }, undefined).includes("Not confirmed yet") &&
           BT.coinDetailHTML({ txid: "a", vout: 0, address: "x", chain: 1, index: 3, confirmations: 0 }, undefined).includes("· change"),
           "a coin opens before its privacy is known: the facts, a pending coin not confirmed yet");
+    // The key-visibility fact on a coin's detail: the reason in one line, the explanation behind Why?.
+    const keyIdx = k => pvFx.coins.findIndex(c => c.key_visible === k);
+    const keyNone = pvFx.coins.findIndex(c => !c.key_visible);
+    const uOfIdx = i => portfolio.utxos.find(u => refOfC(u) === refOfC(pvFx.coins[i]));
+    const trDetail = BT.coinDetailHTML(uOfIdx(keyIdx("taproot")), pvFx.coins[keyIdx("taproot")]);
+    check(unesc(trDetail.replace(/<[^>]*>/g, "")).includes("Public key: visible on the blockchain — a Taproot output carries its output key itself.") &&
+          trDetail.includes('<details class="pv-why key-why"><summary>Why?</summary>') && trDetail.includes("tweaked public key"),
+          "coin detail: a Taproot coin's key is visible, with its explanation behind Why?");
+    const spentDetail = BT.coinDetailHTML(uOfIdx(keyIdx("spent_from")), pvFx.coins[keyIdx("spent_from")]);
+    check(unesc(spentDetail.replace(/<[^>]*>/g, "")).includes("Public key: visible on the blockchain — a spend from this address has already shown it.") &&
+          spentDetail.includes("reveals the public key"), "coin detail: an address spent from shows the key is visible");
+    const nextDetail = BT.coinDetailHTML(uOfIdx(keyIdx("revealed_by_next_spend")), pvFx.coins[keyIdx("revealed_by_next_spend")]);
+    check(unesc(nextDetail.replace(/<[^>]*>/g, "")).includes("Public key: not visible yet — 2 or more of your unspent coins are at this address; the first spend from it shows the key for the coins left there, unless they are spent together.") &&
+          nextDetail.includes("Only a hash of the key is on the blockchain so far."), "coin detail: the next-spend case says the key is not visible yet");
+    const noneDetail = BT.coinDetailHTML(uOfIdx(keyNone), pvFx.coins[keyNone]);
+    check(!noneDetail.includes("Public key:") && !noneDetail.includes("key-why") &&
+          !BT.coinDetailHTML(uOfIdx(keyNone), { ...pvFx.coins[keyNone], key_visible: "constructor" }).includes("Public key:"),
+          "coin detail: no key line when the key isn't visible, and an unknown reason is ignored");
     // The peel chain: its sentence, in a coin's notes.
     const peelHTML = BT.coinNotesHTML({ txid: pvFx.coins[6].txid, vout: pvFx.coins[6].vout, value: 25000 }, pvFx.coins[6]);
     check(unesc(peelHTML.replace(/<[^>]*>/g, "")).includes("An observer can follow 3 of your payments in a row up to this coin, each time through your change."),
@@ -105,7 +131,8 @@
     await settle(); G.location.hash = "#coins"; fire("hashchange"); await settle();
     check($("coins-pv-error").textContent === "Couldn't work out the coins' privacy: database is locked" &&
           ($("coins-table").innerHTML.match(/<tr data-coin="/g) || []).length === portfolio.utxos.length &&
-          !$("coins-table").innerHTML.includes("pv-badge"), "a failed privacy fetch: the error, the coins still listed, no badges");
+          !$("coins-table").innerHTML.includes("pv-badge") && !$("coins-table").innerHTML.includes("key-mark"),
+          "a failed privacy fetch: the error, the coins still listed, no badges or key markers");
     $("coins-pv").value = "kyc"; $("coins-pv").dispatch("change"); await settle();
     check($("coins-table").innerHTML.includes("Privacy notes aren't available right now."), "…and a filter then says privacy isn't available");
 

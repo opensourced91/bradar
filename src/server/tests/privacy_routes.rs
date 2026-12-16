@@ -389,7 +389,7 @@ async fn coin_privacy_over_the_route() {
                "notes": [{"kind": "change_identifiable", "reasons": ["round_payment"],
                           "level": "caution"}],
                "linked": [], "origin": "unknown", "origin_default": false,
-               "kyc_linked": false})
+               "kyc_linked": false, "key_visible": null})
     );
     let plain = coin_entry(&report, &recv1_txid, recv1.vout).unwrap();
     assert_eq!(

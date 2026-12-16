@@ -363,6 +363,8 @@ td.mono { color: var(--muted); font-size: .84rem; }
 tr.coin-row { cursor: pointer; }
 tr.coin-row:hover td, tr.coin-row.open td { background: rgba(247,147,26,.04); }
 td.pv-cell { white-space: nowrap; }
+.key-mark { margin-left: .35rem; font-size: .7rem; color: var(--muted); border: 1px solid var(--line);
+            border-radius: 4px; padding: 0 .3rem; white-space: nowrap; }
 .nolvl { color: var(--muted); font-size: .8rem; }
 #coins-table thead th, #coins-table tbody td { padding-left: .5rem; padding-right: .5rem; }
 td.chev { width: 2.75rem; text-align: right; padding-top: 0; padding-bottom: 0; }
@@ -383,6 +385,10 @@ tr.coin-detail td { background: var(--panel); padding: .6rem .9rem .9rem; }
 .cd-addr { word-break: break-all; }
 .cd-notes .note { margin: .4rem 0 0; }
 .cd-notes .pv-list .pv-item:first-child { border-top: 0; }
+.cd-key { margin-top: .5rem; }
+.key-line { margin: 0 0 .1rem; color: var(--muted); }
+.key-line b { font-weight: 500; color: var(--ink); }
+.key-why { margin-left: 0; }
 .cd-acts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1.1rem; }
 /* the notes stay in view when the table scrolls sideways (phone width) */
 .coin-pv { position: sticky; left: .7rem; max-width: min(46rem, calc(100vw - 3.5rem));

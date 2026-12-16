@@ -33,12 +33,41 @@
   const ORIGIN_NAMES = { kyc: "KYC", non_kyc: "non-KYC", unknown: "Unknown" };
   const cdId = ref => `cd-${ref.replace(":", "-")}`;
   const pvcId = ref => `pvc-${ref.replace(":", "-")}`;
-  // The Privacy cell (pure): the chip of the coin's most serious note, or "No notes" (muted);
-  // empty while the coins' privacy isn't known.
+  // D66: whether a coin's public key is visible on the blockchain — a fact about the coin,
+  // apart from its privacy notes and level. The server sends the reason; the words are here.
+  const KEY_VISIBLE = {
+    taproot: {
+      mark: "Key visible",
+      line: "visible on the blockchain — a Taproot output carries its output key itself",
+      why: "A Taproot output holds its tweaked public key directly, not only a hash of it, so a public key is on the blockchain from the start. A public key on the chain is what an attack on elliptic-curve keys (such as Shor's algorithm on a quantum computer) would need; a key that is only hashed is not exposed that way.",
+    },
+    spent_from: {
+      mark: "Key visible",
+      line: "visible on the blockchain — a spend from this address has already shown it",
+      why: "A spend from this address is in your history: a single-key spend reveals the public key, and a script spend reveals the script. It is on the blockchain for anyone to read. A public key on the chain is what an attack on elliptic-curve keys (such as Shor's algorithm on a quantum computer) would need; a key that is only hashed is not exposed that way.",
+    },
+    revealed_by_next_spend: {
+      mark: "Key not yet visible",
+      line: "not visible yet — 2 or more of your unspent coins are at this address; the first spend from it shows the key for the coins left there, unless they are spent together",
+      why: "Only a hash of the key is on the blockchain so far. The first spend from this address will reveal the public key (or script) for the coins left there, unless they are spent together in that spend.",
+    },
+  };
+  const keyReason = c => {
+    const k = c?.key_visible;
+    return typeof k === "string" && hasOwn(KEY_VISIBLE, k) ? k : "";
+  };
+  // The neutral key-visibility marker on a coin's row (pure): "" when there is nothing to show.
+  function keyMark(c) {
+    const k = keyReason(c);
+    return k ? ` <span class="key-mark" data-key-visible="${esc(k)}">${esc(KEY_VISIBLE[k].mark)}</span>` : "";
+  }
+  // The Privacy cell (pure): the chip of the coin's most serious note, or "No notes" (muted),
+  // and the neutral key-visibility marker; empty while the coins' privacy isn't known.
   function pvCell(c) {
     if (!c) return "";
-    return hasOwn(LEVEL_NAMES, c.level) ? `<span class="pv-badge pv-${c.level}">${LEVEL_NAMES[c.level]}</span>`
+    const level = hasOwn(LEVEL_NAMES, c.level) ? `<span class="pv-badge pv-${c.level}">${LEVEL_NAMES[c.level]}</span>`
       : `<span class="nolvl">No notes</span>`;
+    return `${level}${keyMark(c)}`;
   }
   // The letter of coin `ref`'s group ("B"), or "" when it is linked to no other coin.
   function groupLetter(ref) {
@@ -110,6 +139,11 @@
     }
     const notes = !c ? `<p class="msg">${S.privacy.error ? "Privacy notes aren't available right now." : "Working out this coin's privacy…"}</p>`
       : coinNotesList(u, c, `cn-${ref.replace(":", "-")}`) || `<p class="nolvl">No notes</p>`;
+    const k = keyReason(c);
+    const key = k ? `<div class="cd-key">
+          <p class="key-line"><b>Public key:</b> ${esc(KEY_VISIBLE[k].line)}.</p>
+          <details class="pv-why key-why"><summary>Why?</summary><p>${esc(KEY_VISIBLE[k].why)}</p></details>
+        </div>` : "";
     const valid = coinRef(ref);
     const own = !!u.label && u.label.from === "coin";
     const acts = [S.hide ? "" : `<button type="button" class="btn-sm" data-label-act="edit" data-kind="output" data-ref="${esc(ref)}">${own ? "Edit label" : "Add label"}</button>`,
@@ -117,7 +151,7 @@
       valid ? `<a class="link" href="${esc(historyHref("coins", valid))}">Show history</a>` : ""].filter(Boolean).join("");
     return `<div class="cdetail">
         <dl class="cd-facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
-        <div class="cd-notes">${notes}${c ? `<p class="note">${PV_NOTE}</p>` : ""}</div>
+        <div class="cd-notes">${notes}${key}${c ? `<p class="note">${PV_NOTE}</p>` : ""}</div>
         <div class="cd-acts">${acts}</div>
       </div>`;
   }

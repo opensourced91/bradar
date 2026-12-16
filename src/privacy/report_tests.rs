@@ -298,6 +298,7 @@ fn coin(r: &str, origin: Origin, notes: &[(FindingKind, Level)]) -> CoinPrivacy 
         origin_default: false,
         origin_from: None,
         kyc_linked: false,
+        key_visible: None,
     }
 }
 

@@ -127,7 +127,7 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `heuristics.rs` — one `fn` per rule: `address_reuse`, `change_identifiable`, `coinjoin`, …
 - `history.rs` — the only SQL: `index`, `load`, `views`, `lightning_facts`.
 - `graph.rs` — `UnionFind`, `build` → `Graph`, `Link`, `LinkKind`.
-- `coins.rs` — `analyze_with` → `CoinPrivacy`, `CoinNote`.
+- `coins.rs` — `analyze_with` → `CoinPrivacy`, `CoinNote`, `KeyVisible`.
 - `groups.rs` — `build` → `GroupAnalysis`, `Group`, one-direction `ClosePair`, emitted `CloseInTime`.
 - `advice.rs` — `advice` → `Advice`, `AdviceKind`.
 - `fingerprint.rs` — `traits`, `profiles` → `WalletProfile`, `wallet_fingerprint`.
@@ -163,7 +163,7 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
   `toggleFold` — the long lists, D58; `msatText`; `satsAmt` — Lightning outside Activity), `router.js`
   (`parseHash`, `route`, `showTab`, `activityHref`), `overview.js`, `activity.js` (`FINDINGS`, `ioListHTML`,
   `lnTxRowHTML`, `waitingRowHTML`, `setTxSource` — the feed's Lightning rows, D58), `coins.js` (`coinRows`, `coinDetailHTML`,
-  `loadPrivacy`), `privacy-tab.js` (`privacyTabHTML`, `ADVICE`, `adviceIndex`), `coin-history.js`
+  `keyMark` — the key-visibility marker, D66, `loadPrivacy`), `privacy-tab.js` (`privacyTabHTML`, `ADVICE`, `adviceIndex`), `coin-history.js`
   (`historyHTML`, `treeHTML`, `forkColumns`, `setZoom` / `fitZoom` — the tree and its zoom, D58), `receive.js`, `labels.js`, `lightning.js` (`lightningHTML`, `lnPaymentsLineHTML`), `settings.js`
   (`sectionPayload`, `SECTION_IDS`, `openAsk` — the passphrase asked on Save), `live.js`
   (`connectEvents`, `planReload`, `pillModel`), `wire.js` (the event wiring, `window.BT`; closes the IIFE).

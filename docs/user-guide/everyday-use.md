@@ -353,7 +353,7 @@ dashboard never links out. Use **Copy transaction ID** and look it up in a tool 
 All your **coins** (unspent outputs — the pieces your balance is made of), across every
 wallet, in one table.
 
-![The Coins tab: Search labels, Wallet, Sort by and Privacy filters, and a table of coins — amount, label (own or "from transaction" / "from address"), wallet, age, status (Confirmed, Change, Spending, Pending), Privacy (a Note or Caution chip, or No notes) and a chevron at the end of each row; no links in the rows](../images/coins.png)
+![The Coins tab: Search labels, Wallet, Sort by and Privacy filters, and a table of coins — amount, label (own or "from transaction" / "from address"), wallet, age, status (Confirmed, Change, Spending, Pending), Privacy (a Note or Caution chip, or No notes, and the neutral Key visible marker where the coin's key is visible) and a chevron at the end of each row; no links in the rows](../images/coins.png)
 
 **What you see**
 
@@ -364,7 +364,7 @@ wallet, in one table.
 | **Wallet** | Which wallet holds it. |
 | **Age** | How long ago its block was mined, e.g. `14 days`, `5 months`; `—` while unconfirmed. |
 | **Status** | **Confirmed** (plus **Change** for a change coin: on the wallet's change chain **and** made by a payment of yours — a coin someone else sent to one of your change addresses isn't change) · **Pending** — incoming, still in the mempool, counted in the pending amount · **Spending** — a confirmed coin a pending transaction spends, still in your confirmed balance until that is mined. |
-| **Privacy** | The most serious of the coin's [privacy notes](#coin-privacy) — **Note**, **Caution** or **Exposed** — or *No notes*. |
+| **Privacy** | The most serious of the coin's [privacy notes](#coin-privacy) — **Note**, **Caution** or **Exposed** — or *No notes*, plus the neutral **Key visible** / **Key not yet visible** marker when the coin has [key visibility](#coin-privacy). |
 | *(last column)* | A chevron: the button that opens the coin. |
 
 **Open a coin** by clicking its row (or tab to its chevron and press Enter or Space); click
@@ -376,6 +376,8 @@ again to close it. One coin is open at a time. It shows:
 - its group, *Group B · linked with N other coins* (see below);
 - its [privacy notes](#coin-privacy), the three most serious first (**Show N more notes** opens
   the others), or *No notes*;
+- its **Public key** line when the key is visible or will be shown by the next spend, with
+  *Why?* (see [Coin privacy](#coin-privacy));
 - **Add label** (**Edit label** once the coin has its own label — an inherited one doesn't
   count), which labels the coin right in the table · **View transaction**, the transaction that
   created it in Activity · **Show history**, the coin's [history](privacy.md#history-of-a-coin).
@@ -393,7 +395,28 @@ What someone reading the blockchain could learn about **each coin you still hold
 on this device from your whole history — the same kind of notes as a transaction's
 [Privacy notes](#privacy-notes), seen from the coin.
 
-![Coins filtered to "Linked to KYC": a 0.00 347 000 change coin marked Caution, and a 0.00 060 000 coin labelled "Meetup again #nokyc" marked Exposed and opened: on the left its whole address, Path 0/14 · receive, Origin non-KYC, Received with its date and block, Linked "Group A · linked with 1 other coin"; on the right Exposed — "This address received 2 times…" with its Why? · What you can do opened, and Exposed — "This coin, marked non-KYC, is linked to 1 coin you marked KYC — an observer who knows those are yours can tie this one to you too."; under them Edit label, View transaction and Show history; below, a 0.00 001 500 coin of the Spending wallet with No notes](../images/coins-privacy.png)
+![Coins filtered to "Linked to KYC": a 0.00 347 000 change coin marked Caution, and a 0.00 060 000 coin labelled "Meetup again #nokyc" marked Exposed and opened: on the left its whole address, Path 0/14 · receive, Origin non-KYC, Received with its date and block, Linked "Group A · linked with 1 other coin"; on the right Exposed — "This address received 2 times…" with its Why? · What you can do opened, Exposed — "This coin, marked non-KYC, is linked to 1 coin you marked KYC — an observer who knows those are yours can tie this one to you too.", and Public key: visible on the blockchain — a spend from this address has already shown it, with its Why?; under them Edit label, View transaction and Show history; below, a 0.00 001 500 coin of the Spending wallet with No notes](../images/coins-privacy.png)
+
+**Visible public keys.** Whether a coin's public key is visible on the blockchain is a fact
+about the coin, apart from its privacy notes and level. A small neutral marker on the coin's
+row reads **Key visible** when a public key for it is on the chain, or **Key not yet visible**
+when two or more of your unspent coins are at an address not spent from yet; opening the coin
+gives the reason in one line (*Public key: …*) and the explanation behind *Why?*.
+
+- A **Taproot** output carries its output key in the output itself: **Key visible**.
+- A **P2PKH, P2WPKH, P2SH or P2WSH** output carries only a hash of the key or script. Its key
+  or script is on the chain once a spend from its address is in your history (stored or
+  pending): **Key visible**. With a single unspent coin at a never-spent address, only the
+  hash is there and there is no marker; with **two or more of your unspent coins** at that
+  address, the first spend shows the key or script for the coins left there, unless they are
+  spent together: **Key not yet visible**.
+- An output the app cannot read an address for (a bare public-key output, for example) shows
+  no marker and no line.
+- The app can't see a public key someone else derived from a shared xpub, nor what the
+  mempool shows others while a spend is pending.
+
+The [Privacy](privacy.md#privacy) tab's summary carries the total for coins whose key is
+visible.
 
 - **Open a coin** (above) to see its notes, each with **Why? · What you can do**.
 - A coin carries the notes of the transaction that created it **that are about that coin**:
