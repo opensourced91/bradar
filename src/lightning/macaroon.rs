@@ -84,8 +84,8 @@ pub const CALLS: [&str; 8] = [
 ];
 
 /// The command that bakes exactly the macaroon this app wants — **the one source**: the page
-/// (Settings → Node), the user guide and the decision record carry copies that a test
-/// compares with this constant ([`BAKE_COMMAND_UMBREL`] likewise).
+/// (Settings → Node), the user guide's Settings part and the decision record carry copies that
+/// a test compares with this constant ([`BAKE_COMMAND_UMBREL`] likewise).
 pub const BAKE_COMMAND: &str = "lncli bakemacaroon --save_to bradar.macaroon \
      uri:/lnrpc.Lightning/GetInfo uri:/lnrpc.Lightning/ListChannels \
      uri:/lnrpc.Lightning/PendingChannels uri:/lnrpc.Lightning/ClosedChannels \

@@ -103,3 +103,18 @@ targets, and the section separators dropped at part boundaries are different. Th
 because it is the one page a newcomer reads first and the page the other documents link to. The
 rejected alternative was one file with a table of contents: the length and the reading cost stay.
 The split lands before 0.1.0, so a link to a section names its part from the start.
+
+**2026-12-16 — the user guide in parts.** The split rule of 2026-12-12 applies to
+`docs/user-guide.md` too: it reached 1,966 lines (about 150 KB). It is now an entry page — the
+opening, the note that it only watches, "Start here" and Contents — and six parts under
+`docs/user-guide/`: `getting-started.md` (what you need, install and run, set up your vault,
+unlock, how the pieces fit together), `everyday-use.md` (the top bar, Overview, Activity, Coins,
+Receive, Labels), `privacy.md` (Privacy; what stays private — and what doesn't), `lightning.md`
+(Lightning), `settings.md` (Settings) and `maintenance.md` (staying in sync, locking and
+auto-lock, backup and restore, troubleshooting). Every moved section keeps its heading text and
+level and its `<a id>` anchors, so its anchor keeps its name in its part; only the part's title,
+the link back to the entry page, link and image targets, a directional word that pointed across
+a page break, and the section separators dropped at part boundaries are different. `#start-here`
+stays on the entry page because README links to it. The rejected alternatives were one long file
+(the length and reading cost stay) and rewriting the text (a move keeps every statement where
+it was).
