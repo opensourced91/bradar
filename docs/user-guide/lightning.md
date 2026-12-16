@@ -1,0 +1,104 @@
+# User guide: Lightning
+
+[The user guide](../user-guide.md) — the opening, Start here and the contents.
+
+## Lightning
+
+Your own Lightning node, **read-only**: its channels and balances, and your
+[payments and invoices](#lightning-payments), fetched over Tor about once a minute while the app
+is unlocked. The channels and balances are kept in memory only — the tab shows what your node
+said last; your payments, invoices and channel transactions are stored in the encrypted
+`history.db`, so [Activity](everyday-use.md#activity) lists them without asking your node each time. To connect
+one, see [Connect your Lightning node](settings.md#connect-your-lightning-node).
+
+![The Lightning tab: "Connected · block N · last contact a few seconds ago"; the node's card (name, key, version, network, active/inactive/pending channels, synced); Balance with Can send and Can receive in sats, a bar and the line "Payments and invoices → Activity"; three channels — the inactive one first, then by capacity — each with its peer, its capacity, a bar and Can send / Can receive (one private); Opening and closing with an opening channel and a force-closing one; Closed channels](../images/lightning.png)
+
+**What you see**
+
+- **The state** at the top:
+
+  | State | Meaning |
+  |---|---|
+  | **Connected · block N** | Your node answered and is in sync with the chain. *last contact …* says when. |
+  | **Syncing with the chain · block N** | Your node answered but is still catching up with the chain: its balances may be behind. |
+  | **Offline — retrying in …** | No answer (Tor, the node, the onion): the app retries by itself, sooner first, then every few minutes. The last data stays shown, with the reason. |
+  | **Macaroon refused** | Your node didn't accept the macaroon (e.g. it was deleted on the node), or it isn't one the app keeps. The text says why and how to bake a new one. |
+  | **No Lightning node connected** | Nothing to show yet: **Open Settings → Node**. |
+
+- **Your node** — its name (alias), key, version, network, how many channels are active,
+  inactive and pending, and whether it is synced with the chain and the network graph; then
+  *N privacy findings · see Privacy*, a link to [Your Lightning node](privacy.md#your-lightning-node).
+- **Balance** — **Can send** (outbound: your side of all your channels) and **Can receive**
+  (inbound: the other side), with a bar showing the split; channels still opening and payments
+  in flight are listed under it when there are any. Under it, *Payments and invoices →
+  Activity* leads to your payments and invoices in Activity; while the app copies your history
+  the first time, it says how far it is.
+- **Channels** — one row per open channel: the peer's name (or its shortened key), *private*
+  or *inactive* when so, the capacity, and a bar of your side (orange) against theirs. Inactive
+  channels come first, then the largest; beyond five, **Show N more channels** lists the rest.
+- **Opening and closing** — channels being opened or closed: what is yours, what is on its way
+  back on-chain, and for a force-close how many blocks until you can sweep it.
+- **Closed channels** — click to open: how each one was closed (*Closed together*,
+  *Force-closed by you* / *by the peer*, …), at which block, and what came back to you.
+
+**Lightning amounts are in sats**, here and on Overview's Lightning card, whatever the BTC /
+sats switch says — Lightning works in sats (and fractions of a sat). Only
+[Activity](everyday-use.md#activity) follows the switch for Lightning, so its amount column has one unit.
+
+**Hide amounts** masks every Lightning amount, on this tab and on Overview, and hides the bars (they show how your funds are split):
+
+![The Lightning tab with Hide amounts on: every amount, fee and memo is dots and the bars are gone; peers, states and counts stay](../images/lightning-hidden.png)
+
+> [!NOTE]
+> A macaroon may allow fewer than the eight reads (see [Connect your Lightning node](settings.md#connect-your-lightning-node)):
+> a section whose read isn't allowed says *Your macaroon doesn't allow …, so this isn't shown.*
+
+<a id="lightning-payments"></a>
+
+### Lightning payments
+
+What your node sent and received is listed in [Activity](everyday-use.md#activity), with your on-chain
+transactions — **Lightning** in the filter shows them alone. The Lightning tab's Balance links
+there (*Payments and invoices → Activity*).
+
+![Activity with Lightning chosen in All · On-chain · Lightning: Pending, an invoice "Invoice 43 — design work" waiting to be paid, with when it expires; "1 failed Lightning payment · hide"; then November 2026: a payment sent, In flight; a keysend payment received; a payment to yourself with its memo and its fee in sats; payments sent to a shortened node key and to peer-alpha, each with its fee; a received invoice "Coffee beans — November"; a failed payment, muted and unsigned — every amount in BTC, a fraction of a sat as one more group (−0.00 120 500 250 BTC)](../images/activity-lightning.png)
+
+- **Received** (green, `+`) — an invoice of yours that was paid: its description (the *memo*
+  you gave it), or **Keysend** when someone paid without an invoice.
+- **Sent** (`−`) — a payment you made: the amount the payee got, the **fee** you paid for the
+  route under it, and the node it went to — your channel peer's name when it is one, else its
+  shortened key. A payment still on its way says **In flight** until it succeeds or fails.
+- **To yourself** — a payment from your node to one of your own invoices (for example to move
+  funds between your channels): one row, with your invoice's memo; only the fee is a cost.
+- **Amounts follow the BTC / sats switch**, like every amount in Activity (the Lightning tab
+  itself is always in sats): a payment with a
+  fraction of a sat shows it as three more decimals — `0.00 001 234 567 BTC`, `1,234.567 sats`.
+  Fees stay in sats.
+- **Failed payments are hidden.** *N failed Lightning payments · show* lists them (muted, no
+  sign: no money moved); **hide** hides them again.
+- **Waiting to be paid** — your invoices nobody has paid yet, in the **Pending** group, with
+  when each expires. An invoice your node has discarded after cancellation leaves this group.
+- **Hide amounts** masks every amount and fee, and the memos too (like your labels).
+
+**What isn't shown**
+
+- **Labels** — Lightning payments can't be labelled.
+- **Routing income** — fees your node earns forwarding other people's payments.
+- **What you paid for**, for a payment you sent: the description is in the payee's invoice,
+  which the app doesn't read; it shows the node the payment went to instead.
+
+**The first time** the app copies your whole history, a page at a time:
+*Loading your history from your node… N payments and M invoices so far* — with many payments
+over Tor it can take a few minutes. Locking pauses it; at the next unlock it resumes from the
+progress stored in `history.db`. Then new and still-open ones are read. The latest canceled
+invoice is checked too, so a payment to a different invoice that reuses
+its number is included. The newest 100,000 payments and 100,000 invoices are kept; beyond that the
+Lightning tab says older ones aren't shown.
+
+**A macaroon for the channel reads only** (the first five calls, without `ListPayments` and
+`ListInvoices`) keeps working for the channels and balances; Activity then says
+*Your macaroon doesn't allow ListPayments and ListInvoices* and shows the command. To see your
+payments, bake a new macaroon with the eight calls
+([Connect your Lightning node](settings.md#connect-your-lightning-node)), then in Settings → Node (Lightning →
+**Change**) add it (file or hex), **Save Lightning node** and confirm with your passphrase — the
+address and certificate stay as they are.

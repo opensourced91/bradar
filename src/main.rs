@@ -7,7 +7,7 @@
 //! the router ([`server`]) and binds it to `127.0.0.1:<port>` (loopback only, D14; port 3000
 //! unless `--port` says otherwise). The session state and every route live in `server/`. See
 //! `docs/code-map.md` for where each thing is, `docs/architecture.md` and its parts for the
-//! routes and the data flow, and `docs/user-guide.md` for how to use the app.
+//! routes and the data flow, and `docs/user-guide.md` and its parts for how to use the app.
 
 mod chain;
 mod cli;

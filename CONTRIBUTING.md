@@ -109,7 +109,7 @@ that its home says it; if not, move it there, never delete a fact.
 | a diagram of one module | that module's header (the docs link to it) |
 | a cross-module flow, a route, a threat, data at rest, a bound | `docs/architecture.md` (the entry page) or its part under `docs/architecture/` (an overview, no per-item lists) |
 | a file or named item added, moved or renamed | `docs/code-map.md`: every name in it must exist |
-| something a user can notice | `docs/user-guide.md` (and `README.md` if it is in its overview) |
+| something a user can notice | `docs/user-guide.md` (the entry page) or its part under `docs/user-guide/` (and `README.md` if it is in its overview) |
 | a design choice and its alternatives | `docs/adr/`: a dated `## Amendments` entry in the ADR that decided it, or a new ADR (the next free number) for a new decision; the rules are in `docs/adr/README.md` |
 
 Rules for the user-facing text (user guide, README, the page):

@@ -60,7 +60,8 @@ The [user guide](docs/user-guide.md#start-here) walks through each step with scr
 ## Documentation
 
 - **[User guide](docs/user-guide.md)** — setup, every tab with screenshots, labels, settings,
-  sync and the status pill, locking, backup and restore, privacy, troubleshooting.
+  sync and the status pill, locking, backup and restore, privacy, troubleshooting — in an entry
+  page and its parts.
 - **[Architecture](docs/architecture.md)** — how the pieces fit, in an entry page and its
   parts: routes, data at rest, the live engine, the security model, labels, testing.
 - **[Code map](docs/code-map.md)** — where each thing is in the code, and where to start for a

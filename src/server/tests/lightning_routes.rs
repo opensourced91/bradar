@@ -1460,12 +1460,15 @@ async fn channel_transactions_are_tagged_across_activity_and_coin_history() {
 
 /// The bake commands have one source (`macaroon::BAKE_COMMAND`, `BAKE_COMMAND_UMBREL`):
 /// the page's copies (Settings → Node, read again by Activity's macaroon note), the user
-/// guide's and the decision record's match it.
+/// guide's Settings part and the decision record's match it.
 #[test]
 fn the_page_shows_the_bake_commands_of_the_one_source() {
     use lightning::macaroon::{BAKE_COMMAND, BAKE_COMMAND_UMBREL};
     for (name, doc) in [
-        ("user-guide.md", include_str!("../../../docs/user-guide.md")),
+        (
+            "user-guide/settings.md",
+            include_str!("../../../docs/user-guide/settings.md"),
+        ),
         (
             "0060-name-b-radar.md",
             include_str!("../../../docs/adr/0060-name-b-radar.md"),
