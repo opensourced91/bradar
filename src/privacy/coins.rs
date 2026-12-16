@@ -13,10 +13,15 @@
 //!   origin is unknown, nothing if it is KYC itself — the origin from a label tag, else its
 //!   wallet's default ([`HistoryIndex::coin_origin`]);
 //! - its **level** (the most serious note; `None` without notes), the other unspent coins of
-//!   its group (`linked`), its effective origin, and whether its group holds a KYC coin.
+//!   its group (`linked`), its effective origin, and whether its group holds a KYC coin;
+//! - whether its **public key is visible on the blockchain** (D66) — a separate fact, not a
+//!   privacy note and never part of its level: a Taproot output key is always in the output; a
+//!   hashed address (`P2pkh`, `P2wpkh`, `P2sh`, `P2wsh`) shows its key or script if a spend from
+//!   it is in your history (stored or pending), or will show it on the next spend when two or
+//!   more of your unspent coins sit at that never-spent address.
 
 use super::graph::Graph;
-use super::{FindingKind, HistoryIndex, HistoryTx, Level, Settings};
+use super::{Coin, FindingKind, HistoryIndex, HistoryTx, Level, ScriptType, Settings};
 use crate::labels::{Origin, OriginFrom, outpoint_ref};
 use serde::Serialize;
 use std::cmp::Reverse;
@@ -37,9 +42,26 @@ pub struct CoinNote {
     pub level: Level,
 }
 
+/// Whether a coin's public key is visible on the blockchain, and why (D66). A fact about the
+/// coin, separate from its privacy notes and `level`; serialized as one of the reasons
+/// `"taproot"`, `"spent_from"` or `"revealed_by_next_spend"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyVisible {
+    /// The output key is in the Taproot output itself.
+    Taproot,
+    /// A spend from its address is in your history (stored or pending): the spend shows the key
+    /// or script.
+    SpentFrom,
+    /// Two or more unspent coins sit at a never-spent address: the first spend from it shows the
+    /// key or script for the coins left there, unless they are spent together.
+    RevealedByNextSpend,
+}
+
 /// The privacy of one unspent coin. Serialized e.g. `{"txid": "…", "vout": 1, "level":
 /// "caution", "notes": [{"kind": "peel_chain", "length": 3, "level": "caution"}], "linked":
-/// ["…:0"], "origin": "unknown", "origin_default": false, "kyc_linked": false}`.
+/// ["…:0"], "origin": "unknown", "origin_default": false, "kyc_linked": false,
+/// "key_visible": "taproot"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoinPrivacy {
     /// The tx that created the coin.
@@ -62,6 +84,9 @@ pub struct CoinPrivacy {
     pub origin_from: Option<OriginFrom>,
     /// Its group holds a coin tagged KYC (spent or not — this coin included).
     pub kyc_linked: bool,
+    /// Whether its public key is visible on the blockchain, and why (D66); `None` when only its
+    /// hash is on the chain, or its address type is unknown. A fact apart from `level`.
+    pub key_visible: Option<KeyVisible>,
 }
 
 /// The kinds of a creating tx's findings that a coin inherits when they point at its output.
@@ -159,6 +184,28 @@ pub fn analyze_with(
         }
     }
 
+    // D66: the addresses spent from in your history (one pass over the inputs, only yours) and
+    // how many unspent coins sit at each address — the data for `key_visible`. Borrowed from
+    // the history rows, no copy, one linear pass. `HistoryIndex::receives` counts every received
+    // coin (spent or not), so the unspent count comes from `coins`, not from it.
+    let mut spent_from: HashSet<&str> = HashSet::new();
+    for tx in txs {
+        for input in &tx.view.inputs {
+            if input.owned.is_some()
+                && let Some(address) = input.address
+            {
+                spent_from.insert(address);
+            }
+        }
+    }
+    let mut unspent_at: HashMap<&str, u32> = HashMap::new();
+    for &(t, o) in coins {
+        if let Some(address) = txs[t].view.outputs[o].address {
+            let n = unspent_at.entry(address).or_default();
+            *n = n.saturating_add(1);
+        }
+    }
+
     // The creating txs' findings, once per tx.
     let mut findings: HashMap<usize, Vec<super::Finding>> = HashMap::new();
     coins
@@ -187,6 +234,7 @@ pub fn analyze_with(
                 .and_then(|g| members.get(&g))
                 .map(|m| m.iter().filter(|c| **c != own).cloned().collect())
                 .unwrap_or_default();
+            let key_visible = key_visible(out, &spent_from, &unspent_at);
             CoinPrivacy {
                 txid: tx.txid.to_string(),
                 vout: out.n,
@@ -197,9 +245,34 @@ pub fn analyze_with(
                 origin_default: origin.wallet_default,
                 origin_from: origin.tag_from,
                 kyc_linked: kyc > 0,
+                key_visible,
             }
         })
         .collect()
+}
+
+/// Whether an unspent coin's public key is visible on the blockchain, and why (D66): a Taproot
+/// output key is in the output itself; a hashed address is visible when a spend from it is in
+/// your history, or will be shown by the next spend when two or more unspent coins sit there.
+fn key_visible(
+    out: &Coin<'_>,
+    spent_from: &HashSet<&str>,
+    unspent_at: &HashMap<&str, u32>,
+) -> Option<KeyVisible> {
+    match out.script {
+        ScriptType::P2tr => Some(KeyVisible::Taproot),
+        ScriptType::P2pkh | ScriptType::P2wpkh | ScriptType::P2sh | ScriptType::P2wsh => {
+            let address = out.address?;
+            if spent_from.contains(address) {
+                Some(KeyVisible::SpentFrom)
+            } else if unspent_at.get(address).copied().unwrap_or(0) >= 2 {
+                Some(KeyVisible::RevealedByNextSpend)
+            } else {
+                None
+            }
+        }
+        ScriptType::Unknown => None,
+    }
 }
 
 /// The peel-chain note of a coin, from [`PEEL_CHAIN_MIN`] payments in a row.

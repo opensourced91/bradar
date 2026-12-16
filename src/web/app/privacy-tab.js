@@ -123,6 +123,13 @@
     const named = held.filter(g => g.letter).length;
     const loose = held.filter(g => !g.letter).length;
     const t = summaryText(counts, named, loose);
+    const visible = list.filter(x => {
+      const k = keyReason(x.c);
+      return k === "taproot" || k === "spent_from";
+    });
+    const keyLine = visible.length
+      ? `<p class="lead" id="pv-key">${coinCount(visible.length)} (${amt(sumValue(visible))}) ${plural2(visible.length, "has its", "have their")} public key visible on the blockchain.</p>`
+      : "";
     const said = new Set(advice.flatMap(a => mixedIn(a)));
     const mixes = groups.filter((g, i) => g.coins.length && g.kyc === true && g.non_kyc === true && !said.has(i)).map(g => {
       const x = all.get(g.coins[0]);
@@ -132,7 +139,7 @@
     return `<section class="card pv-summary" aria-labelledby="h-pv-sum">
       <h2 id="h-pv-sum">Summary</h2>
       <p class="lead">${t.levels}</p>
-      <p class="lead">${t.groups}</p>${mixes}${levelBarHTML(list)}${nextSpendLineHTML(S.privacy.nextSpend)}</section>`;
+      <p class="lead">${t.groups}</p>${keyLine}${mixes}${levelBarHTML(list)}${nextSpendLineHTML(S.privacy.nextSpend)}</section>`;
   }
   // The quiet line on the next-spend checks (pure): how many payments aren't checked yet, or
   // that checking is off. Nothing while every payment is checked.

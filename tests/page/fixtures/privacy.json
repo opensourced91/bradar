@@ -16,7 +16,8 @@
    "linked": [],
    "origin": "non_kyc",
    "origin_default": false,
-   "kyc_linked": false
+   "kyc_linked": false,
+   "key_visible": "spent_from"
   },
   {
    "txid": "47d916cdd2a5ce8feacc4baa7d147f234d879e7a49376606322893684b59027f",
@@ -34,7 +35,8 @@
    ],
    "origin": "non_kyc",
    "origin_default": false,
-   "kyc_linked": true
+   "kyc_linked": true,
+   "key_visible": null
   },
   {
    "txid": "a419074ae9f572b3d38ec03c244b0f6470e7db33ecae91da3d0fb8680fd12d6b",
@@ -52,7 +54,8 @@
    ],
    "origin": "unknown",
    "origin_default": false,
-   "kyc_linked": true
+   "kyc_linked": true,
+   "key_visible": "revealed_by_next_spend"
   },
   {
    "txid": "4251cae03e163baddea07aca368a9f1f86eb4db22ca10d2c9dd79d7be7978ee2",
@@ -64,7 +67,8 @@
    ],
    "origin": "unknown",
    "origin_default": false,
-   "kyc_linked": false
+   "kyc_linked": false,
+   "key_visible": null
   },
   {
    "txid": "4415e2e000e586dde0bdc425c99d3930841a1e7c87a413ce8060fcde2789f186",
@@ -76,7 +80,8 @@
    ],
    "origin": "unknown",
    "origin_default": false,
-   "kyc_linked": false
+   "kyc_linked": false,
+   "key_visible": null
   },
   {
    "txid": "3080eb65be51333885ca67f4f4b7b6fbcd2aa94cdc594d86b124043d04ffa879",
@@ -86,7 +91,8 @@
    "linked": [],
    "origin": "kyc",
    "origin_default": true,
-   "kyc_linked": true
+   "kyc_linked": true,
+   "key_visible": "taproot"
   },
   {
    "txid": "43876f4834179c6b22c7be0a93bf4e2642346cc28435dfc6b37fdeb2e809ae71",
@@ -110,7 +116,8 @@
    "linked": [],
    "origin": "unknown",
    "origin_default": false,
-   "kyc_linked": false
+   "kyc_linked": false,
+   "key_visible": null
   }
  ],
  "groups": [

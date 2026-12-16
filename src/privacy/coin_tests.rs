@@ -3,7 +3,7 @@
 //! the KYC + non-KYC merge finding, unknowns, the unspent set, the JSON shape — and the whole
 //! pipeline from a real (temporary) store.
 
-use super::coins::{self, CoinPrivacy, PEEL_CHAIN_MIN};
+use super::coins::{self, CoinPrivacy, KeyVisible, PEEL_CHAIN_MIN};
 use super::graph::{self, Graph};
 use super::tests::{EXT, MINE, MY_CHANGE, W, Who, addr, settings};
 use super::*;
@@ -811,6 +811,7 @@ fn a_coin_serializes_with_its_notes_level_links_and_origin() {
         origin_default: true,
         origin_from: None,
         kyc_linked: true,
+        key_visible: Some(KeyVisible::Taproot),
     };
     assert_eq!(
         serde_json::to_value(&c).unwrap(),
@@ -819,7 +820,8 @@ fn a_coin_serializes_with_its_notes_level_links_and_origin() {
                          {"kind": "peel_chain", "length": 4, "whole_fee_rates": false,
                           "level": "caution"}],
                "linked": [format!("{}:0", "cd".repeat(32))],
-               "origin": "non_kyc", "origin_default": true, "kyc_linked": true})
+               "origin": "non_kyc", "origin_default": true, "kyc_linked": true,
+               "key_visible": "taproot"})
     );
     // D44: whose label decided the origin, when a tag did.
     let tagged = CoinPrivacy {
@@ -842,9 +844,116 @@ fn a_coin_serializes_with_its_notes_level_links_and_origin() {
         linked: vec![],
         origin: Origin::Unknown,
         kyc_linked: false,
+        key_visible: None,
         ..c
     };
-    assert_eq!(serde_json::to_value(&quiet).unwrap()["level"], json!(null));
+    let quiet_json = serde_json::to_value(&quiet).unwrap();
+    assert_eq!(quiet_json["level"], json!(null));
+    assert_eq!(quiet_json["key_visible"], json!(null));
+}
+
+// ---------- visible public keys (D66) ----------
+
+/// A coin's `key_visible` JSON value (`null` when none).
+fn key_visible(r: &[CoinPrivacy], outpoint: &str) -> serde_json::Value {
+    serde_json::to_value(coin(r, outpoint)).unwrap()["key_visible"].clone()
+}
+
+#[test]
+fn public_key_visibility_follows_the_script_type_and_spends() {
+    // Taproot: the output key is in the output itself.
+    let tr = funding(1, 50_000, &addr('t', 1));
+    let r = report(std::slice::from_ref(&tr), &LabelIndex::default());
+    assert_eq!(key_visible(&r, &tr.at(0)), json!("taproot"));
+
+    // Every hashed kind: a single never-spent coin has no visible public key.
+    for (tag, kind) in [(2, 'w'), (3, 'l'), (4, 'h'), (5, 's')] {
+        let a = addr(kind, tag);
+        let fund = funding(tag, 50_000, &a);
+        let r = report(std::slice::from_ref(&fund), &LabelIndex::default());
+        assert_eq!(
+            key_visible(&r, &fund.at(0)),
+            json!(null),
+            "{kind}: never spent, only a hash"
+        );
+    }
+
+    // Once the address has been an input of a stored tx, its key or script is visible.
+    for (tag, kind) in [(10, 'w'), (11, 'l'), (12, 'h'), (13, 's')] {
+        let a = addr(kind, tag);
+        let first = funding(tag, 30_000, &a);
+        let spend = tx(tag + 1)
+            .spend(&first, 0)
+            .out(29_000, Some(addr('w', 0xaa)), EXT);
+        let later = funding(tag + 2, 20_000, &a);
+        let r = report(&[first, spend, later.clone()], &LabelIndex::default());
+        assert_eq!(
+            key_visible(&r, &later.at(0)),
+            json!("spent_from"),
+            "{kind}: an earlier spend from the address"
+        );
+    }
+}
+
+#[test]
+fn a_pending_spend_and_coins_at_one_address_show_the_key_rule() {
+    // Two unspent P2WPKH coins at a never-spent address: the next spend shows the key for
+    // the coins left there, unless they are spent together.
+    let a = addr('w', 20);
+    let first = funding(1, 30_000, &a);
+    let second = funding(2, 20_000, &a);
+    let r = report(&[first.clone(), second.clone()], &LabelIndex::default());
+    assert_eq!(
+        key_visible(&r, &first.at(0)),
+        json!("revealed_by_next_spend")
+    );
+    assert_eq!(
+        key_visible(&r, &second.at(0)),
+        json!("revealed_by_next_spend")
+    );
+
+    // One is spent by a pending tx: the one left at the address is spent_from.
+    let pending = tx(3)
+        .spend(&first, 0)
+        .out(29_000, Some(addr('w', 0xbb)), EXT)
+        .pending();
+    let r = report(&[first, second.clone(), pending], &LabelIndex::default());
+    assert_eq!(
+        key_visible(&r, &second.at(0)),
+        json!("spent_from"),
+        "a pending spend reveals the key for the coin left"
+    );
+
+    // A single coin at an address with a pending spend is spent_from too.
+    let lone = funding(4, 15_000, &addr('w', 21));
+    let spend = tx(5)
+        .spend(&lone, 0)
+        .out(14_000, Some(addr('w', 0xbc)), EXT)
+        .pending();
+    let r = report(&[lone.clone(), spend], &LabelIndex::default());
+    assert_eq!(key_visible(&r, &lone.at(0)), json!("spent_from"));
+}
+
+#[test]
+fn an_unknown_output_type_shows_no_key_visibility() {
+    let no_address = tx(1).foreign(Some(9_000)).out(8_000, None, MINE);
+    let r = report(std::slice::from_ref(&no_address), &LabelIndex::default());
+    assert_eq!(key_visible(&r, &no_address.at(0)), json!(null));
+}
+
+#[test]
+fn visible_key_does_not_change_a_coins_level_or_notes() {
+    // A tiny incoming coin is Dust (Caution) whether its key is visible (Taproot) or hashed.
+    let tr = funding(1, 500, &addr('t', 1));
+    let wit = funding(2, 500, &addr('w', 2));
+    let r = report(&[tr.clone(), wit.clone()], &LabelIndex::default());
+    let a = coin(&r, &tr.at(0));
+    let b = coin(&r, &wit.at(0));
+    assert_eq!(key_visible(&r, &tr.at(0)), json!("taproot"));
+    assert_eq!(key_visible(&r, &wit.at(0)), json!(null));
+    assert_eq!(a.level, Some(Level::Caution));
+    assert_eq!(note_kinds(a), [&FindingKind::Dust { value: 500 }]);
+    assert_eq!((a.level, note_kinds(a)), (b.level, note_kinds(b)));
 }
 
 // ---------- the whole pipeline, from a real store ----------

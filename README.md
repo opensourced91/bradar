@@ -46,8 +46,9 @@ The [user guide](docs/user-guide.md#start-here) walks through each step with scr
   export and import, encrypted with your passphrase or plain for Sparrow and other wallets.
 - **Privacy notes** per transaction: what a chain observer could learn — address reuse, merged
   coins, identifiable change, dust, coinjoins — with what to do in your signing wallet; and
-  **per coin**: which of your coins an observer could link, peel chains, and links to coins you
-  tagged `#kyc` / `#nokyc` in their labels; a **Privacy tab** shows your coins as the groups an
+  **per coin**: which of your coins an observer could link, peel chains, links to coins you
+  tagged `#kyc` / `#nokyc` in their labels, and whether its public key is visible on the
+  blockchain; a **Privacy tab** shows your coins as the groups an
   observer could link, why each two are linked, and what to avoid when you spend; and each
   coin's **history** traces the transactions it came through, the notes each one added and the
   privacy a coinjoin gained. Worked out locally; the only questions it asks — how the payments
