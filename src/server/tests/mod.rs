@@ -1,6 +1,6 @@
 //! The HTTP layer's tests, by area (one file each); this file holds the helpers they share.
 
-use super::routes::{activity::*, config::*, lightning::*, privacy::*, receive::*};
+use super::routes::{activity::*, config::*, privacy::*, receive::*};
 use super::{assets::*, blocking::*, events::*, gate::*, session::*, *};
 use crate::storage::paths::Paths;
 use crate::util::locked;

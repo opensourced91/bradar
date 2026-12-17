@@ -27,8 +27,8 @@ fn a_long_chain_flattens_after_one_find() {
     for _ in 0..n {
         uf.add();
     }
-    for x in 1..n {
-        uf.parent[x] = x - 1;
+    for (x, parent) in uf.parent.iter_mut().enumerate().skip(1) {
+        *parent = x - 1;
     }
     assert_eq!(uf.find(n - 1), 0);
     assert!(

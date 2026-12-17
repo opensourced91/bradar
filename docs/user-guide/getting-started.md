@@ -16,7 +16,7 @@ You bring your own infrastructure — that is the point:
   start it: it listens on `127.0.0.1:9050`), or Tor Browser, whose proxy is `127.0.0.1:9150`
   while the browser is open.
 - [ ] **macOS or Linux.** Other systems aren't supported.
-- [ ] **Rust 1.89 or newer** — install it with [rustup](https://rustup.rs) — and **a C
+- [ ] **Rust 1.95 or newer** — install it with [rustup](https://rustup.rs) — and **a C
   toolchain**: the build compiles the encrypted database engine (SQLCipher and OpenSSL) from
   source. On macOS run `xcode-select --install`; on Debian/Ubuntu install `build-essential`
   and `perl`.

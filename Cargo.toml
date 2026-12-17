@@ -2,8 +2,9 @@
 name = "bradar"
 version = "0.1.0"
 edition = "2024"
-# `std::fs::File::try_lock` (the single-instance lock, D44) is stable since 1.89.
-rust-version = "1.89"
+# `AtomicUsize::try_update` (`take_one`, D30) is stable since 1.95; `std::fs::File::try_lock`
+# (the single-instance lock, D44) needs only 1.89.
+rust-version = "1.95"
 license = "AGPL-3.0-or-later"
 
 [dependencies]
