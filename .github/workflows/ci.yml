@@ -20,7 +20,9 @@ jobs:
   gates:
     name: Gates (macOS)
     if: github.event.repository.private == false
-    runs-on: macos-latest
+    # Pinned to a versioned Intel image: arm64 runners (`macos-latest` and `macos-15`) were not
+    # acquired by a hosted runner; see D65.
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - name: Check out the repository
