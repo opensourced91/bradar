@@ -128,7 +128,7 @@ impl Drop for StreamSlot {
 /// squeeze past the limit.
 fn take_one(count: &AtomicUsize, max: usize) -> bool {
     count
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
             (n < max).then_some(n + 1)
         })
         .is_ok()

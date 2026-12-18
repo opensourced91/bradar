@@ -86,3 +86,9 @@ an existing vault before parsing, and validation runs on the blocking pool. A co
 accepts up to 2^22, and the next save rewrites them at 2^18. A failed vault write deletes nothing,
 and a failed purge is finished by the next unlock's reconcile. The app assumes a single-user
 machine: another account could impersonate the Tor proxy or the dashboard's port.
+
+## Amendments
+
+- **2026-12-18 — the minimum Rust is 1.95.** `AtomicUsize::try_update` (`take_one`) is stable
+  since 1.95, and `fetch_update` is deprecated since 1.99; the single-instance lock's
+  `File::try_lock` still needs only 1.89. `rust-version` is 1.95.

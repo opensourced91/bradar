@@ -9,7 +9,7 @@ through your own Electrum server over Tor, and leaks nothing.
 
 You need your own Bitcoin node with an Electrum server (e.g. Fulcrum) reachable as a **v3 Tor
 onion service**, Tor running on this machine (the Tor service on `127.0.0.1:9050`, or Tor
-Browser on `127.0.0.1:9150` while it is open), **macOS or Linux**, **Rust 1.89+**
+Browser on `127.0.0.1:9150` while it is open), **macOS or Linux**, **Rust 1.95+**
 ([rustup](https://rustup.rs)) and a C toolchain (macOS: `xcode-select --install`;
 Debian/Ubuntu: `build-essential perl`) — the build compiles SQLCipher and OpenSSL.
 
