@@ -1540,6 +1540,50 @@ fn a_second_rescan_waits_for_the_first() {
     assert!(engine.stop(Duration::from_secs(5)));
 }
 
+// A caller woken by a rescan's reply can ask for the next rescan at once. The hook pauses the
+// worker right after the waiting replies are sent, so the next rescan is asked before the
+// worker gets any further — the gap where the old order still had the single-flight flag set.
+#[test]
+fn a_rescan_right_after_a_reply_is_accepted_at_once() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let path = TempPath::db("live_rescan_after_reply");
+    let db = open_db(&path);
+    let (reached_tx, reached) = mpsc::channel();
+    let (release_tx, release) = mpsc::channel();
+    let hook = Arc::new(RescanReplyHook {
+        armed: AtomicBool::new(false),
+        reached: reached_tx,
+        release: Mutex::new(release),
+    });
+    let engine = Engine::start_with(
+        config(&node),
+        Arc::clone(&db),
+        Timing {
+            rescan_reply_hook: Some(Arc::clone(&hook)),
+            ..timing()
+        },
+    );
+    live(&engine);
+    hook.armed.store(true, Ordering::SeqCst);
+    let first = engine.rescan().unwrap();
+    reached.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(first.recv_timeout(Duration::from_secs(20)).unwrap(), Ok(()));
+    let second = engine.rescan();
+    release_tx.send(()).unwrap();
+    assert!(
+        second.is_some(),
+        "a rescan asked right after the reply was refused"
+    );
+    assert_eq!(
+        second
+            .unwrap()
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap(),
+        Ok(())
+    );
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
 #[test]
 fn a_failed_rescan_send_does_not_latch_the_flag() {
     let (commands, inbox) = mpsc::channel();

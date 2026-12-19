@@ -16,12 +16,25 @@ impl Worker {
         }
     }
 
-    /// Answer every waiting rescan, and accept new ones again.
+    /// Answer every waiting rescan, and accept new ones again. The single-flight flag
+    /// (`rescanning`) is cleared *before* the replies are sent, so a caller woken by its reply
+    /// can start the next rescan at once. That next rescan is queued as a new request behind
+    /// the drained ones, and its own `Engine::rescan` sets the flag again, so a second request
+    /// while one is unanswered is still refused.
     pub(super) fn reply_rescans(&mut self, outcome: Result<(), String>) {
+        self.rescanning.store(false, Ordering::SeqCst);
         for reply in self.rescans.drain(..) {
             let _ = reply.send(outcome.clone());
         }
-        self.rescanning.store(false, Ordering::SeqCst);
+        #[cfg(test)]
+        if let Some(hook) = &self.timing.rescan_reply_hook
+            && hook.armed.swap(false, Ordering::SeqCst)
+        {
+            let _ = hook.reached.send(());
+            if let Ok(release) = hook.release.lock() {
+                let _ = release.recv_timeout(Duration::from_secs(10));
+            }
+        }
     }
 
     /// Take in one command: Stop ends everything; a Rescan is queued.
