@@ -98,5 +98,8 @@ group names, diagram and advice are out of scope for this decision.
   automatically*, worded without names (an unknown rate is not whole). The Caution still starts at
   3 payments.
 - **2026-12-19 — D67 adds named sources.** A tag can name its source (`#kyc:<name>`). A tagged
-  payment that spends your coins is a deposit: it links the coins spent, and its change inherits
-  the tag only when the transaction has exactly two outputs.
+  transaction that spends your coins **and has an output that isn't yours** is a deposit, unless it
+  is a coinjoin: it links the coins spent, and its change inherits the transaction's tag only when
+  the transaction has exactly two outputs. This holds for plain `#kyc` and existing labels too. A
+  tag on the coin or its address still decides, and a transaction that pays only yourself keeps the
+  inheritance above.

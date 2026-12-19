@@ -68,7 +68,7 @@ general left keeps its file, status `Superseded`, with one neutral paragraph (D4
 | [D38](0038-pre-release-compatibility.md) | Pre-release compatibility: upgrade only from the previous version; refuse older data unchanged | active |
 | [D39](0039-privacy-thresholds.md) | Per-transaction privacy thresholds and the rule for change: only when the observer would be right | revised by D52 |
 | [D40](0040-per-coin-privacy.md) | Per-coin privacy: notes, links an observer would make, origin tags in labels, an endpoint of its own | revised by D41, D52, D67 |
-| [D41](0041-privacy-tab.md) | Privacy tab: groups named by their oldest coin, why coins are linked, advice as data, one endpoint | revised by D52 |
+| [D41](0041-privacy-tab.md) | Privacy tab: groups named by their oldest coin, why coins are linked, advice as data, one endpoint | revised by D52, D67 |
 | [D42](0042-coin-history.md) | A coin's history: the largest coin as the main line, branches not followed, 50 steps, an arena | revised by D58 |
 | [D43](0043-wallet-fingerprinting.md) | Wallet fingerprinting: own spends only, traits not names, schema v9 filled by a rescan, not a fill-in | revised by D44, D52 |
 | [D44](0044-hardening.md) | Hardening: a second credential next to the cookie, one instance per data folder, a pinned vault cost, the vault written before the purge | active |

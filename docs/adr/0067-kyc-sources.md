@@ -22,8 +22,9 @@ examples use made-up names.
   one adds nothing.
 - An invalid name (`#kyc:`, too long, another character) counts as plain `#kyc`, so a typing
   mistake never hides a link.
-- D40's other rules stand: the first label that carries a tag decides (coin, address,
-  transaction, wallet default), and KYC and non-KYC tags in one label give *unknown*.
+- D40's other rules stand: the first label that carries a tag decides (coin, then address, then
+  transaction); with no tag in any of them, the wallet's default origin applies. KYC and non-KYC
+  tags in one label give *unknown*.
 - The label editor shows an optional **Source** field when KYC is chosen, suggests the names
   already used, and leaves the rest of the label as written.
 - A wallet's default origin can name a source too: a new optional field beside `Wallet.origin` in
@@ -45,7 +46,8 @@ examples use made-up names.
   its address still decides.
 - A tagged transaction that pays only yourself is not a deposit: its coins inherit the tag as in
   D40.
-- **Coinjoin:** its inputs are never counted as a deposit.
+- **A coinjoin is never a deposit:** its inputs are not counted, and its outputs inherit the tag as
+  in D40.
 - **Lightning is out of scope.**
 
 ### 3. Linked to a source
@@ -74,7 +76,8 @@ sources shared their data.*
   give away the largest.
 - **Show coins** opens Coins filtered to *Linked to exchange-a*. The *Linked to KYC* filter stays.
 - **An opened coin** on Coins lists the sources it is linked to, with the reason for each.
-- With no KYC tag, the section is one sentence on how to tag a coin or a deposit.
+- With no KYC origin at all (no tag and no wallet default), the section is one sentence on how to
+  tag a coin or a deposit.
 
 ### 5. Findings and advice
 
