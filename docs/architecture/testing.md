@@ -266,6 +266,22 @@ pages are driven and captured by `tools/capture.js` (WKWebView via JXA), then do
   values and pins every `toLocale…` formatter to `timeZone: "UTC"`, so the demo ledger's midnight
   anchor is 12:00 AM in every image. Before every shot the page formats that anchor and reads its
   local getters; anything but UTC fails the run, naming the shot.
+- **Deterministic rendering** (public AppKit/WebKit API only): the off-screen window is an
+  `NSWindow` subclass whose `backingScaleFactor` returns `2.0`, so WebKit's `devicePixelRatio` and
+  raw snapshot pixels are always 2× the CSS window even on a 1× screen; normal shots are
+  downscaled to 1280 px when wider, and the pills and phone shots stay at 2×. The window's
+  `colorSpace` is sRGB, every snapshot's `snapshotWidth` is set explicitly to its rectangle's
+  width in points, and `document.fonts.ready` is awaited (bounded to 5 s) before every snapshot.
+  `screenshots.sh` invokes `osascript` with the per-process `NSUserDefaults` argument
+  `-AppleShowScrollBars Always` (never a change to the user's preference), so WebKit always
+  reserves the 17 px legacy scrollbar gutter whatever the system "Show scroll bars" setting or
+  pointing devices are; `capture.js` refuses to run unless that legacy style is active. That
+  gutter was the rendering that used to alternate between runs: without it (overlay scrollbars)
+  the page lays out 17 px wider, about 24 text-heavy images differ, and `coin-history.png` is
+  2650 px tall instead of 2667 px. `PIXEL_TOLERANCE` stays at 8000: the remaining differences
+  between two captures of the same code are clock-derived text (pending first-seen times,
+  `Saved at`, last contact and the balance chart's date ticks), up to about 6,200 pixels, so the
+  tolerance cannot be lowered without freezing the clock.
 - **The right state, the whole element**: a shot of a short-lived state (the Offline and
   Catching-up pills) carries its condition, checked just before and just after the snapshot;
   an image taken while the state changed is thrown away and retaken, bounded by the shot's

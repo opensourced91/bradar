@@ -1,6 +1,13 @@
 // Screenshot driver for tools/screenshots.sh — not meant to be run by hand.
 //
-//   osascript -l JavaScript tools/capture.js <plan.json> <out-dir>
+//   osascript -l JavaScript tools/capture.js <plan.json> <out-dir> -AppleShowScrollBars Always
+//
+// The invocation starts osascript with that per-process NSUserDefaults argument-domain override
+// (never a change to the user's preferences), and the script refuses to run unless
+// NSScroller.preferredScrollerStyle is legacy: WebKit then always reserves the 17 px legacy
+// scrollbar gutter, whatever the system "Show scroll bars" setting or pointing devices are. That
+// gutter is the rendering that used to flip: without it (overlay scrollbars) pages lay out 17 px
+// wider, about 24 text-heavy images differ, and coin-history.png is 2650 px tall instead of 2667.
 //
 // Opens ONE off-screen WKWebView (a non-persistent data store: no cookies or local storage
 // reach disk, nothing of a normal browser is touched) and runs the plan's steps in order:
@@ -36,6 +43,16 @@
 // formatters to timeZone "UTC" — the app itself keeps the browser's timezone for its user. Before
 // every shot the page formats the demo ledger's anchor (2026-11-29T00:00:00Z) and reads its local
 // getters; anything but UTC fails the run, naming the shot.
+//
+// The rendering is pinned whatever screens are attached (public AppKit/WebKit API only):
+//   * The off-screen window is an NSWindow subclass whose public `backingScaleFactor` returns
+//     2.0, so WebKit's devicePixelRatio and raw snapshot pixels are always 2x the CSS window even
+//     on a 1x screen; screenshots.sh downscales normal shots to 1280 px and keeps the 2x pills
+//     and phone shots.
+//   * The window's colorSpace is pinned to sRGB, and every snapshot's snapshotWidth is set
+//     explicitly to its rectangle's width in points, so neither the screen profile nor a
+//     WKSnapshotConfiguration default can vary the image.
+//   * Before every snapshot it waits (bounded to 5 s) for `document.fonts.ready`.
 ObjC.import("Cocoa");
 ObjC.import("WebKit");
 
@@ -113,10 +130,27 @@ function run(argv) {
       $.WKUserScriptInjectionTimeAtDocumentStart, true));
   const frame = $.NSMakeRect(0, 0, WIDTH, 900);
   const web = $.WKWebView.alloc.initWithFrameConfiguration(frame, config);
-  // An off-screen window, so layout, timers and snapshots behave as on screen.
-  const win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
+  if ($.NSScroller.preferredScrollerStyle !== $.NSScrollerStyleLegacy) {
+    throw new Error("the legacy scrollbar gutter is not pinned: run the capture through " +
+      "tools/screenshots.sh (it passes -AppleShowScrollBars Always in osascript's argument domain)");
+  }
+  // The off-screen window's backing scale is pinned to 2.0 (a Retina capture) even when no
+  // screen has that scale or none is assigned to the off-screen window: the page's CSS layout,
+  // devicePixelRatio and raw snapshot pixels must never depend on the attached display.
+  ObjC.registerSubclass({
+    name: "CaptureWindow",
+    superclass: "NSWindow",
+    methods: {
+      "backingScaleFactor": {
+        types: ["double", []],
+        implementation: function () { return 2.0; },
+      },
+    },
+  });
+  const win = $.CaptureWindow.alloc.initWithContentRectStyleMaskBackingDefer(
     $.NSMakeRect(-4000, -4000, WIDTH, 900), $.NSWindowStyleMaskBorderless,
     $.NSBackingStoreBuffered, false);
+  win.colorSpace = $.NSColorSpace.sRGBColorSpace;
   win.contentView = web;
   win.orderBack(null);
 
@@ -166,6 +200,21 @@ function run(argv) {
     }
   }
 
+  // Wait for the page's fonts to settle (`document.fonts.ready`) before a snapshot, bounded to
+  // 5 s: a cold font cache must not race the capture.
+  function waitFonts(name) {
+    const noFonts = !!evalJS(`(() => {
+      if (!document.fonts || !document.fonts.ready) return true;
+      window.__captureFontsReady = false;
+      document.fonts.ready.then(() => { window.__captureFontsReady = true; });
+      return false;
+    })()`);
+    if (noFonts) return;
+    if (!spin(() => !!evalJS("window.__captureFontsReady"), 5)) {
+      throw new Error(`shot ${name}: document.fonts.ready did not settle within 5 s`);
+    }
+  }
+
   // The clip's rectangle in the window: [x, y, width, height], the element plus its padding.
   function clipRect(step) {
     return evalJS(`(() => { const b = document.querySelector(${JSON.stringify(step.clip)})
@@ -207,6 +256,7 @@ function run(argv) {
         throw new Error(`shot ${step.shot}: timed out waiting for: ${step.until}`);
       }
       const conf = $.WKSnapshotConfiguration.alloc.init;
+      let rectWidth = width;
       if (step.clip) {
         let r = clipRect(step);
         if (r[1] + r[3] > current) { // the whole element fits this attempt, too
@@ -214,7 +264,10 @@ function run(argv) {
           r = clipRect(step);
         }
         conf.rect = $.NSMakeRect(r[0], r[1], r[2], r[3]);
+        rectWidth = r[2];
       }
+      conf.snapshotWidth = $.NSNumber.numberWithDouble(rectWidth);
+      waitFonts(step.shot);
       const taken = snapshot(conf, step.shot);
       if (holds()) image = taken; // else the state changed during the snapshot: take it again
       else console.log(`retake ${step.shot}: the state changed during the snapshot`);
