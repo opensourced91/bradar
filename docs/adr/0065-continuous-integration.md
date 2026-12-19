@@ -62,4 +62,9 @@ stay manual.
 
 ## Amendments
 
-None.
+**2026-12-18.** The `gates` job runs on `macos-26-intel` instead of `macos-latest`. The floating
+`macos-latest` label pointed at the `macos-26` arm64 image, and jobs targeting arm64 macOS runners
+were not acquired by a hosted runner even after multiple attempts, under a capacity constraint. A
+pinned arm64 label (`macos-15`) was not acquired either, so the job uses the versioned Intel label
+`macos-26-intel`. Both are standard hosted runner labels, free on a public repository, and the
+job's steps, cache key and timeout are unchanged.
