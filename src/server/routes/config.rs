@@ -42,13 +42,13 @@ pub(crate) struct ConfigPayload {
     #[serde(default = "default_check_next_spends")]
     pub(crate) check_next_spends: bool,
     /// A change to the Lightning node (D45, Settings → Node). **Absent = keep the vault's
-    /// current one** — `GET /api/config` never returns the macaroon or the certificate, so
+    /// current one** — `GET /api/config` never returns the credential or the certificate, so
     /// every other section's save leaves this out and must not lose them.
     #[serde(default)]
     pub(crate) lightning: Option<LightningPayload>,
 }
 
-/// Settings → Node's part of a config save (D45). The macaroon (hex) and the certificate
+/// Settings → Node's part of a config save (D45). The credential (hex) and the certificate
 /// (PEM) are sent only when the user enters new ones: absent = keep the stored ones. `remove`
 /// clears the whole node.
 #[derive(Deserialize)]
@@ -68,19 +68,20 @@ pub(crate) struct LightningPayload {
 
 impl LightningPayload {
     /// The Lightning config this change leads to, from the one in force (`old`): `None` when
-    /// removed; the stored macaroon and certificate kept unless new ones came. The result is
+    /// removed; the stored credential and certificate kept unless new ones came. The result is
     /// validated with the rest of the config.
     fn merge(self, old: Option<&LightningConfig>) -> Result<Option<LightningConfig>, AppError> {
         if self.remove {
             return Ok(None);
         }
         let bad = |m: String| AppError(StatusCode::BAD_REQUEST, m);
+        let kind = old.map(|o| o.kind).unwrap_or_default();
         // Wrapped at once, like the passphrase: our copy is scrubbed on drop.
         let macaroon = match self.macaroon.map(Zeroizing::new) {
             Some(new) => new,
             None => old
                 .map(|o| o.macaroon.clone())
-                .ok_or_else(|| bad("add the macaroon (the file or its hex)".into()))?,
+                .ok_or_else(|| bad(kind.missing_credential_message().into()))?,
         };
         let cert = match self.cert {
             Some(pem) => Some(
@@ -91,6 +92,7 @@ impl LightningPayload {
             None => old.and_then(|o| o.cert.clone()),
         };
         Ok(Some(LightningConfig {
+            kind,
             onion: self.onion.trim().to_string(),
             port: self.port,
             macaroon,
@@ -164,13 +166,14 @@ pub(crate) struct ConfigView {
 }
 
 /// Settings → Node as the page sees it (D45): where the node is, which of the app's calls
-/// the stored macaroon allows, whether a certificate is pinned — **never the macaroon or the
-/// certificate themselves**.
+/// the stored credential allows, whether a certificate is pinned — **never the credential or
+/// the certificate themselves**.
 #[derive(Serialize)]
 struct LightningSettingsView {
     onion: String,
     port: u16,
-    /// The calls the macaroon allows, e.g. `/lnrpc.Lightning/GetInfo`.
+    /// The calls the credential allows, in the node kind's own names (LND:
+    /// `/lnrpc.Lightning/GetInfo`).
     calls: Vec<&'static str>,
     /// The app's calls it doesn't allow (their features say so on the Lightning tab).
     missing: Vec<&'static str>,
@@ -180,15 +183,14 @@ struct LightningSettingsView {
 impl From<&LightningConfig> for LightningSettingsView {
     fn from(ln: &LightningConfig) -> Self {
         let allowed = ln.allowed();
+        let kind = ln.kind;
         LightningSettingsView {
             onion: ln.onion.clone(),
             port: ln.port,
-            calls: allowed
-                .map(lightning::macaroon::Allowed::calls)
-                .unwrap_or_default(),
+            calls: allowed.map(lightning::Allowed::calls).unwrap_or_default(),
             missing: allowed
-                .map(lightning::macaroon::Allowed::missing)
-                .unwrap_or_else(|| lightning::macaroon::CALLS.to_vec()),
+                .map(lightning::Allowed::missing)
+                .unwrap_or_else(|| kind.call_names()),
             cert_pinned: ln.cert.is_some(),
         }
     }

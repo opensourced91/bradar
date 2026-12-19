@@ -1039,7 +1039,7 @@ mod expected {
                 version: "0.18.4-beta commit=v0.18.4-beta".into(),
                 block_height: 140,
                 synced_to_chain: true,
-                synced_to_graph: true,
+                synced_to_graph: Some(true),
                 active_channels: 2,
                 inactive_channels: 1,
                 pending_channels: 2,

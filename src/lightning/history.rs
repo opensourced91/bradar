@@ -3,29 +3,34 @@
 //!
 //! ```text
 //!   poll task, each round (after the channel reads):
-//!     bind the node (GetInfo's pubkey): another node's rows → purged
-//!     for payments, then invoices — if the macaroon allows the call:
-//!       ① newer:   index_offset = highest stored index, forwards      ─┐ ≤ CATCH_UP_PAGES
-//!       ② older:   index_offset = lowest stored index, reversed       ─┘   pages a round
-//!                  (until a short page = the beginning, or MAX_ROWS)
-//!       ③ reused top (invoices): while the highest stored row is canceled, one reversed page
-//!                  of ≤ CANCELED_TOP_PAGE entries ending there; native SQLite can reuse that id
+//!     bind the node (info's pubkey): another node's rows → purged
+//!     for payments, then invoices — if the credential allows the call:
+//!       ① newer:   offset = highest stored index, forwards      ─┐ ≤ CATCH_UP_PAGES
+//!       ② older:   offset = lowest stored index, backwards      ─┘   pages a round
+//!                  (only if the backend's HistoryMode reads backwards; until a short page =
+//!                  the beginning, or MAX_ROWS)
+//!       ③ reused top (invoices): while the highest stored row is canceled, one backwards page
+//!                  of ≤ CANCELED_TOP_PAGE entries ending there, when the backend's history
+//!                  treats absence as cancellation
 //!       ④ unfinished (in flight / open, any expiry): re-read from the lowest, ≤ REREAD_PAGES
-//!                    a checked page proves an open invoice absent → canceled
+//!                    a checked page proves an open invoice absent → canceled (when its
+//!                    HistoryMode says absence cancels)
 //!     summary + the latest movements → the view
 //! ```
 //!
-//! **Paging, as LND documents it.** `index_offset` is *exclusive*; a forward page lists the
-//! entries after it in ascending index order, `reversed=true` the entries before it (offset 0 =
-//! from the newest). A page shorter than asked means there is nothing further that way. The
-//! sync checks every page against this — indexes unique, all past the offset in the asked
-//! direction, no more than asked — and refuses one that isn't ([`check_page`]): a node that
-//! pages otherwise can't be paged safely, so nothing of that page is stored.
+//! **Paging contract.** `PageRequest.offset` is *exclusive*; a forward page lists the entries
+//! after it in ascending index order, a reversed page the entries before it (offset 0 = from
+//! the newest). A page shorter than asked means there is nothing further that way. A backend that
+//! supports older pages backwards says so in its [`LightningNode::history_mode`]; a forward-only
+//! backend starts at offset 0 and never receives a reversed request. The sync checks every page
+//! against this — indexes unique, all past the offset in the asked direction, no more than asked
+//! — and refuses one that isn't ([`check_page`]): a node that pages otherwise can't be paged
+//! safely, so nothing of that page is stored.
 //!
 //! **Rereads can meet fresh entries.** An entry can be created between the newer and reread
-//! passes; LND's native-SQL invoice backend can also reuse its highest deleted `add_index`.
-//! Fresh entries are stored while room remains. At [`MAX_ROWS`], known rows still update, but a
-//! fresh entry is ignored and logged as `history full` rather than replacing a stored row.
+//! passes; a backend can also reuse its highest deleted index (LND's native-SQL invoice backend
+//! can). Fresh entries are stored while room remains. At [`MAX_ROWS`], known rows still update,
+//! but a fresh entry is ignored and logged as `history full` rather than replacing a stored row.
 //!
 //! **Bounded.** ≤ [`PAGE_MAX`] entries a page (halved, down to [`PAGE_MIN`], while an answer is
 //! larger than the 2 MiB cap), ≤ [`MAX_ROWS`] stored per kind (older ones are then not fetched
@@ -36,8 +41,7 @@
 //! the hub's generation *under the DB lock*: a task that a config save, a rescan or Lock
 //! replaced can't write a row after the purge that replaced it.
 
-use super::macaroon::{self, Allowed};
-use super::{Hub, LightningNode, NodeError, Unavailable};
+use super::{Allowed, Call, Hub, LightningNode, NodeError, Unavailable};
 use crate::lightning::store::{self, Movement};
 use crate::util::locked;
 use rusqlite::Connection;
@@ -82,20 +86,20 @@ pub const MAX_EXPIRY: i64 = 10 * 365 * 86_400;
 /// The two lists the node keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
-    /// `ListPayments`: what you sent.
+    /// The payments you sent.
     Payments,
-    /// `ListInvoices`: what you asked to be paid (and what was).
+    /// The invoices you made.
     Invoices,
 }
 
 impl Kind {
     pub const ALL: [Kind; 2] = [Kind::Payments, Kind::Invoices];
 
-    /// The macaroon call that reads it.
-    pub fn call(self) -> &'static str {
+    /// The app call that reads it.
+    pub fn call(self) -> Call {
         match self {
-            Kind::Payments => macaroon::LIST_PAYMENTS,
-            Kind::Invoices => macaroon::LIST_INVOICES,
+            Kind::Payments => Call::Payments,
+            Kind::Invoices => Call::Invoices,
         }
     }
 
@@ -121,6 +125,18 @@ pub struct PageRequest {
     pub offset: u64,
     pub max: u32,
     pub reversed: bool,
+}
+
+/// How a node backend's history lists page and treat an invoice missing from a reread (D62).
+/// One node kind is configured at a time; each backend reports these two behaviours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryMode {
+    /// Older entries can be asked for backwards (`PageRequest::reversed`). When false the sync
+    /// only moves forwards from offset 0.
+    pub backwards: bool,
+    /// A checked reread page proving an open invoice absent marks it canceled (and a deleted
+    /// canceled top's index may be reused). False: absence is never treated as cancellation.
+    pub absence_is_canceled: bool,
 }
 
 /// Where a payment is.
@@ -166,7 +182,7 @@ impl InvoiceStatus {
 /// the destination of the attempt that succeeded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Payment {
-    /// LND's `payment_index` (1, 2, …).
+    /// The node's list index (1, 2, …).
     pub index: u64,
     /// 64 lowercase hex.
     pub hash: String,
@@ -185,7 +201,7 @@ pub struct Payment {
 /// An invoice you made, as stored. Never its preimage or its payment request.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Invoice {
-    /// LND's `add_index` (1, 2, …).
+    /// The node's list index (1, 2, …).
     pub index: u64,
     /// 64 lowercase hex.
     pub hash: String,
@@ -294,7 +310,7 @@ fn is_bidi(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}')
 }
 
-/// Does `page` page the way LND documents (see the module notes) for `request`? Indexes
+/// Does `page` follow the paging contract (see the module notes) for `request`? Indexes
 /// unique, at most `request.max`, and all after the offset (forwards) or before it (reversed,
 /// offset > 0).
 pub fn check_page(request: PageRequest, page: &Batch) -> Result<(), String> {
@@ -426,7 +442,7 @@ impl SyncState {
 /// One round's outcome.
 #[derive(Debug, PartialEq)]
 pub struct Synced {
-    /// `None` when neither list may be read (the macaroon allows neither call).
+    /// `None` when neither list may be read (the credential allows neither call).
     pub summary: Option<HistorySummary>,
     /// The newest movements (the Overview card's).
     pub latest: Vec<Movement>,
@@ -437,10 +453,12 @@ pub struct Synced {
 }
 
 /// What a missing call means for the payments (listed in the Activity feed, D58).
-fn not_allowed(kind: Kind) -> String {
-    let name = kind.call().rsplit('/').next().unwrap_or(kind.call());
+fn not_allowed(allowed: Allowed, kind: Kind) -> String {
+    let call = kind.call();
     format!(
-        "Your macaroon doesn't allow {name}, so your {} aren't shown.",
+        "Your {} doesn't allow {}, so your {} aren't shown.",
+        allowed.credential_noun(),
+        allowed.call_label(call),
         kind.name()
     )
 }
@@ -503,6 +521,7 @@ async fn sync_kind<N: LightningNode>(
     pubkey: &str,
     state: &mut SyncState,
 ) -> Result<bool, Stop> {
+    let mode = node.history_mode();
     let slot = kind.slot();
     let key = pubkey.to_string();
     let progress = {
@@ -511,13 +530,14 @@ async fn sync_kind<N: LightningNode>(
     };
     let mut budget = CATCH_UP_PAGES;
     let (mut max, mut min) = (progress.max_index, progress.min_index);
-    let mut backfilled = progress.backfilled;
+    let mut backfilled = progress.backfilled || !mode.backwards;
     let mut count = progress.count;
     let mut more = false;
     let cap = state.max_rows;
 
     // ① Newer entries: from the highest index stored, until a short page. An empty store
-    // starts with ② instead, from the newest (so a capped history keeps the newest).
+    // starts with ② instead, from the newest (so a capped history keeps the newest); a
+    // forward-only backend starts here from offset 0.
     while budget > 0 && (count > 0 || backfilled) {
         budget -= 1;
         let (request, batch) =
@@ -534,8 +554,8 @@ async fn sync_kind<N: LightningNode>(
         more = budget == 0;
     }
 
-    // ② Older entries: before the lowest index stored (offset 0 = the newest), reversed,
-    // until a short page (the beginning) or MAX_ROWS.
+    // ② Older entries (a backend that pages backwards): before the lowest index stored
+    // (offset 0 = the newest), backwards, until a short page (the beginning) or MAX_ROWS.
     while budget > 0 && !backfilled {
         budget -= 1;
         if count >= cap {
@@ -561,11 +581,13 @@ async fn sync_kind<N: LightningNode>(
     }
     more |= !backfilled;
 
-    // ③ Native SQLite can reuse the highest invoice add_index after LND deletes a canceled row.
-    // Only a canceled stored top can hide that replacement: LND deletes no other invoice state.
-    // The exclusive reversed offset includes the top itself. `store`'s upsert replaces the whole
-    // row when the reused index has a different payment hash; the ordinary row cap still applies.
-    if kind == Kind::Invoices && max > 0 {
+    // ③ Native SQLite can reuse the highest invoice index after a backend that deletes
+    // canceled rows drops one (LND). Only a canceled stored top can hide that replacement, and
+    // a backend whose absence doesn't mean cancellation keeps its own deletion handling.
+    // The exclusive backwards offset includes the top itself. `store`'s upsert replaces the
+    // whole row when the reused index has a different payment hash; the ordinary row cap still
+    // applies.
+    if kind == Kind::Invoices && max > 0 && mode.backwards && mode.absence_is_canceled {
         let top_key = key.clone();
         let canceled_top = db
             .run(move |c| store::top_invoice_canceled(c, &top_key))
@@ -582,7 +604,8 @@ async fn sync_kind<N: LightningNode>(
     // ④ The unfinished: in-flight payments, open invoices (any expiry) — re-read from the
     // lowest one, jumping over finished stretches; where the last re-read stopped is kept, so
     // more than a round's pages of them are all reached in turn. A checked invoice page also
-    // proves that open rows missing from its covered range were deleted after cancellation.
+    // proves that open rows missing from its covered range were canceled, when the backend's
+    // HistoryMode says absence cancels.
     for _ in 0..REREAD_PAGES {
         let after = state.reread_after[slot];
         let next = {
@@ -601,9 +624,10 @@ async fn sync_kind<N: LightningNode>(
         let last = indexes.iter().copied().max().unwrap_or(next);
         let upper = full.then_some(last);
         let key = key.clone();
+        let absent_cancels = mode.absence_is_canceled;
         db.run(move |c| {
             let stored = store::store(c, &key, &batch, store::Mark::Reread, cap)?;
-            if kind == Kind::Invoices {
+            if kind == Kind::Invoices && absent_cancels {
                 store::cancel_absent(c, &key, next, upper, &indexes)?;
             }
             Ok(stored)
@@ -614,8 +638,8 @@ async fn sync_kind<N: LightningNode>(
     Ok(more)
 }
 
-/// One round of the sync for the node `pubkey` (from this round's `GetInfo`). An unreachable
-/// node or a refused macaroon ends it with that error (the round failed: the loop shows it);
+/// One round of the sync for the node `pubkey` (from this round's `info`). An unreachable
+/// node or a refused credential ends it with that error (the round failed: the loop shows it);
 /// a list the node denies, or answers unreadably, is marked unavailable and the other goes on.
 /// A stale task stops quietly (`Ok` with nothing new).
 pub async fn sync<N: LightningNode>(
@@ -634,11 +658,11 @@ pub async fn sync<N: LightningNode>(
     let kinds: Vec<Kind> = Kind::ALL
         .into_iter()
         .filter(|k| {
-            let ok = allowed.allows(k.call());
+            let ok = allowed.grants(k.call());
             if !ok {
                 synced.unavailable.push(Unavailable {
                     feature: k.name(),
-                    reason: not_allowed(*k),
+                    reason: not_allowed(allowed, *k),
                 });
             }
             ok

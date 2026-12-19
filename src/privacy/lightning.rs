@@ -74,8 +74,8 @@ pub struct Funding {
 pub struct NodeFacts {
     /// The addresses `GetInfo` announces, by kind; `None` = the node hasn't answered yet.
     pub announced: Option<AddressCounts>,
-    /// The open channels (`ListChannels`); `None` = not read (not answered yet, or the
-    /// macaroon doesn't allow it).
+    /// The open channels; `None` = not read (not answered yet, or the credential doesn't allow
+    /// it).
     pub channels: Option<Vec<OpenChannel>>,
     /// Your stored invoices' route hints.
     pub invoices: InvoiceHints,

@@ -1,6 +1,6 @@
-//! Your Lightning node, read-only (D45, D46): what the app shows of your LND — the node, its
-//! channels and their balances, your payments and invoices — fetched over Tor while the app is
-//! unlocked.
+//! Your Lightning node, read-only (D45, D46, D62): what the app shows of the node you configured
+//! — the node, its channels and their balances, your payments and invoices — fetched over Tor
+//! while the app is unlocked.
 //!
 //! ```text
 //!   main (HTTP) ──owns──► Lightning { hub, task, db }      GET /api/lightning ◄── hub.view()
@@ -8,18 +8,22 @@
 //!                              ▼ tokio task                GET /api/transactions ◄── store (D58)
 //!                      poll::<N: LightningNode>(node) ──every 60 s──► hub.publish(view)
 //!                              │        └─ history::sync ──pages──► history.db (store)
-//!                     Lnd (lnd.rs): SOCKS5 → TLS (tls.rs) → HTTP/1.1 GET, the macaroon header
+//!                     node for the config's kind (kind.rs): SOCKS5 → TLS → HTTP, the credential
 //! ```
 //!
-//! - **[`LightningNode`]** is what the app needs from a node — seven reads. The poll loop is
-//!   written against the trait, not against LND: [`lnd::Lnd`] is the real implementation, the
-//!   tests drive the loop with an in-memory node. (Dependency inversion: the policy — when to
-//!   poll, what "offline" means, what a refused macaroon does, how to page — doesn't know HTTP
-//!   exists.)
-//! - **The macaroon is checked before anything is sent** ([`macaroon::check`]): only the eight
-//!   calls, `uri:` permissions. A call the macaroon doesn't allow is not made; its feature
-//!   says so ([`Unavailable`]). The eighth, `ListAccounts`, is not the poll loop's: it is asked
-//!   only when you choose to watch the node's on-chain wallet ([`accounts`], D48).
+//! - **[`LightningNode`]** is what the app needs from a node — seven reads, and its
+//!   [`HistoryMode`]. The poll loop is written against the trait, not against one node's HTTP:
+//!   the tests drive the loop with an in-memory node. (Dependency inversion: the policy — when
+//!   to poll, what "offline" means, what a refused credential does, how to page — doesn't know
+//!   HTTP exists.)
+//! - **The neutral seam** ([`kind`], D62): the config's [`NodeKind`] chooses the node and checks
+//!   its credential; [`Call`] and [`Allowed`] name what the app reads and what the credential
+//!   allows, with that kind's own names and words. Each kind's own module implements the arms;
+//!   the rest of the app uses only this seam.
+//! - **The credential is checked before anything is sent** ([`NodeKind::validate_credential`]):
+//!   only the app's calls. A call the credential doesn't allow is not made; its feature says so
+//!   ([`Unavailable`]). The eighth, `Accounts`, is not the poll loop's: it is asked only when you
+//!   choose to watch the node's on-chain wallet ([`accounts`], D48).
 //! - **The snapshot in memory, the history on disk.** The node, its channels and balances live
 //!   in the session's [`Hub`]; Lock drops them. Payments, invoices and channel transactions are
 //!   stored in the encrypted `history.db` ([`history`], `crate::lightning::store`), so Activity
@@ -31,22 +35,24 @@
 //!   that same lock, so the running commit precedes the purge. Lock or session replacement may
 //!   return while that one step finishes, but no later step starts and its DB/hub clones die with it.
 //!
-//! Files: `accounts`, `history`, `lnd`, `macaroon`, `tls` (above); `store` — payments and
-//! invoices in `history.db`; `channels` — your channels' on-chain transactions (D48).
+//! Files: `accounts`, `history`, `kind`, `lnd`, `macaroon`, `tls` (above); `store` — payments
+//! and invoices in `history.db`; `channels` — your channels' on-chain transactions (D48).
 
 pub mod accounts;
 pub mod channels;
 pub mod history;
+pub mod kind;
 pub mod lnd;
 pub mod macaroon;
 pub mod store;
 pub mod tls;
 
+pub use kind::{AccountsError, Allowed, Call, NodeKind};
+
 use crate::lightning::store::Movement;
 use crate::util::locked;
 use crate::wallet::config::{Config, LightningConfig};
-use history::{HistoryDb, HistorySummary, Invoice, PageRequest, Payment, SyncState};
-use macaroon::Allowed;
+use history::{HistoryDb, HistoryMode, HistorySummary, Invoice, PageRequest, Payment, SyncState};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::future::Future;
@@ -56,7 +62,7 @@ use tokio::sync::watch;
 
 // ---------- what the app reads from a node ----------
 
-/// The node itself (`GetInfo`).
+/// The node itself.
 #[derive(Serialize, Clone, Debug, PartialEq, Default)]
 pub struct NodeInfo {
     pub alias: String,
@@ -64,11 +70,13 @@ pub struct NodeInfo {
     pub version: String,
     pub block_height: u32,
     pub synced_to_chain: bool,
-    pub synced_to_graph: bool,
+    /// Whether the node reports being synced to the network graph; `None` when the node has no
+    /// such state (D62), never invented as `true`.
+    pub synced_to_graph: Option<bool>,
     pub active_channels: u32,
     pub inactive_channels: u32,
     pub pending_channels: u32,
-    /// The network from the node's `chains`; the real LND client accepts exactly `"mainnet"`.
+    /// The network the node reports; the app accepts exactly `"mainnet"`.
     pub network: String,
     /// The addresses the node announces to the network (`uris`), counted by kind (D50) — never
     /// the addresses themselves: the page and the logs only ever see these counts.
@@ -143,7 +151,7 @@ impl AddressCounts {
     }
 }
 
-/// One open channel (`ListChannels`). Amounts in sats.
+/// One open channel.
 #[derive(Serialize, Clone, Debug, PartialEq, Default)]
 pub struct Channel {
     pub remote_pubkey: String,
@@ -157,12 +165,12 @@ pub struct Channel {
     pub remote: u64,
     pub active: bool,
     pub private: bool,
-    /// A Taproot channel (`SIMPLE_TAPROOT…`) or a classic one; `None` when the node doesn't say
-    /// (D50: recorded with the channel's transactions).
+    /// A Taproot channel or a classic one; `None` when the node doesn't say (D50: recorded with
+    /// the channel's transactions).
     pub taproot: Option<bool>,
 }
 
-/// A channel being opened or closed (`PendingChannels`).
+/// A channel being opened or closed.
 #[derive(Serialize, Clone, Debug, PartialEq, Default)]
 pub struct PendingChannel {
     /// "opening", "closing" (cooperative, waiting for its transaction to confirm) or
@@ -179,7 +187,7 @@ pub struct PendingChannel {
     pub blocks_til_maturity: Option<i32>,
     /// Closing: the closing transaction's id, when the node names it (D48: tagged in Activity).
     pub closing_txid: Option<String>,
-    /// Not announced to the network; `None` when the node doesn't say (an older LND) — D50.
+    /// Not announced to the network; `None` when the node doesn't say (D50).
     pub private: Option<bool>,
     /// A Taproot channel or a classic one; `None` when the node doesn't say (D50).
     pub taproot: Option<bool>,
@@ -192,7 +200,7 @@ pub struct PendingChannels {
     pub total_limbo: u64,
 }
 
-/// A closed channel (`ClosedChannels`).
+/// A closed channel.
 #[derive(Serialize, Clone, Debug, PartialEq, Default)]
 pub struct ClosedChannel {
     pub remote_pubkey: String,
@@ -202,16 +210,16 @@ pub struct ClosedChannel {
     pub settled: u64,
     pub time_locked: u64,
     pub close_height: u32,
-    /// LND's close type, e.g. "COOPERATIVE_CLOSE", "LOCAL_FORCE_CLOSE".
+    /// The node's close type, e.g. "COOPERATIVE_CLOSE", "LOCAL_FORCE_CLOSE".
     pub close_type: String,
     /// The closing transaction's id (D48), when the node names one.
     pub closing_txid: Option<String>,
-    /// The transactions that swept this channel's outputs back to your wallet (LND's
-    /// `resolutions`), when it names them (D48).
+    /// The transactions that swept this channel's outputs back to your wallet, when the node names
+    /// them (D48).
     pub sweeps: Vec<String>,
 }
 
-/// The totals (`ChannelBalance`), in sats.
+/// The channel totals, in sats.
 #[derive(Serialize, Clone, Debug, PartialEq, Default)]
 pub struct ChannelBalance {
     /// Outbound: what you can send.
@@ -229,7 +237,7 @@ pub struct ChannelBalance {
 pub enum NodeError {
     /// No answer: Tor, the onion, TLS (a certificate that doesn't match), a timeout.
     Unreachable(String),
-    /// The node refused the macaroon itself (unknown root key, bad signature, expired).
+    /// The node refused the credential itself (unknown root key, bad signature, expired).
     Refused(String),
     /// The node said this call is not permitted.
     Denied(String),
@@ -257,24 +265,26 @@ impl std::fmt::Display for NodeError {
 /// Each method returns a future that is `Send`, so the poll loop can run in a spawned tokio task
 /// on any worker thread. Implementations write them as plain `async fn`s.
 pub trait LightningNode: Send + Sync + 'static {
-    /// `GetInfo`.
+    /// How this backend's history lists page and treat absent invoices (D62).
+    fn history_mode(&self) -> HistoryMode;
+    /// The node itself.
     fn info(&self) -> impl Future<Output = Result<NodeInfo, NodeError>> + Send;
-    /// `ListChannels`.
+    /// Open channels and their balances.
     fn channels(&self) -> impl Future<Output = Result<Vec<Channel>, NodeError>> + Send;
-    /// `PendingChannels`.
+    /// Channels being opened or closed.
     fn pending_channels(&self) -> impl Future<Output = Result<PendingChannels, NodeError>> + Send;
-    /// `ClosedChannels`.
+    /// Closed channels.
     fn closed_channels(&self)
     -> impl Future<Output = Result<Vec<ClosedChannel>, NodeError>> + Send;
-    /// `ChannelBalance`.
+    /// The channel balance totals.
     fn balance(&self) -> impl Future<Output = Result<ChannelBalance, NodeError>> + Send;
-    /// `ListPayments`: one page (failed and in-flight ones included), every value checked
+    /// One page of payments (failed and in-flight ones included), every value checked
     /// ([`history`]'s rules).
     fn payments(
         &self,
         page: PageRequest,
     ) -> impl Future<Output = Result<Vec<Payment>, NodeError>> + Send;
-    /// `ListInvoices`: one page, every value checked.
+    /// One page of invoices, every value checked.
     fn invoices(
         &self,
         page: PageRequest,
@@ -297,11 +307,11 @@ pub enum State {
     Syncing,
     /// Not reachable: retrying (the last data, if any, stays shown).
     Offline,
-    /// The macaroon was refused (by this app's check or by the node).
+    /// The credential was refused (by this app's check or by the node).
     Refused,
 }
 
-/// A feature without data, and why: the macaroon doesn't allow its call, or the node said no.
+/// A feature without data, and why: the credential doesn't allow its call, or the node said no.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Unavailable {
     /// "channels", "pending", "closed", "balance", "payments" or "invoices".
@@ -310,7 +320,7 @@ pub struct Unavailable {
 }
 
 /// `GET /api/lightning`: the connection state and the last data fetched. No secret: never the
-/// macaroon, the certificate or the onion address.
+/// credential, the certificate or the onion address.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct LightningView {
     pub state: State,
@@ -326,7 +336,7 @@ pub struct LightningView {
     pub pending: Option<PendingChannels>,
     pub closed: Option<Vec<ClosedChannel>>,
     /// How far the copy of your payments and invoices is (D46); `None` before the first sync,
-    /// or when the macaroon allows neither list.
+    /// or when the credential allows neither list.
     pub history: Option<HistorySummary>,
     /// The newest movements, for the Overview card (at most 3; failed payments left out).
     pub latest: Vec<Movement>,
@@ -534,25 +544,21 @@ impl Lightning {
         self.spawn(&ln, &proxy, generation, true);
     }
 
-    /// Start a poll task for `ln` at `generation` (`fresh`: forget the stored history first).
+    /// Start a poll task for `ln` at `generation` (`fresh`: forget the stored history first): the
+    /// node and its credential check are chosen by the config's kind ([`kind`], D62).
     fn spawn(&mut self, ln: &LightningConfig, proxy: &str, generation: u64, fresh: bool) {
-        match lnd::Lnd::new(ln, proxy) {
-            Ok((node, allowed)) => {
-                let hub = Arc::clone(&self.hub);
-                let db = HistoryDb::new(Arc::clone(&self.db), Arc::clone(&hub), generation);
-                let task = Poll {
-                    node,
-                    allowed,
-                    hub,
-                    generation,
-                    timing: Timing::default(),
-                    db,
-                    fresh,
-                };
-                self.task = Some(Task(tokio::spawn(task.run())));
-            }
+        let hub = Arc::clone(&self.hub);
+        match ln.kind.spawn_poll(
+            ln,
+            proxy,
+            Arc::clone(&hub),
+            generation,
+            Arc::clone(&self.db),
+            fresh,
+        ) {
+            Ok(handle) => self.task = Some(Task(handle)),
             // Defense in depth: a stored config passed this check when it was saved.
-            Err(refusal) => self.hub.update(generation, |v| {
+            Err(refusal) => hub.update(generation, |v| {
                 v.state = State::Refused;
                 v.error = Some(refusal);
             }),
@@ -594,7 +600,7 @@ pub struct Timing {
     pub backoff_min: Duration,
     /// …up to this.
     pub backoff_max: Duration,
-    /// After the node refused the macaroon: try again this much later (it may be fixed on the
+    /// After the node refused the credential: try again this much later (it may be fixed on the
     /// node, e.g. a restored root key).
     pub refused_retry: Duration,
     /// While the payment history is still being fetched: the next round this much later.
@@ -625,24 +631,27 @@ struct Fetched {
 }
 
 /// What a missing call means, in the feature's words.
-fn not_allowed(call: &str) -> String {
-    let name = call.rsplit('/').next().unwrap_or(call);
-    format!("Your macaroon doesn't allow {name}, so this isn't shown.")
+fn not_allowed(allowed: Allowed, call: Call) -> String {
+    format!(
+        "Your {} doesn't allow {}, so this isn't shown.",
+        allowed.credential_noun(),
+        allowed.call_label(call)
+    )
 }
 
-/// One optional call: `Ok(None)` + an [`Unavailable`] when the macaroon doesn't allow it or the
+/// One optional call: `Ok(None)` + an [`Unavailable`] when the credential doesn't allow it or the
 /// node denies it; an unreachable node fails the whole fetch.
 async fn optional<T>(
     allowed: Allowed,
-    call: &'static str,
+    call: Call,
     feature: &'static str,
     unavailable: &mut Vec<Unavailable>,
     fetch: impl Future<Output = Result<T, NodeError>>,
 ) -> Result<Option<T>, NodeError> {
-    if !allowed.allows(call) {
+    if !allowed.grants(call) {
         unavailable.push(Unavailable {
             feature,
-            reason: not_allowed(call),
+            reason: not_allowed(allowed, call),
         });
         return Ok(None);
     }
@@ -656,23 +665,22 @@ async fn optional<T>(
     }
 }
 
-/// One full fetch: `GetInfo` (required), then each allowed call in turn — one at a time, on the
-/// one connection (over Tor, parallel requests buy little and cost circuits).
+/// One full fetch: the node itself (required), then each allowed call in turn — one at a time,
+/// on the one connection (over Tor, parallel requests buy little and cost circuits).
 async fn fetch_all<N: LightningNode>(node: &N, allowed: Allowed) -> Result<Fetched, NodeError> {
-    use macaroon::{CHANNEL_BALANCE, CLOSED_CHANNELS, LIST_CHANNELS, PENDING_CHANNELS};
     let info = match node.info().await {
         Ok(info) => info,
-        // GetInfo is required: a denial of it means the macaroon doesn't work here.
+        // The node's own state is required: a denial of it means the credential doesn't work here.
         Err(NodeError::Denied(m)) => return Err(NodeError::Refused(m)),
         Err(e) => return Err(e),
     };
     let mut unavailable = Vec::new();
     let u = &mut unavailable;
-    let balance = optional(allowed, CHANNEL_BALANCE, "balance", u, node.balance()).await?;
-    let channels = optional(allowed, LIST_CHANNELS, "channels", u, node.channels()).await?;
+    let balance = optional(allowed, Call::Balance, "balance", u, node.balance()).await?;
+    let channels = optional(allowed, Call::Channels, "channels", u, node.channels()).await?;
     let pending = optional(
         allowed,
-        PENDING_CHANNELS,
+        Call::PendingChannels,
         "pending",
         u,
         node.pending_channels(),
@@ -680,7 +688,7 @@ async fn fetch_all<N: LightningNode>(node: &N, allowed: Allowed) -> Result<Fetch
     .await?;
     let closed = optional(
         allowed,
-        CLOSED_CHANNELS,
+        Call::ClosedChannels,
         "closed",
         u,
         node.closed_channels(),
@@ -723,7 +731,7 @@ async fn store_channel_txs(db: &HistoryDb, pubkey: &str, fetched: &Fetched) {
     }
 }
 
-/// A poll task's parts: the node, what its macaroon allows, where it publishes and writes.
+/// A poll task's parts: the node, what its credential allows, where it publishes and writes.
 pub struct Poll<N: LightningNode> {
     pub node: N,
     pub allowed: Allowed,
@@ -738,7 +746,7 @@ pub struct Poll<N: LightningNode> {
 impl<N: LightningNode> Poll<N> {
     /// The poll loop: fetch at once, then every [`Timing::refresh`] (every
     /// [`Timing::catch_up`] while the payment history is still coming); offline → retry with
-    /// backoff (the last data stays); the node refusing the macaroon → "refused", retried
+    /// backoff (the last data stays); the node refusing the credential → "refused", retried
     /// slowly. Ends only when its task is aborted (a config save, a rescan, Lock). Generic over
     /// the node: see [`LightningNode`].
     ///
@@ -817,8 +825,9 @@ impl<N: LightningNode> Poll<N> {
                     hub.update(generation, |v| {
                         v.state = State::Refused;
                         v.error = Some(format!(
-                            "Your node refused the macaroon: {m}. Bake a new one: {}",
-                            macaroon::BAKE_COMMAND
+                            "Your node refused the {}: {m}. {}",
+                            allowed.credential_noun(),
+                            allowed.renew_hint()
                         ));
                         v.retry_at = Some(
                             crate::chain::provider::unix_now() + timing.refused_retry.as_secs(),

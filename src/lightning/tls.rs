@@ -1,8 +1,9 @@
-//! TLS to your LND (D45): rustls with the `ring` provider, TLS 1.2 and 1.3 — and a certificate
-//! check that fits a self-signed node reached over Tor.
+//! TLS to your Lightning node (D45, D62): rustls with the `ring` provider, TLS 1.2 and 1.3 — and
+//! a certificate check that fits a self-signed node reached over Tor.
 //!
-//! LND makes its own self-signed certificate. It names `localhost` and the machine's addresses,
-//! never the onion, so the usual check (a CA chain + the host name) can't work. Instead:
+//! A node makes its own self-signed certificate. It names `localhost` and the machine's
+//! addresses, never the onion, so the usual check (a CA chain + the host name) can't work.
+//! Instead:
 //!
 //! - **A pinned certificate** (from an `lndconnect` link or the `tls.cert` file): the node must
 //!   present exactly these bytes (DER, byte for byte). That proves it holds the key you pinned.
@@ -88,8 +89,8 @@ impl NodeVerifier {
 }
 
 /// The error the user reads when the node presents another certificate than the pinned one.
-pub const PIN_MISMATCH: &str = "the node's TLS certificate isn't the one you entered (LND may \
-     have made a new one: enter its current tls.cert in Settings → Node)";
+pub const PIN_MISMATCH: &str = "the node's TLS certificate isn't the one you entered (the node \
+     may have made a new one: enter its current certificate in Settings → Node)";
 
 impl ServerCertVerifier for NodeVerifier {
     fn verify_server_cert(

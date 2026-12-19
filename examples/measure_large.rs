@@ -231,6 +231,7 @@ fn config(node: &FakeElectrum, lnd: &FakeLnd) -> Config {
         dust_threshold_sats: wallet::config::DUST_THRESHOLD_SATS,
         check_next_spends: true,
         lightning: Some(LightningConfig {
+            kind: Default::default(),
             onion: testing::fake_lnd::FAKE_NODE_ONION.into(),
             port: LND_PORT,
             macaroon: Zeroizing::new(lnd.macaroon_hex()),

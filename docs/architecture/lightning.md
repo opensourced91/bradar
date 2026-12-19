@@ -4,11 +4,14 @@
 
 ## Lightning (D45)
 
-Read-only access to **your own LND**, over Tor: the node, its channels and their balances —
-and your payments and invoices ([Lightning payments](#lightning-payments-d46)). The app never
-sends, pays, opens or closes anything. The channel and balance snapshot lives in memory; the
-node's settings are in the vault, and its payments, invoices and channel transactions are stored
-encrypted in `history.db` (payments and invoices v10, memo index v11, channel transactions v12).
+Read-only access to **your own Lightning node**, over Tor: the node, its channels and their
+balances — and your payments and invoices ([Lightning payments](#lightning-payments-d46)). The app
+never sends, pays, opens or closes anything. Which node implementation runs comes from the
+config's `kind` (D62, `lightning/kind.rs::NodeKind`): LND is the implementation in `lnd.rs` and
+`macaroon.rs`, and everything outside those files uses the neutral seam. The channel and balance
+snapshot lives in memory; the node's settings are in the vault, and its payments, invoices and
+channel transactions are stored encrypted in `history.db` (payments and invoices v10, memo index
+v11, channel transactions v12).
 
 ```mermaid
 flowchart LR
@@ -21,15 +24,38 @@ flowchart LR
   P -- "update(generation, …)" --> H
   H -- "watch&lt;u64&gt;" --> E["GET /api/events<br/>event: lightning"]
   H -- "view()" --> A["GET /api/lightning"]
-  P -- "info · balance · channels ·<br/>pending · closed" --> L["Lnd (lnd.rs)"]
+  P -- "info · balance · channels ·<br/>pending · closed" --> L["node for the config's kind<br/>(kind.rs → lnd.rs)"]
   L -- "spawn_blocking: SOCKS5 by name" --> T["Tor proxy"]
   L -- "tokio-rustls (tls.rs) → hyper http1 GET<br/>Grpc-Metadata-macaroon" --> T
   T ==> N["Your LND REST<br/>v3 .onion"]
 ```
 
-### The macaroon check
+### The neutral seams (D62)
 
-`lightning/macaroon.rs::check` runs when a macaroon is saved (and again when a task starts).
+- **Node kind and credential kind** (`kind.rs`). The config has an optional `kind` that defaults
+  to `lnd` and is left out for LND, so older vaults round-trip unchanged. `NodeKind` chooses the
+  node: its `validate_credential` and `allowed` run the kind's own credential check, and its
+  `spawn_poll` and `accounts` build the node for that kind. `Call` names the app's reads
+  (`Info`, `Channels`, `PendingChannels`, `ClosedChannels`, `Balance`, `Payments`, `Invoices`,
+  `Accounts`); `Allowed` is what a checked credential allows, carrying its kind so the call names
+  and error words (`credential_noun`, `call_label`, `renew_hint`) are the kind's own. LND's
+  `Lnd` type and macaroon format stay in `lnd.rs` and `macaroon.rs`. There is no generic
+  multi-node abstraction: one node is configured at a time, and each seam is a match on the kind.
+- **Graph sync is optional.** `NodeInfo::synced_to_graph` is `Option<bool>`: `None` means the node
+  has no such state, never invented as `true`.
+- **History per backend.** `LightningNode::history_mode()` returns a `HistoryMode`:
+  `backwards` says whether older pages can be read backwards, and `absence_is_canceled` says
+  whether an open invoice a checked reread proves absent is marked canceled. LND reports both
+  `true`; a backend without them starts at offset 0, receives no reversed request and never runs
+  `cancel_absent`.
+- **Neutral shared wording.** `mod.rs`, `history.rs` and the routes speak of the credential, a
+  call and an index; the per-kind seam supplies LND's own names and words, so its messages stay
+  the same.
+
+### The credential check (LND)
+
+`lightning/macaroon.rs::check` is the LND arm of the credential seam (D62): it runs through
+`kind::NodeKind::validate_credential` when a macaroon is saved (and again when a task starts).
 It decodes the binary v2 format (`0x02`, a header section with the identifier, caveat
 sections, the 32-byte signature) and LND's identifier (`0x03` + protobuf `MacaroonId { nonce,
 storageId, repeated Op { entity, repeated actions } }`) — reading every length against what is
@@ -88,16 +114,17 @@ calls it doesn't allow, and their features carry an `Unavailable` reason.
 
 - **One `Hub` per session** holds the `LightningView` and a `watch::Sender<u64>` of its
   version. `Lightning::start` (at unlock) and `Lightning::apply` (after a save that changed the
-  node or the Tor proxy) `reset` it — a new **generation** — and spawn `poll` for an `Lnd`;
+  node or the Tor proxy) `reset` it — a new **generation** — and spawn `poll` for the node its
+  config's kind names (`kind.rs::NodeKind::spawn_poll`);
   `update(generation, …)` drops a write from an older generation, so an aborted task that was
   mid-publish can't bring old data back. A version moves only when something other than
   `last_contact` changed.
-- **`poll`** (generic over `N: LightningNode`): `GetInfo` first. `Lnd::info` accepts exactly
-  `chains[0].network = "mainnet"`; a missing, empty or other value is `Invalid`, ending the round
-  before any balance/channel call, `store::bind_node` or history sync. Then each allowed call runs
-  in turn; success → `connected` (or `syncing` while `synced_to_chain` is false), next fetch in
-  60 s; unreachable or an unsupported network → `offline` with `retry_at`, backoff 15 s → 5 min,
-  the last data kept; refused by the node → `refused`, retried after 10 min.
+- **`poll`** (generic over `N: LightningNode`): the node's `info` first: the LND backend accepts
+  exactly `chains[0].network = "mainnet"`; a missing, empty or other value is `Invalid`,
+  ending the round before any balance/channel call, `store::bind_node` or history sync. Then each
+  allowed call runs in turn; success → `connected` (or `syncing` while `synced_to_chain` is
+  false), next fetch in 60 s; unreachable or an unsupported network → `offline` with `retry_at`,
+  backoff 15 s → 5 min, the last data kept; refused by the node → `refused`, retried after 10 min.
 - **The page** (`app.js`): `loadLightning()` at start, on `event: lightning`, after a
   reconnection and after a Lightning save; `lightningHTML` / `lightningCardHTML` /
   `lnStatusModel` are pure. The Overview total is on-chain + `balance.local`.
@@ -114,7 +141,7 @@ Activity feed (D58). Rationale: [D46](../adr/0046-lightning-payments.md).
 
 ```mermaid
 flowchart LR
-  P["Poll::run (tokio task)"] -- "fetch_all: GetInfo + channels" --> L["Lnd"]
+  P["Poll::run (tokio task)"] -- "fetch_all: info + channels" --> L["node for the config's kind"]
   P -- "history::sync(node, allowed, db, pubkey)" --> S["sync"]
   S -- "payments / invoices (PageRequest)" --> L
   L -- "checked Vec&lt;Payment&gt; / Vec&lt;Invoice&gt;" --> S
@@ -125,7 +152,7 @@ flowchart LR
   D -- "lightning::store::list" --> A["GET /api/transactions (the feed, D58)"]
 ```
 
-### The fetch: paging as LND documents it
+### The fetch: paging
 
 LND's REST `ListPayments` / `ListInvoices`: `index_offset` is **exclusive**; a forward page lists
 the entries after it in **ascending** index order (`payment_index`, `add_index`); `reversed=true`
@@ -136,7 +163,10 @@ in the asked direction. A page that isn't is refused — nothing of it stored, t
 unavailable — since a node that pages otherwise can't be paged safely. `include_incomplete=true`
 makes in-flight and failed payments part of the list.
 
-Per round and per kind (payments, then invoices), if the macaroon allows the call:
+This is the LND backend's `HistoryMode` (`backwards: true`, `absence_is_canceled: true`); a
+backend that reports either false skips the matching step below (D62).
+
+Per round and per kind (payments, then invoices), if the credential allows the call:
 
 ```mermaid
 flowchart TD
@@ -240,10 +270,10 @@ Settings → Wallets → *Watch the node's on-chain wallet* (shown once a Lightn
 sequenceDiagram
   participant P as Page (Settings → Wallets)
   participant M as server/
-  participant L as Lnd (over Tor)
+  participant L as node for the config's kind (over Tor)
   participant A as lightning::accounts
   P->>M: GET /api/lightning/accounts (the button)
-  M->>M: macaroon allows ListAccounts? (else {missing})
+  M->>M: credential allows Accounts? (else {missing})
   M->>L: GET /v2/wallet/accounts
   L-->>M: accounts (keys, types, paths, counts) — each value checked
   M->>A: propose(accounts, config, last_used from the store)
@@ -253,7 +283,7 @@ sequenceDiagram
 ```
 
 - **One operation at a time.** `AppState::ln_accounts` has one permit. After the route acquires it,
-  a spawned operation task owns it through the LND read and the store-backed proposal; dropping
+  a spawned operation task owns it through the node read and the store-backed proposal; dropping
   the browser's handler only detaches that task's `JoinHandle`, so the permit is released when the
   work itself finishes. A concurrent request gets 429.
 - **The REST mapping relied on.** LND's `walletrpc.WalletKit.ListAccounts` is served by its REST
@@ -293,7 +323,7 @@ sequenceDiagram
   and force closes → *close*) and `ClosedChannels` (*open*; `closing_tx_hash` → *close*;
   `resolutions[].sweep_txid` → *sweep*). Checked (txid 64 hex, `txid:vout`, peer 66 hex,
   capacity ≤ 21 M BTC) or left out; `bind_node` then `store` (upsert) through the write gate,
-  before `history::sync` — also with a macaroon that reads no payments.
+  before `history::sync` — also with a credential that reads no payments.
 - **Activity** (`transactions::channel_of` → `lightning::channels::tag_of`): a tx's own row (open,
   then close, then sweep), else a sweep when an input spends a close's output (a force close
   pays a script that isn't yours, so the close itself isn't stored; its sweep is). Rows,
@@ -313,7 +343,7 @@ sequenceDiagram
 ## Lightning privacy (`privacy/lightning.rs`, D50)
 
 What your node shows an observer — a mirror like the rest of the privacy module: Note · Caution ·
-Exposed, no score, pure functions, the page writes the sentences. **No new macaroon permission
+Exposed, no score, pure functions, the page writes the sentences. **No new credential permission
 and no new request**: everything comes from what the poll already reads and the store keeps.
 
 ```mermaid
@@ -356,4 +386,4 @@ only a classic close calls for it), `ln_fund_one_group` (a funding spent ≥ 2 o
 Bounded: the report path reads the channel index (a few rows per channel), one pass over the
 node's invoices and one indexed input query per funding tx; `GET /api/lightning` does the same
 without the history, so its count never scans the history. Only kinds and counts of the node's
-addresses ever leave `lnd.rs`: the uris themselves are dropped as they are parsed.
+addresses ever leave the node client: the uris themselves are dropped as they are parsed.

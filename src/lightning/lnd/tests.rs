@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 fn config(fake: &FakeLnd, pin: Option<&TestCert>) -> LightningConfig {
     LightningConfig {
+        kind: Default::default(),
         onion: FAKE_ONION.into(),
         port: fake_lnd::LND_PORT,
         macaroon: Zeroizing::new(fake.macaroon_hex()),

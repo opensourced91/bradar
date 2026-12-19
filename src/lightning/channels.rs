@@ -12,11 +12,11 @@
 //! **What is a channel tx.** *Open* — the funding tx, the txid of a channel point (open,
 //! opening, closing or closed channels). *Close* — the tx that spent the channel point
 //! (`closing_txid` of a closing channel, `closing_tx_hash` of a closed one). *Sweep* — a tx that
-//! took a close's output back into your wallet: LND names some (`resolutions[].sweep_txid`), and
-//! any stored tx spending an output of a close is one too (found at read time, [`tag_of`]).
+//! took a close's output back into your wallet: the node's closed-channel list names some
+//! (`resolutions[].sweep_txid`), and any stored tx spending an output of a close is one too
+//! (found at read time, [`tag_of`]).
 //!
-//! **One node, purged with it.** Rows are keyed by the node's `GetInfo` pubkey, like
-//! `ln_payments`; `lightning::store`'s purge (another node, the node removed, a rescan from scratch,
+//! **One node, purged with it.** Rows are keyed by the node's pubkey, like `ln_payments`; `lightning::store`'s purge (another node, the node removed, a rescan from scratch,
 //! reconcile at unlock) deletes them in the same transaction. Every value from the node is
 //! checked before it is stored: a txid 64 hex, a channel point `txid:vout`, a peer 66 hex, a
 //! capacity at most 21 M BTC — a value that isn't is simply not tagged.
@@ -148,7 +148,7 @@ fn row(
 }
 
 /// The channel txs the node's channel lists name (module docs) — what one poll round already
-/// fetched; a list the macaroon doesn't allow is `None` and adds nothing. Sorted, no repeats:
+/// fetched; a list the credential doesn't allow is `None` and adds nothing. Sorted, no repeats:
 /// duplicate rows coalesce `public` and `taproot` independently, keeping known `false` values.
 pub fn from_node(
     channels: Option<&[Channel]>,
@@ -199,7 +199,7 @@ pub fn from_node(
             ));
         }
     }
-    // A closed channel: LND's summary says neither (unknown — what was recorded while it was
+    // A closed channel: its summary says neither (unknown — what was recorded while it was
     // open stays, `store` never overwrites a known value with NULL).
     for c in closed.unwrap_or_default() {
         let facts = Facts::default();

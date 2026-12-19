@@ -104,15 +104,22 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `bip329.rs` — the file format: `parse`, `ExportRecord`, `MAX_IMPORT_LINES`.
 - Tests: `labels/tests.rs`, `store/tests.rs`, `bip329/tests.rs`.
 
-## `src/lightning/` — your LND, read-only
+## `src/lightning/` — your Lightning node, read-only
 
 - `mod.rs` — `LightningNode` (the trait), `LightningView`, `Hub`, `Lightning`, `Poll`;
   test-only `Lightning::history_db` and `Lightning::hub_weak` for teardown interleavings and
   idle-task release checks.
-- `lnd.rs` — `Lnd` (the real node over Tor), `Endpoint`.
-- `macaroon.rs` — `check` → `Allowed` / `Refusal`; `CALLS`, `BAKE_COMMAND`.
+- `kind.rs` — the neutral node-kind / credential seam (D62): `NodeKind` (the config's kind),
+  `Call`, `Allowed` (what a credential allows, with its kind's own names and error words),
+  `AccountsError`; the kind's match picks the credential check, the poll task and the accounts
+  read.
+- `lnd.rs` — `Lnd` (the real node over Tor), `Endpoint`, the LND arm of the seam (credential
+  check and normalization, call names, accounts, poll construction).
+- `macaroon.rs` — `check` → `Allowed` / `Refusal`; `CALLS`, `BAKE_COMMAND`, `MAX_MACAROON_BYTES`
+  (`MAX_MACAROON_HEX`).
 - `tls.rs` — `client_config`, `NodeVerifier`, `cert_from_pem`.
-- `history.rs` — `Payment`, `Invoice`, `HistoryDb`, `sync`, `check_page`, `CANCELED_TOP_PAGE`.
+- `history.rs` — `Payment`, `Invoice`, `HistoryMode`, `HistoryDb`, `sync`, `check_page`,
+  `CANCELED_TOP_PAGE`.
 - `store.rs` — payments and invoices in `history.db`: `store`, `stored_indexes`, `next_unfinished`,
   `top_invoice_canceled`, `cancel_absent`, `list` (the feed's Lightning part), `waiting`, `LnCursor`,
   `bind_node`, `invoice_hints`.
@@ -233,8 +240,8 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `src/web/app/activity.js::FINDINGS` (the words; the server sends data only)
 - Tests: `src/privacy/tests.rs`, `tests/page/sections/05-privacy-findings.js`
 
-**A Lightning endpoint** (a new read from LND)
-- `src/lightning/macaroon.rs::{CALLS, BAKE_COMMAND}` (the macaroon must allow it)
+**A Lightning endpoint** (a new read from the node)
+- `src/lightning/kind.rs::{Call, NodeKind}` (the neutral call), `src/lightning/macaroon.rs::{CALLS, BAKE_COMMAND}` (LND: the macaroon must allow it)
 - `src/lightning/mod.rs::LightningNode`, `src/lightning/lnd.rs::Endpoint`
 - `src/testing/fake_lnd.rs::FakeLnd`, `src/server/routes/lightning.rs::lightning_status`
 - Tests: `src/lightning/macaroon/tests.rs`, `src/lightning/lnd/tests.rs`,
