@@ -628,6 +628,22 @@ pub struct Timing {
     /// Test hook: when each limited history-fetch slot is accounted, before its network call.
     #[cfg(test)]
     pub fetch_log: Option<Arc<Mutex<Vec<Instant>>>>,
+    /// Test hook: pause in [`Worker::reply_rescans`] after the waiting replies are sent.
+    #[cfg(test)]
+    pub rescan_reply_hook: Option<Arc<RescanReplyHook>>,
+}
+
+/// Test hook for [`Worker::reply_rescans`]: after waking the waiting callers it reports on
+/// `reached` and waits on `release` until the test lets it go on. One-shot: `armed` is consumed
+/// by the first pause.
+#[cfg(test)]
+pub struct RescanReplyHook {
+    /// Set by the test to arm the next pause.
+    pub armed: AtomicBool,
+    /// The worker reports here when it has sent the waiting replies.
+    pub reached: Sender<()>,
+    /// The worker waits on this receiver until the test releases it.
+    pub release: Mutex<Receiver<()>>,
 }
 
 impl Default for Timing {
@@ -649,6 +665,8 @@ impl Default for Timing {
             panic_once: None,
             #[cfg(test)]
             fetch_log: None,
+            #[cfg(test)]
+            rescan_reply_hook: None,
         }
     }
 }
@@ -660,8 +678,8 @@ pub struct Engine {
     stop: Arc<AtomicBool>,
     state: Arc<Mutex<LiveState>>,
     /// Set from a Rescan request until the engine answers it: a second request meanwhile is
-    /// refused ([`Engine::rescan`] → `None`), so a double click can't queue two. A failed command
-    /// send clears it again.
+    /// refused ([`Engine::rescan`] → `None`), so a double click can't queue two. Cleared before
+    /// the waiting replies are sent. A failed command send clears it again.
     rescanning: Arc<AtomicBool>,
     /// Disconnects when the thread ends — however it ends (its sender lives in the thread).
     done: Receiver<()>,
@@ -764,7 +782,9 @@ impl Engine {
 
     /// Ask for a rescan from scratch; the receiver gets its outcome (or disconnects if the
     /// engine stops first or its inbox is already closed). `None` while an earlier rescan is
-    /// still unanswered. A failed command send clears the single-flight flag.
+    /// still unanswered. The worker clears that single-flight flag before it sends a rescan's
+    /// replies, so a caller woken by its reply can call this again at once; a rescan asked in
+    /// that gap is queued as a new request. A failed command send clears the flag.
     pub fn rescan(&self) -> Option<Receiver<Result<(), String>>> {
         self.rescanning
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -1017,7 +1037,7 @@ struct Worker {
     db: Arc<Mutex<Connection>>,
     state: Arc<Mutex<LiveState>>,
     stop: Arc<AtomicBool>,
-    /// Shared with [`Engine::rescan`]; cleared when the waiting rescans are answered.
+    /// Shared with [`Engine::rescan`]; cleared before the waiting rescans are answered.
     rescanning: Arc<AtomicBool>,
     commands: Receiver<Command>,
     timing: Timing,

@@ -1173,9 +1173,20 @@ fn a_trickling_node_hits_the_deadline() {
     assert!(engine.stop(Duration::from_secs(5)));
 }
 
-// D44: a Lock during a long batch ends the engine within one reply — the client
-// checks the engine's stop flag between replies and chunks — instead of after the whole
-// batch. Here every reply trickles in a byte per 10 ms, so one batch takes many seconds.
+/// Bound for `a_stop_during_a_long_batch_ends_the_engine_promptly`: D44 promises Stop ends the
+/// engine within one reply, so the worst wait is the longest reply the fake sends during the
+/// catch-up — 265 bytes (a `blockchain.transaction.get` reply) × the test's 10 ms per trickled
+/// byte = 2.65 s — plus scheduler rounding. macOS rounds a 10 ms sleep up: measured 14 ms per
+/// byte on an M4 Mac, and 33 ms per byte on the Intel CI runner (where Stop, asked 3 s into
+/// the 218-byte headers reply, waited the 4.187 s left of it). At 33 ms per byte the longest
+/// reply is 8.75 s (2.65 s nominal + 6.1 s of sleep rounding); the 7 s margin covers that 6.1 s
+/// plus 0.9 s of thread scheduling, for 9.65 s. The whole catch-up trickles ~22 KiB (over 220 s
+/// nominally), far above the bound, so a Stop that waited for the batch still fails.
+const STOP_BOUND: Duration = Duration::from_millis(265 * 10 + 7_000);
+
+/// D44: a Lock during a long batch ends the engine within one reply — the client
+/// checks the engine's stop flag between replies and chunks — instead of after the whole
+/// batch. Here every reply trickles in a byte per 10 ms, so one batch takes many seconds.
 #[test]
 fn a_stop_during_a_long_batch_ends_the_engine_promptly() {
     let mut chain = fake::demo_chain();
@@ -1191,17 +1202,25 @@ fn a_stop_during_a_long_batch_ends_the_engine_promptly() {
             ..timing()
         },
     );
-    engine.wait_for("catching up", |v| v.phase == "catching_up");
-    // Past the tip (one trickled line, ~2 s): inside the first pipelined walk chunk.
-    std::thread::sleep(Duration::from_secs(3));
+    // Wait until the pipelined walk has sent a subscribe request: the engine is now inside the
+    // long catch-up batch, reading its first trickled reply.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while node.requests_of(SUBSCRIBE) == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the catch-up never reached the walk"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let started = Instant::now();
+    // Wait longer than the bound so a slow Stop is measured there, still far below the batch.
     assert!(
-        engine.stop(Duration::from_secs(5)),
+        engine.stop(STOP_BOUND + Duration::from_secs(5)),
         "the engine had to be detached"
     );
     assert!(
-        started.elapsed() < Duration::from_secs(3),
-        "{:?}",
+        started.elapsed() < STOP_BOUND,
+        "{:?} (bound {STOP_BOUND:?})",
         started.elapsed()
     );
 }
@@ -1537,6 +1556,50 @@ fn a_second_rescan_waits_for_the_first() {
     assert!(engine.rescan().is_none());
     assert_eq!(first.recv_timeout(Duration::from_secs(20)).unwrap(), Ok(()));
     assert!(engine.rescan().is_some()); // answered: accepted again
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// A caller woken by a rescan's reply can ask for the next rescan at once. The hook pauses the
+// worker right after the waiting replies are sent, so the next rescan is asked before the
+// worker gets any further — the gap where the old order still had the single-flight flag set.
+#[test]
+fn a_rescan_right_after_a_reply_is_accepted_at_once() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let path = TempPath::db("live_rescan_after_reply");
+    let db = open_db(&path);
+    let (reached_tx, reached) = mpsc::channel();
+    let (release_tx, release) = mpsc::channel();
+    let hook = Arc::new(RescanReplyHook {
+        armed: AtomicBool::new(false),
+        reached: reached_tx,
+        release: Mutex::new(release),
+    });
+    let engine = Engine::start_with(
+        config(&node),
+        Arc::clone(&db),
+        Timing {
+            rescan_reply_hook: Some(Arc::clone(&hook)),
+            ..timing()
+        },
+    );
+    live(&engine);
+    hook.armed.store(true, Ordering::SeqCst);
+    let first = engine.rescan().unwrap();
+    reached.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(first.recv_timeout(Duration::from_secs(20)).unwrap(), Ok(()));
+    let second = engine.rescan();
+    release_tx.send(()).unwrap();
+    assert!(
+        second.is_some(),
+        "a rescan asked right after the reply was refused"
+    );
+    assert_eq!(
+        second
+            .unwrap()
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap(),
+        Ok(())
+    );
     assert!(engine.stop(Duration::from_secs(5)));
 }
 
