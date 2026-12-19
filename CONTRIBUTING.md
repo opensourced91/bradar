@@ -84,8 +84,9 @@ Every change is hardened as it is written, not later:
   - the narrowest LND macaroon (`macaroon.rs::CALLS`), GET only;
   - Electrum traffic only to onion hosts through the Tor proxy (D29).
 - **Secrets stay secret:** the app never logs passphrases, the database key, macaroons, certificates,
-  or vault and export contents, never writes them to disk unencrypted, and never sends them back
-  to the page (except a labels export the user asks for, encrypted by default). See
+  or vault and export contents, and never writes them to disk unencrypted (a labels export is a
+  download the user asks for, encrypted by default). Passphrases, the database key, macaroons and
+  certificates are never sent back to the page. See
   [`docs/architecture/security.md`](docs/architecture/security.md) for the enforcing rows
   (Count-only logs, Zeroized secrets — best effort, Key hierarchy, Never sent back, Labels).
 - `unsafe` is forbidden (`Cargo.toml` lints). Don't weaken a security check to make a test pass.
