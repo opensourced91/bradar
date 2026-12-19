@@ -261,7 +261,13 @@ no_refusals() { # <stage>
     die "$1: the app refused $((n - refused_seen)) request(s) to a gated route (401) — every page request to one goes through api() (the X-BT-Key header); only the event stream takes ?k="
   fi
 }
-capture() { osascript -l JavaScript "$ROOT/tools/capture.js" "$1" "$SCRATCH/shots"; no_refusals "$(basename "$1" .json)"; }
+capture() {
+  # -AppleShowScrollBars Always is osascript's per-process NSUserDefaults argument domain: it pins
+  # WebKit's legacy 17 px scrollbar gutter without changing the user's scroll-bar preference (see
+  # tools/capture.js's header). Without it, overlay scrollbars lay the page out 17 px wider.
+  osascript -l JavaScript "$ROOT/tools/capture.js" "$1" "$SCRATCH/shots" -AppleShowScrollBars Always
+  no_refusals "$(basename "$1" .json)"
+}
 mkdir "$SCRATCH/shots" "$SCRATCH/review"
 
 echo "== setup page"
