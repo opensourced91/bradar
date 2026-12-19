@@ -83,7 +83,15 @@ Every change is hardened as it is written, not later:
   - age/scrypt vault + SQLCipher, and owner-only file permissions;
   - the narrowest LND macaroon (`macaroon.rs::CALLS`), GET only;
   - Electrum traffic only to onion hosts through the Tor proxy (D29).
+- **Secrets stay secret:** the app never logs passphrases, the database key, macaroons, certificates,
+  or vault and export contents, never writes them to disk unencrypted, and never sends them back
+  to the page (except a labels export the user asks for, encrypted by default). See
+  [`docs/architecture/security.md`](docs/architecture/security.md) for the enforcing rows
+  (Count-only logs, Zeroized secrets — best effort, Key hierarchy, Never sent back, Labels).
 - `unsafe` is forbidden (`Cargo.toml` lints). Don't weaken a security check to make a test pass.
+- **No known vulnerability ships:** a failing security check, an open `cargo audit` advisory
+  without a documented reason (see [`docs/architecture/security.md`](docs/architecture/security.md)
+  § Dependencies), or a hole found in review is fixed before the merge, not after.
 - Found a vulnerability? Report it privately: see [`SECURITY.md`](SECURITY.md).
 
 ## 6. Tests
