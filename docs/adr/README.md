@@ -67,7 +67,7 @@ general left keeps its file, status `Superseded`, with one neutral paragraph (D4
 | [D37](0037-privacy-metrics-design.md) | Privacy metrics design: a mirror, not a judge — local heuristics graded against what you know, findings not a score | revised by D39, D43 |
 | [D38](0038-pre-release-compatibility.md) | Pre-release compatibility: upgrade only from the previous version; refuse older data unchanged | active |
 | [D39](0039-privacy-thresholds.md) | Per-transaction privacy thresholds and the rule for change: only when the observer would be right | revised by D52 |
-| [D40](0040-per-coin-privacy.md) | Per-coin privacy: notes, links an observer would make, origin tags in labels, an endpoint of its own | revised by D41, D52 |
+| [D40](0040-per-coin-privacy.md) | Per-coin privacy: notes, links an observer would make, origin tags in labels, an endpoint of its own | revised by D41, D52, D67 |
 | [D41](0041-privacy-tab.md) | Privacy tab: groups named by their oldest coin, why coins are linked, advice as data, one endpoint | revised by D52 |
 | [D42](0042-coin-history.md) | A coin's history: the largest coin as the main line, branches not followed, 50 steps, an arena | revised by D58 |
 | [D43](0043-wallet-fingerprinting.md) | Wallet fingerprinting: own spends only, traits not names, schema v9 filled by a rescan, not a fill-in | revised by D44, D52 |
@@ -94,3 +94,4 @@ general left keeps its file, status `Superseded`, with one neutral paragraph (D4
 | [D64](0064-blocking-node-client.md) | A blocking node client, not async | revised by D27 |
 | [D65](0065-continuous-integration.md) | Continuous integration on hosted runners | active |
 | [D66](0066-visible-public-keys.md) | A coin's public key visibility: a separate fact, not a privacy level | active |
+| [D67](0067-kyc-sources.md) | KYC sources: which source can link which of your coins | active |
