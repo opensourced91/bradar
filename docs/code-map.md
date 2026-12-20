@@ -202,8 +202,9 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `tools/screenshots.sh` + `tools/capture.js` + `tools/pngdiff.py` — capture the pages against the
   fakes and install the changed `docs/images/` files.
 - `tools/third-party-licenses.py` — writes a release archive's `THIRD-PARTY-LICENSES` from
-  `cargo metadata` for one target and the licence files in the downloaded crates, including
-  bundled SQLCipher and OpenSSL, with explicit sources for crates that ship none.
+  `cargo metadata` for one target, the licence files in the downloaded crates, including bundled
+  SQLCipher and OpenSSL, and the Rust standard library's copyright notice from the toolchain, with
+  explicit pinned sources for crates that ship none.
 
 ## The repository root
 

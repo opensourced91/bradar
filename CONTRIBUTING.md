@@ -163,7 +163,9 @@ when dependencies change.
 on GitHub's standard hosted runners: on macOS, `tools/gates.sh` without `--shots` (the full gates,
 including the page harness); on Linux, `cargo clippy --all-targets -- -D warnings` then
 `cargo test`. CI has read-only repository permission, uses no secrets and caches Cargo's
-downloads and build output. CI takes no screenshots.
+downloads and build output. CI takes no screenshots. A pull request that changes
+`.github/workflows/release.yml` or `tools/third-party-licenses.py` also runs the release workflow's
+four build jobs on standard hosted runners (D68).
 
 **Commit message:** `<kind> (<D#>): <what changed, in plain words>`, where the `D#` is the decision
 the change belongs to. The kind is exactly one of `fix`, `feat`, `perf`, `docs`, `refactor` and
