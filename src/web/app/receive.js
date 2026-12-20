@@ -114,12 +114,16 @@
     countReceiveLabel();
     showError("recv-lbl-error", "");
     renderReceive();
-    syncSource($("recv-lbl-input").value, "recv-lbl");
+    syncSource($("recv-lbl-input").value, "recv-lbl", true);
     $("recv-lbl-input").focus();
   }
   async function saveReceiveLabel(remove = false) {
     const d = S.recv.data;
     if (!d) return;
+    if (!remove && !commitSourceField("recv-lbl")) {
+      $("recv-lbl-source")?.focus();
+      return;
+    }
     const text = remove ? "" : $("recv-lbl-input").value;
     const saved = await postLabel("addr", d.address, text, "recv-lbl-error");
     if (saved === undefined) return;

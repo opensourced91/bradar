@@ -145,7 +145,8 @@
       $("recv-lbl-origin").value = originOf($("recv-lbl-input").value);
       syncSource($("recv-lbl-input").value, "recv-lbl");
     });
-    $("recv-lbl-source").addEventListener("input", () => onSourceInput($("recv-lbl-source"), "recv-lbl"));
+    $("recv-lbl-source").addEventListener("input", () => checkSourceInput($("recv-lbl-source"), "recv-lbl"));
+    $("recv-lbl-source").addEventListener("change", () => applySourceField($("recv-lbl-source"), "recv-lbl"));
     $("recv-lbl-origin").addEventListener("change", () =>
       applyOrigin($("recv-lbl-origin"), $("recv-lbl-input"), $("recv-lbl-count"), "recv-lbl-error"));
     $("recv-lbl-cancel").addEventListener("click", () => { S.recv.editing = false; renderReceive(); });

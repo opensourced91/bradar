@@ -64,6 +64,7 @@
     check(BT.S.cfg.draft.length === 3 && !$("w-list").innerHTML.includes("Remove <bdi>"), "Cancel keeps the wallet");
     $("w-list").click(targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-remove-ask")[0])); await settle();
     $("w-list").click(targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-remove")[0])); await settle();
+    BT.S.labelSources = { names: ["taproot-source"], loading: false, failed: false };
     $("w-save").click(); await settle();
     check(!$("w-ask").hidden && !$("w-forget").hidden && fetchLog.every(c => c.url !== "/config"), "saving a removal: the confirm says what is deleted first");
     check($("w-ask-text").textContent.startsWith("Save 1 change to your wallets: 'Taproot' removed."), "…what will be saved, in one sentence");
@@ -74,6 +75,8 @@
     const wpost = JSON.parse(fetchLog.find(c => c.url === "/config").body);
     eq(wpost.wallets.map(w => w.name), ["Segwit", "Vault <b>2-of-3</b>"], "confirmed: the wallets without the removed one");
     eq([wpost.gap_limit, wpost.auto_lock_minutes], [config.gap_limit, config.auto_lock_minutes], "…and nothing else changed");
+    check(BT.S.labelSources.names === null && BT.S.labelSources.failed === false,
+          "saving wallets resets the source suggestions (the removed wallet's labels are gone)");
     // A wallet's default origin: shown on its row, kept by every other section's save, set by
     // the Origin selector of the wallet editor, posted with the wallets.
     eq(base.wallets.map(w => w.origin), ["kyc", null, null], "the payload carries each wallet's default origin");

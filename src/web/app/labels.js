@@ -22,9 +22,13 @@
       return undefined;
     }
   }
+  // Forget the source suggestions (a label change or a wallet save may have changed them).
+  function resetLabelSources() {
+    S.labelSources = { names: null, loading: false, failed: false };
+  }
   // Labels changed: fresh details for what is open, row titles, coins, recent.
   async function afterLabelsChanged() {
-    S.labelSources = { names: null, loading: false }; // suggestions may name a new source
+    resetLabelSources(); // suggestions may name a new source
     const tx = S.tx;
     const ids = new Set(tx.open);
     if (tx.focus?.txid) ids.add(tx.focus.txid);
@@ -41,12 +45,13 @@
   function rerenderLabels() { refresh("activity", "coins"); }
   // The KYC source names already used in your labels (/api/labels/sources), for the Source
   // field's suggestions: asked once per label change, when KYC is shown; a failure leaves the
-  // field working without suggestions.
-  async function loadLabelSources() {
+  // field working without suggestions and asks again at the next editor opening or KYC choice.
+  async function loadLabelSources(retry = false) {
     const L = S.labelSources;
-    if (L.names !== null || L.loading) return;
+    if (L.names !== null || L.loading || (L.failed && !retry)) return;
     L.loading = true;
-    let names = [];
+    L.failed = false;
+    let names = null;
     try {
       const r = await api("/api/labels/sources");
       if (r.status === 401) { goHome(); return; }
@@ -58,7 +63,8 @@
     finally { L.loading = false; }
     if (L === S.labelSources) {
       L.names = names;
-      fillSourceLists();
+      L.failed = names === null;
+      if (names !== null) fillSourceLists();
     }
   }
   function fillSourceLists() {
@@ -74,7 +80,7 @@
   function setOriginKyc(txid) {
     if (S.hide || !TXID.test(String(txid))) return;
     S.edit = { kind: "tx", ref: txid, preset: "kyc" };
-    loadLabelSources();
+    loadLabelSources(true);
     const target = `#activity?tx=${txid}`;
     if (location.hash === target) { showTab("activity", false); showTxFocus(txid); } else location.hash = target;
   }
@@ -84,12 +90,16 @@
       S.edit = { kind: btn.dataset.kind, ref: btn.dataset.ref };
       rerenderLabels();
       $("lbl-edit-origin").value = originOf($("lbl-edit-input").value);
-      syncSource($("lbl-edit-input").value, "lbl-edit");
+      syncSource($("lbl-edit-input").value, "lbl-edit", true);
       $("lbl-edit-input").focus();
     } else if (act === "cancel") {
       S.edit = null;
       rerenderLabels();
     } else if (act === "save" || act === "remove") {
+      if (act === "save" && !commitSourceField("lbl-edit")) {
+        $("lbl-edit-source")?.focus();
+        return;
+      }
       const text = act === "save" ? $("lbl-edit-input").value : "";
       const saved = await postLabel(btn.dataset.kind, btn.dataset.ref, text, "lbl-edit-error");
       if (saved !== undefined) { S.edit = null; rerenderLabels(); }
@@ -104,7 +114,7 @@
       $("lbl-edit-origin").value = originOf(t.value); // a typed tag shows in the selector
       syncSource(t.value, "lbl-edit");
     } else if (t.id === "lbl-edit-source") {
-      onSourceInput(t, "lbl-edit");
+      checkSourceInput(t, "lbl-edit");
     }
   }
   // The Origin selector rewrites the tag in the label field (`input`), or says why it can't.
@@ -120,11 +130,15 @@
     showError(errorId, "");
     input.value = next;
     count.textContent = `${charCount(next)} / ${MAX_LABEL}`;
-    syncSource(next, prefix);
+    syncSource(next, prefix, select.value === "kyc");
   }
   function onOriginChange(e) {
-    if (e.target && e.target.id === "lbl-edit-origin") {
-      applyOrigin(e.target, $("lbl-edit-input"), $("lbl-edit-count"), "lbl-edit-error");
+    const t = e.target;
+    if (!t) return;
+    if (t.id === "lbl-edit-origin") {
+      applyOrigin(t, $("lbl-edit-input"), $("lbl-edit-count"), "lbl-edit-error");
+    } else if (t.id === "lbl-edit-source") {
+      applySourceField(t, "lbl-edit");
     }
   }
   // Type-to-search, debounced: one request once typing pauses.

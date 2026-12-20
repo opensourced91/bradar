@@ -603,8 +603,9 @@ obtained without identity checks (cash, a meetup, mining).
   already used in your labels. It follows a tag you type in the label, and the field edits one
   name: clearing it leaves plain `#kyc` (**KYC, source not named**). A name the rule refuses, or
   one that won't fit in 255 characters, shows a message by the field and is not written to the
-  label. A label can name several sources (`#kyc:exchange-a #kyc:exchange-b`); with two or more,
-  the Source field shows them read-only and asks you to edit the label text.
+  label; saving waits until the name is fixed or cleared. A label can name several sources
+  (`#kyc:exchange-a #kyc:exchange-b`); with two or more, the Source field shows them read-only
+  and asks you to edit the label text.
 - A tag counts only as a **word of its own**, in any case: `#KYC`, `#KYC:Exchange-A` and plain
   `#kyc` count; `#kycx`, `x#kyc` or `#nokyc:x` don't. An invalid source name (`#kyc:` with no
   name, a longer name, another character) counts as plain `#kyc`, so a typo never hides the KYC

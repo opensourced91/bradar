@@ -220,47 +220,60 @@
         BT.sourceFieldState("Bitstamp #kyc:alpha #kyc:beta").value, BT.sourceFieldState("Bitstamp #kyc:alpha #kyc:beta").readonly],
        [true, false, "alpha", false, "alpha, beta", true], "sourceFieldState: shown only with KYC; read-only with two names");
 
+    // Helpers for both editors: key-by-key typing (input events only), a committed field change.
+    const typeSource = (el, s, box) => {
+      for (let i = 1; i <= s.length; i++) {
+        el.value = s.slice(0, i);
+        if (box) box.dispatch("input", { target: el }); else el.dispatch("input");
+      }
+    };
+    const setSource = (prefix, v, box) => {
+      const el = $(`${prefix}-source`);
+      el.value = v;
+      if (box) { box.dispatch("input", { target: el }); box.dispatch("change", { target: el }); }
+      else { el.dispatch("input"); el.dispatch("change"); }
+    };
+    const openCoinEditor = async () => {
+      $("coins-table").click(targetFor(tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && "data-coin-open" in a)[0])); await settle();
+      $("coins-table").click(targetFor(tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "edit")[0])); await settle();
+    };
+    const saveButton = box => tagsIn($(box).innerHTML, (n, a) => n === "button" && a["data-label-act"] === "save")[0];
+
     // Inline editor: shows, follows, writes, clears, refuses; suggestions from the route; read-only with two names.
     BT = boot({ hash: "#coins" }); await settle();
-    let ks1Fetches = [];
-    routes.unshift(["/api/labels/sources", url => { ks1Fetches.push(url); return [200, { sources: ["alpha", "exchange-b", "<img src=x>"] }]; }]);
-    $("coins-table").click(targetFor(tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && "data-coin-open" in a)[0])); await settle();
-    $("coins-table").click(targetFor(tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "edit")[0])); await settle();
+    let sourceFetches = [];
+    routes.unshift(["/api/labels/sources", url => { sourceFetches.push(url); return [200, { sources: ["alpha", "exchange-b", "<img src=x>"] }]; }]);
+    await openCoinEditor();
     $("lbl-edit-input").value = "Bitstamp #kyc";
     $("coins-table").dispatch("input", { target: $("lbl-edit-input") });
     eq([$("lbl-edit-origin").value, $("lbl-edit-source-field").hidden, $("lbl-edit-source").value],
        ["kyc", false, ""], "a KYC tag shows an empty, editable Source field");
     await settle();
-    eq(ks1Fetches.length, 1, "opening KYC asks /api/labels/sources once");
-    const ks1List = $("lbl-edit-source-list").innerHTML;
-    check(ks1List.includes('<option value="alpha"></option>') && ks1List.includes('<option value="exchange-b"></option>'),
+    eq(sourceFetches.length, 1, "opening KYC asks /api/labels/sources once");
+    const sourceList = $("lbl-edit-source-list").innerHTML;
+    check(sourceList.includes('<option value="alpha"></option>') && sourceList.includes('<option value="exchange-b"></option>'),
           "the Source field suggests the names already used");
-    check(!ks1List.includes("<img") && ks1List.includes("&lt;img src=x&gt;"), "suggestions are escaped");
-    $("lbl-edit-source").value = "Exchange-A";
-    $("coins-table").dispatch("input", { target: $("lbl-edit-source") });
+    check(!sourceList.includes("<img") && sourceList.includes("&lt;img src=x&gt;"), "suggestions are escaped");
+    setSource("lbl-edit", "Exchange-A", $("coins-table"));
     eq([$("lbl-edit-input").value, $("lbl-edit-count").textContent, $("lbl-edit-source-error").textContent],
        ["Bitstamp #kyc:exchange-a", "24 / 255", ""], "a name typed in Source lands in the label as #kyc:<name>, lower-cased");
-    $("lbl-edit-source").value = "bad!";
-    $("coins-table").dispatch("input", { target: $("lbl-edit-source") });
+    setSource("lbl-edit", "bad!", $("coins-table"));
     check($("lbl-edit-input").value === "Bitstamp #kyc:exchange-a" && !$("lbl-edit-source-error").hidden &&
           $("lbl-edit-source-error").textContent.includes("1 to 32"),
           "a refused name shows a message by the field and isn't written to the label");
-    $("lbl-edit-source").value = "x".repeat(33);
-    $("coins-table").dispatch("input", { target: $("lbl-edit-source") });
+    setSource("lbl-edit", "x".repeat(33), $("coins-table"));
     check($("lbl-edit-input").value === "Bitstamp #kyc:exchange-a" && $("lbl-edit-source-error").textContent.includes("1 to 32"),
           "a 33-character name is refused too");
     $("lbl-edit-input").value = "x".repeat(250) + " #kyc";
     $("coins-table").dispatch("input", { target: $("lbl-edit-input") });
-    $("lbl-edit-source").value = "alpha";
-    $("coins-table").dispatch("input", { target: $("lbl-edit-source") });
+    setSource("lbl-edit", "alpha", $("coins-table"));
     check($("lbl-edit-input").value === "x".repeat(250) + " #kyc" && !$("lbl-edit-source-error").hidden &&
           $("lbl-edit-source-error").textContent.startsWith("No room for the tag"),
           "no room for the longer tag: nothing cut, the label unchanged, it says why");
     $("lbl-edit-input").value = "Bitstamp #kyc:exchange-a";
     $("coins-table").dispatch("input", { target: $("lbl-edit-input") });
     eq([$("lbl-edit-source").value, $("lbl-edit-source").readOnly], ["exchange-a", false], "the field follows a typed tag");
-    $("lbl-edit-source").value = "";
-    $("coins-table").dispatch("input", { target: $("lbl-edit-source") });
+    setSource("lbl-edit", "", $("coins-table"));
     eq($("lbl-edit-input").value, "Bitstamp #kyc", "clearing Source leaves plain #kyc");
     $("lbl-edit-input").value = "Bitstamp #KYC:Exchange-A";
     $("coins-table").dispatch("input", { target: $("lbl-edit-input") });
@@ -272,6 +285,7 @@
        "two names: the field is read-only, lists them and says to edit the label text");
     $("lbl-edit-source").value = "other";
     $("coins-table").dispatch("input", { target: $("lbl-edit-source") });
+    $("coins-table").dispatch("change", { target: $("lbl-edit-source") });
     eq($("lbl-edit-input").value, "Bitstamp #kyc:alpha #kyc:beta", "the read-only field writes nothing");
     // Origin changes: Unknown and non-KYC remove named KYC tags; KYC keeps the name.
     $("lbl-edit-input").value = "Bitstamp #kyc:alpha #nokyc";
@@ -286,32 +300,112 @@
     $("lbl-edit-origin").value = ""; $("coins-table").dispatch("change", { target: $("lbl-edit-origin") });
     eq([$("lbl-edit-input").value, $("lbl-edit-source-field").hidden], ["Bitstamp", true], "choosing Unknown removes the KYC tag");
     // Not on every live update: after the first answer, a redraw and typing ask nothing more.
-    const ks1Asked = ks1Fetches.length;
+    const sourcesAsked = sourceFetches.length;
     BT.renderAll(); await settle();
     $("coins-table").dispatch("input", { target: $("lbl-edit-input") });
     BT.S.stale.pv = true; await settle();
-    eq(ks1Fetches.length, ks1Asked, "suggestions are asked once, not on every live update");
+    eq(sourceFetches.length, sourcesAsked, "suggestions are asked once, not on every live update");
     // The redrawn editor HTML carries the escaped suggestions.
     check($("coins-table").innerHTML.includes('id="lbl-edit-source-list"') && !$("coins-table").innerHTML.includes("<img") &&
           $("coins-table").innerHTML.includes("&lt;img src=x&gt;"), "the redrawn editor escapes suggestions in its HTML");
 
-    // A failed suggestions request: the field still shows and works, with no suggestions.
+    // Refused names typed key by key never leave a prefix in the label, and Save keeps the
+    // editor open with the message instead of posting without the name.
     BT = boot({ hash: "#coins" }); await settle();
-    routes.unshift(["/api/labels/sources", [500, "database is locked"]]);
-    $("coins-table").click(targetFor(tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && "data-coin-open" in a)[0])); await settle();
-    $("coins-table").click(targetFor(tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "edit")[0])); await settle();
-    $("lbl-edit-input").value = "Bitstamp #kyc";
+    routes.unshift(["/api/labels/sources", [200, { sources: [] }]]);
+    const sourcePosts = [];
+    routes.unshift(["/api/labels", (url, opts) => {
+      const b = JSON.parse(opts.body);
+      sourcePosts.push(b);
+      return [200, { label: b.label || null }];
+    }]);
+    await openCoinEditor();
+    $("lbl-edit-input").value = "Pay #kyc";
     $("coins-table").dispatch("input", { target: $("lbl-edit-input") });
-    await settle();
+    typeSource($("lbl-edit-source"), "acme.eu", $("coins-table"));
+    check($("lbl-edit-input").value === "Pay #kyc" && !$("lbl-edit-source-error").hidden &&
+          $("lbl-edit-source-error").textContent.includes("1 to 32"),
+          "key by key: a refused character leaves no part of the name in the label");
+    $("coins-table").click(targetFor(saveButton("coins-table"))); await settle();
+    check(sourcePosts.length === 0 && !$("lbl-edit-source").hidden && document.activeElement === $("lbl-edit-source") &&
+          !$("lbl-edit-source-error").hidden,
+          "Save after a refused name doesn't post or close the editor over it");
+    typeSource($("lbl-edit-source"), "b".repeat(33), $("coins-table"));
+    check($("lbl-edit-input").value === "Pay #kyc" && !$("lbl-edit-source-error").hidden &&
+          $("lbl-edit-source-error").textContent.includes("1 to 32"),
+          "key by key: 33 characters are refused with no 32-character prefix left in the label");
+    $("lbl-edit-input").value = "x".repeat(247) + " #kyc";
+    $("coins-table").dispatch("input", { target: $("lbl-edit-input") });
+    typeSource($("lbl-edit-source"), "exchange-", $("coins-table"));
+    check($("lbl-edit-input").value === "x".repeat(247) + " #kyc" && !$("lbl-edit-source-error").hidden &&
+          $("lbl-edit-source-error").textContent.startsWith("No room for the tag"),
+          "key by key: when the room runs out, the label keeps no part of the tag");
+    $("coins-table").click(targetFor(saveButton("coins-table"))); await settle();
+    check(sourcePosts.length === 0 && !$("lbl-edit-source-error").hidden,
+          "Save after no room doesn't post; the message stays visible");
+    $("lbl-edit-input").value = "Pay #kyc";
+    $("coins-table").dispatch("input", { target: $("lbl-edit-input") });
+    typeSource($("lbl-edit-source"), "Exchange-A", $("coins-table"));
+    eq($("lbl-edit-input").value, "Pay #kyc", "a valid name is applied on change or Save, not rewritten on each keystroke");
+    $("coins-table").click(targetFor(saveButton("coins-table"))); await settle();
+    eq([sourcePosts.length, sourcePosts[sourcePosts.length - 1].label], [1, "Pay #kyc:exchange-a"],
+       "Save writes the typed source name to the label before posting");
+
+    // A failed suggestions request: the field still works without suggestions, and the next
+    // editor opening with KYC asks again (not on each keystroke or live update).
+    const withKyc = JSON.parse(JSON.stringify(portfolio));
+    withKyc.utxos.forEach(u => { u.label = { text: "Bitstamp #kyc", from: "coin" }; });
+    BT = boot({ hash: "#coins", p: withKyc }); await settle();
+    sourceFetches = [];
+    routes.unshift(["/api/labels/sources", url => {
+      sourceFetches.push(url);
+      return sourceFetches.length === 1 ? [500, "database is locked"] : [200, { sources: ["fresh"] }];
+    }]);
+    await openCoinEditor();
+    eq(sourceFetches.length, 1, "opening an editor with KYC asks /api/labels/sources once (a failure)");
     check(!$("lbl-edit-source-field").hidden && $("lbl-edit-source-error").textContent === "" && $("lbl-edit-source-list").innerHTML === "",
           "a failed suggestions request leaves the Source field working without suggestions");
-    $("lbl-edit-source").value = "alpha";
-    $("coins-table").dispatch("input", { target: $("lbl-edit-source") });
+    $("lbl-edit-input").value = "Bitstamp #kyc x";
+    $("coins-table").dispatch("input", { target: $("lbl-edit-input") });
+    BT.renderAll(); await settle();
+    eq(sourceFetches.length, 1, "a failed request is not retried on each keystroke or live update");
+    $("coins-table").click(targetFor(tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "cancel")[0])); await settle();
+    $("coins-table").click(targetFor(tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "edit")[0])); await settle();
+    eq(sourceFetches.length, 2, "reopening an editor with KYC asks /api/labels/sources again after a failure");
+    check($("lbl-edit-source-list").innerHTML.includes('<option value="fresh"></option>'), "…and fills the suggestions");
+    setSource("lbl-edit", "alpha", $("coins-table"));
     eq($("lbl-edit-input").value, "Bitstamp #kyc:alpha", "…and a name typed there still lands in the label");
+
+    // Choosing KYC after a failure asks again too.
+    BT = boot({ hash: "#coins" }); await settle();
+    sourceFetches = [];
+    routes.unshift(["/api/labels/sources", url => { sourceFetches.push(url); return [500, "database is locked"]; }]);
+    await openCoinEditor();
+    $("lbl-edit-input").value = "Bitstamp";
+    $("coins-table").dispatch("input", { target: $("lbl-edit-input") });
+    $("lbl-edit-origin").value = "nokyc"; $("coins-table").dispatch("change", { target: $("lbl-edit-origin") });
+    eq(sourceFetches.length, 0, "non-KYC asks no suggestions");
+    $("lbl-edit-origin").value = "kyc"; $("coins-table").dispatch("change", { target: $("lbl-edit-origin") });
+    await settle();
+    eq(sourceFetches.length, 1, "choosing KYC asks once (a failure)");
+    $("lbl-edit-input").value = "Bitstamp #kyc x";
+    $("coins-table").dispatch("input", { target: $("lbl-edit-input") });
+    await settle();
+    eq(sourceFetches.length, 1, "typing in the label after a failure doesn't retry");
+    $("lbl-edit-origin").value = "nokyc"; $("coins-table").dispatch("change", { target: $("lbl-edit-origin") });
+    $("lbl-edit-origin").value = "kyc"; $("coins-table").dispatch("change", { target: $("lbl-edit-origin") });
+    await settle();
+    eq(sourceFetches.length, 2, "choosing KYC again after a failure asks again");
 
     // Receive's editor: the same Source field and route.
     BT = boot({ hash: "#overview" }); await settle();
     routes.unshift(["/api/labels/sources", [200, { sources: ["exchange-a"] }]]);
+    const receivePosts = [];
+    routes.unshift(["/api/labels", (url, opts) => {
+      const b = JSON.parse(opts.body);
+      receivePosts.push(b);
+      return [200, { label: b.label || null }];
+    }]);
     G.location.hash = "#receive"; fire("hashchange"); await settle();
     $("recv-lbl-add").click(); await settle();
     eq([$("recv-lbl-origin").value, $("recv-lbl-source-field").hidden], ["", true], "Receive: Source is hidden with Unknown");
@@ -321,16 +415,13 @@
        "Receive: KYC shows the Source field");
     await settle();
     check($("recv-lbl-source-list").innerHTML.includes('<option value="exchange-a"></option>'), "Receive: suggestions come from the same route");
-    $("recv-lbl-source").value = "Exchange-B";
-    $("recv-lbl-source").dispatch("input");
+    setSource("recv-lbl", "Exchange-B");
     eq([$("recv-lbl-input").value, $("recv-lbl-count").textContent], ["Meetup #kyc:exchange-b", "22 / 255"],
        "Receive: a name typed in Source lands in the label");
-    $("recv-lbl-source").value = "bad!";
-    $("recv-lbl-source").dispatch("input");
+    setSource("recv-lbl", "bad!");
     check($("recv-lbl-input").value === "Meetup #kyc:exchange-b" && !$("recv-lbl-source-error").hidden,
           "Receive: a refused name shows a message by the field and isn't written");
-    $("recv-lbl-source").value = "";
-    $("recv-lbl-source").dispatch("input");
+    setSource("recv-lbl", "");
     eq($("recv-lbl-input").value, "Meetup #kyc", "Receive: clearing Source leaves plain #kyc");
     $("recv-lbl-input").value = "Meetup #kyc:a #kyc:b";
     $("recv-lbl-input").dispatch("input");
@@ -342,6 +433,36 @@
        "Receive: choosing non-KYC removes the named KYC tags");
     $("recv-lbl-origin").value = "kyc"; $("recv-lbl-origin").dispatch("change");
     eq([$("recv-lbl-input").value, $("recv-lbl-source-field").hidden], ["Meetup #kyc", false], "Receive: choosing KYC shows Source");
-    const ks1Idx = readFile(`${root}/src/web/index.html`);
-    check(ks1Idx.includes('id="recv-lbl-source"') && ks1Idx.includes('id="recv-lbl-source-list"'), "Receive's markup has the Source field");
+    // Receive key by key: refusals stay out of the label and Save keeps the editor open.
+    $("recv-lbl-input").value = "Pay #kyc";
+    $("recv-lbl-input").dispatch("input");
+    typeSource($("recv-lbl-source"), "acme.eu");
+    check($("recv-lbl-input").value === "Pay #kyc" && !$("recv-lbl-source-error").hidden &&
+          $("recv-lbl-source-error").textContent.includes("1 to 32"),
+          "Receive key by key: a refused character leaves no part of the name in the label");
+    $("recv-lbl-save").click(); await settle();
+    check(receivePosts.length === 0 && !$("recv-lbl-edit").hidden && document.activeElement === $("recv-lbl-source") &&
+          !$("recv-lbl-source-error").hidden,
+          "Receive: Save after a refused name doesn't post or close the editor over it");
+    typeSource($("recv-lbl-source"), "b".repeat(33));
+    check($("recv-lbl-input").value === "Pay #kyc" && $("recv-lbl-source-error").textContent.includes("1 to 32"),
+          "Receive key by key: 33 characters are refused with no prefix in the label");
+    $("recv-lbl-input").value = "x".repeat(247) + " #kyc";
+    $("recv-lbl-input").dispatch("input");
+    typeSource($("recv-lbl-source"), "exchange-");
+    check($("recv-lbl-input").value === "x".repeat(247) + " #kyc" && !$("recv-lbl-source-error").hidden &&
+          $("recv-lbl-source-error").textContent.startsWith("No room for the tag"),
+          "Receive key by key: no room leaves no part of the tag in the label");
+    $("recv-lbl-save").click(); await settle();
+    check(receivePosts.length === 0 && !$("recv-lbl-edit").hidden && !$("recv-lbl-source-error").hidden,
+          "Receive: Save after no room doesn't post; the message stays visible");
+    $("recv-lbl-input").value = "Pay #kyc";
+    $("recv-lbl-input").dispatch("input");
+    typeSource($("recv-lbl-source"), "Exchange-A");
+    eq($("recv-lbl-input").value, "Pay #kyc", "Receive: a valid name is applied on change or Save, not on each keystroke");
+    $("recv-lbl-save").click(); await settle();
+    eq([receivePosts.length, receivePosts[receivePosts.length - 1].label], [1, "Pay #kyc:exchange-a"],
+       "Receive: Save writes the typed source name to the label before posting");
+    const receiveMarkup = readFile(`${root}/src/web/index.html`);
+    check(receiveMarkup.includes('id="recv-lbl-source"') && receiveMarkup.includes('id="recv-lbl-source-list"'), "Receive's markup has the Source field");
 

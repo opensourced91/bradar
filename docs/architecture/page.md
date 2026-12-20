@@ -279,9 +279,11 @@ label**. Receive never shows the saved text outside the opened editor (that scre
 payer). The editors also share the origin rules (D40, D67): **Origin** sets the label's tag;
 with KYC chosen an optional **Source** field edits one `#kyc:<name>` source name, suggests the
 names `GET /api/labels/sources` returns, follows a tag typed in the label, and is read-only
-listing them when the label names two or more (with a note to edit the label text). A refused
-name or a tag that doesn't fit shows a message by the field and is not written; the label's
-other words keep their order and spelling (`originOf`, `withOrigin`, `withSource`).
+listing them when the label names two or more (with a note to edit the label text). The field's
+draft is checked as you type; a valid name is written to the label when the field changes or on
+Save. A refused name or a tag that doesn't fit shows a message by the field, leaves the label
+unchanged and keeps Save open; the label's other words keep their order and spelling (`originOf`,
+`withOrigin`, `withSource`).
 
 **Search** (`q`): `labels::fold` = Unicode lowercase. Activity: `matching_txids` builds the
 candidate set from the matching labels (tx labels; output labels → their txid; address labels →

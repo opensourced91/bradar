@@ -172,11 +172,66 @@
         <span class="error" id="${prefix}-source-error" role="alert"></span>
       </div>`;
   }
-  // Show the Source field from the label text and fill its suggestions; asks the server once
-  // when KYC is shown.
-  function syncSource(text, prefix) {
+  // The Source field's draft (pure): the label it would become, or the message that refuses it.
+  // A refused name or a tag that doesn't fit changes nothing.
+  function sourceDraft(text, raw) {
+    const nameError = `A source name has 1 to ${MAX_SOURCE_NAME} letters, digits, - or _.`;
+    const roomError = `No room for the tag: shorten the label first (${MAX_LABEL} characters at most).`;
+    const v = String(raw ?? "").trim();
+    let next;
+    if (v === "") next = withSource(text, "");
+    else {
+      const name = sourceName(v);
+      if (name === null) return { error: nameError };
+      next = withSource(text, name);
+    }
+    return charCount(next) > MAX_LABEL ? { error: roomError } : { next };
+  }
+  // A keystroke in the Source field only checks the draft: the label changes when the field
+  // changes (blur) or on Save, so it never holds part of a name that is later refused.
+  function checkSourceInput(el, prefix) {
+    if (el.readOnly) return true;
+    const labelInput = $(`${prefix}-input`);
+    if (!labelInput) return true;
+    const d = sourceDraft(labelInput.value, el.value);
+    showError(`${prefix}-source-error`, d.error || "");
+    return !d.error;
+  }
+  // Write the Source field's value to the label: `#kyc:<name>`, or plain #kyc when cleared.
+  // Returns false (and shows the message by the field) for a refused name or one that won't fit.
+  function applySourceField(el, prefix) {
+    if (el.readOnly) return true;
+    const labelInput = $(`${prefix}-input`);
+    if (!labelInput) return true;
+    const d = sourceDraft(labelInput.value, el.value);
+    const err = `${prefix}-source-error`;
+    if (d.error) {
+      showError(err, d.error);
+      return false;
+    }
+    showError(err, "");
+    labelInput.value = d.next;
+    const count = $(`${prefix}-count`);
+    if (count) count.textContent = `${charCount(d.next)} / ${MAX_LABEL}`;
+    const origin = $(`${prefix}-origin`);
+    if (origin) origin.value = originOf(d.next);
+    return true;
+  }
+  // Before saving: write a valid Source draft to the label; false = refused, the editor stays open.
+  function commitSourceField(prefix) {
+    const labelInput = $(`${prefix}-input`);
+    if (!labelInput) return true;
+    const st = sourceFieldState(labelInput.value);
+    if (!st.visible || st.readonly) return true;
+    const input = $(`${prefix}-source`);
+    return input ? applySourceField(input, prefix) : true;
+  }
+  // Show the Source field from the label text and fill its suggestions; asks the server when
+  // KYC is opened or chosen (not on every keystroke or live update).
+  function syncSource(text, prefix, retry = false) {
     const st = sourceFieldState(text);
     const field = $(`${prefix}-source-field`);
+    const wasVisible = !!field && !field.hidden;
     if (field) field.hidden = !st.visible;
     if (!st.visible) return;
     const input = $(`${prefix}-source`);
@@ -186,35 +241,7 @@
     showError(`${prefix}-source-error`, "");
     const list = $(`${prefix}-source-list`);
     if (list) list.innerHTML = sourceOptionsHTML(S.labelSources.names);
-    loadLabelSources();
-  }
-  // A name typed in the Source field: writes #kyc:<name> (or plain #kyc when cleared), refuses
-  // an invalid name and a tag that doesn't fit without touching the label.
-  function onSourceInput(el, prefix) {
-    if (el.readOnly) return;
-    const labelInput = $(`${prefix}-input`);
-    const err = `${prefix}-source-error`;
-    const raw = String(el.value ?? "").trim();
-    let next;
-    if (raw === "") next = withSource(labelInput.value, "");
-    else {
-      const name = sourceName(raw);
-      if (name === null) {
-        showError(err, `A source name has 1 to ${MAX_SOURCE_NAME} letters, digits, - or _.`);
-        return;
-      }
-      next = withSource(labelInput.value, name);
-    }
-    if (charCount(next) > MAX_LABEL) {
-      showError(err, `No room for the tag: shorten the label first (${MAX_LABEL} characters at most).`);
-      return;
-    }
-    showError(err, "");
-    labelInput.value = next;
-    const count = $(`${prefix}-count`);
-    if (count) count.textContent = `${charCount(next)} / ${MAX_LABEL}`;
-    const origin = $(`${prefix}-origin`);
-    if (origin) origin.value = originOf(next);
+    loadLabelSources(retry || !wasVisible);
   }
   const originOptions = current => [["", "Unknown"], ["kyc", "KYC"], ["nokyc", "non-KYC"]]
     .map(([v, t]) => `<option value="${v}"${v === current ? " selected" : ""}>${t}</option>`).join("");
