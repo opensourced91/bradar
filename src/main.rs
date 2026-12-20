@@ -16,8 +16,8 @@ mod lightning;
 mod privacy;
 mod server;
 mod storage;
-// Test-only: the fake Electrum server, the fake LND (D45) and the multisig vectors (D35) — never
-// compiled into the release binary.
+// Test-only: the fake Electrum server, the fake LND (D45), the fake Core Lightning (D62) and the
+// multisig vectors (D35) — never compiled into the release binary.
 #[cfg(test)]
 mod testing;
 mod util;

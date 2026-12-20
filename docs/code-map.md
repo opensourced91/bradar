@@ -154,12 +154,15 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 
 - `testing/fake_electrum.rs` — `FakeElectrum`, `FakeChain`, `demo_chain`, `FAKE_ONION`.
 - `testing/fake_lnd.rs` — `FakeLnd`, `Ledger`, `Ledger::demo_at`, `DEMO_NOW`, `bake`, `app_macaroon`.
+- `testing/fake_cln.rs` — `FakeCln`, `Ledger`, `Ledger::demo_at`, `DEMO_NOW`, `APP_METHODS`,
+  `app_rune`, `payment_json`, `invoice_json`, `chain_move_json`.
 - `testing/large_fixtures.rs` — `Tier`, `HonestFixture`, `fixture`, `lightning_ledger`,
   `closed_channels_json`: deterministic S/M/L wallet, Lightning and same-window privacy histories.
 - `testing/measurement.rs` — `MeasuredGuard`, `DbMetrics`, `RssSampler`, `ScratchDir`, `percentile`:
   support used by the measurement example (the ordinary app never links it).
 - `testing/multisig_vectors.rs` — `CoreVectors` (from `tests/vectors/multisig_core.json`).
-- `examples/fake_electrum.rs`, `examples/fake_lnd.rs` — the fakes as programs, for manual runs.
+- `examples/fake_electrum.rs`, `examples/fake_lnd.rs`, `examples/fake_cln.rs` — the fakes as
+  programs, for manual runs.
 - `examples/measure_large.rs` — the release-mode S/M/L runner: 1/4/16 concurrency, latency, RSS,
   DB wait/hold and fake-node request counts (see `architecture/testing.md` § Measuring).
 
@@ -246,7 +249,8 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 **A Lightning endpoint** (a new read from the node)
 - `src/lightning/kind.rs::{Call, NodeKind}` (the neutral call), `src/lightning/macaroon.rs::{CALLS, BAKE_COMMAND}` (LND: the macaroon must allow it), `src/lightning/rune.rs::{METHODS, CREATE_COMMAND}` (Core Lightning: the rune must allow it)
 - `src/lightning/mod.rs::LightningNode`, `src/lightning/lnd.rs::Endpoint`
-- `src/testing/fake_lnd.rs::FakeLnd`, `src/server/routes/lightning.rs::lightning_status`
+- `src/testing/fake_lnd.rs::FakeLnd`, `src/testing/fake_cln.rs::FakeCln`,
+  `src/server/routes/lightning.rs::lightning_status`
 - Tests: `src/lightning/macaroon/tests.rs`, `src/lightning/rune/tests.rs`,
   `src/lightning/lnd/tests.rs`, `src/server/tests/lightning_routes.rs`,
   `tests/page/sections/10-lightning.js`
