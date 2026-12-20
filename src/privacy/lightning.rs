@@ -3,10 +3,10 @@
 //! ([`ChannelIndex`]), no SQL, no I/O, no network.
 //!
 //! ```text
-//!   GetInfo uris ─► AddressCounts ─┐
-//!   ListChannels (private, Taproot) ┼─► NodeFacts ─► node_findings ─► the "Your Lightning node"
-//!   ln_invoices.route_hints ────────┤                 + advice           section (and the count
-//!   funding txs' inputs (origins) ──┘                                    on the Lightning tab)
+//!   the node's announced addresses ─► AddressCounts ─┐
+//!   open channels (private, Taproot) ────────────────┼─► NodeFacts ─► node_findings ─►
+//!   ln_invoices.route_hints ─────────────────────────┤   the "Your Lightning node" section
+//!   funding txs' inputs (origins) ───────────────────┘   (and the count on the Lightning tab)
 //!   ln_channel_txs (public, taproot) ─► coin_notes ─► merged into each coin's notes (Coins,
 //!                                                     groups, a coin's history)
 //! ```
@@ -72,7 +72,7 @@ pub struct Funding {
 /// Everything the node findings read, gathered before any rule runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NodeFacts {
-    /// The addresses `GetInfo` announces, by kind; `None` = the node hasn't answered yet.
+    /// The node's announced addresses, by kind; `None` = the node hasn't answered yet.
     pub announced: Option<AddressCounts>,
     /// The open channels; `None` = not read (not answered yet, or the credential doesn't allow
     /// it).

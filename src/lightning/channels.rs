@@ -16,7 +16,8 @@
 //! (`resolutions[].sweep_txid`), and any stored tx spending an output of a close is one too
 //! (found at read time, [`tag_of`]).
 //!
-//! **One node, purged with it.** Rows are keyed by the node's pubkey, like `ln_payments`; `lightning::store`'s purge (another node, the node removed, a rescan from scratch,
+//! **One node, purged with it.** Rows are keyed by the node's pubkey, like `ln_payments`;
+//! `lightning::store`'s purge (another node, the node removed, a rescan from scratch,
 //! reconcile at unlock) deletes them in the same transaction. Every value from the node is
 //! checked before it is stored: a txid 64 hex, a channel point `txid:vout`, a peer 66 hex, a
 //! capacity at most 21 M BTC — a value that isn't is simply not tagged.
