@@ -5,8 +5,9 @@
 //! ```text
 //!   the node's announced addresses ─► AddressCounts ─┐
 //!   open channels (private, Taproot) ────────────────┼─► NodeFacts ─► node_findings ─►
-//!   ln_invoices.route_hints ─────────────────────────┤   the "Your Lightning node" section
-//!   funding txs' inputs (origins) ───────────────────┘   (and the count on the Lightning tab)
+//!   ln_invoices.route_hints ─────────────────────────┤   + advice ─► the "Your Lightning node"
+//!   funding txs' inputs (origins) ───────────────────┘               section (and the count on
+//!                                                                    the Lightning tab)
 //!   ln_channel_txs (public, taproot) ─► coin_notes ─► merged into each coin's notes (Coins,
 //!                                                     groups, a coin's history)
 //! ```
