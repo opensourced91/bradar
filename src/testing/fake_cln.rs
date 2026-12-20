@@ -26,14 +26,14 @@
 //! `index`, or any other parameter is refused (`-32602`). This fake never serves a reversed page.
 //!
 //! **The made-up ledger** ([`Ledger`]) a test can change: open, pending and closed channels
-//! (each `listpeerchannels` entry with CLN's `state_changes` history ending in its state),
-//! payments and invoices of every status (MPP parts grouped by `payment_hash` + `groupid`,
-//! BOLT11 and BOLT12 invoices with route hints), and chain moves with funding, close, sweep and
-//! `delayed_to_us` transactions plus unrelated wallet moves to ignore. [`Ledger::demo_at`]
-//! anchors every date to one unix time, so the standalone example's screenshot run is
-//! deterministic (like [`super::fake_lnd::Ledger::demo_at`]). `decode` reads the creation time,
-//! expiry, hash tag and hint count from the made-up invoice strings built by [`invoice_json`];
-//! a test can still replace any route's answer with [`FakeCln::set_answer`].
+//! (each `listpeerchannels` entry with CLN's `state_changes` history starting once the channel
+//! is saved and ending in its state), payments and invoices of every status (MPP parts grouped
+//! by `payment_hash` + `groupid`, BOLT11 and BOLT12 invoices with route hints), and chain moves
+//! with funding, close, sweep and `delayed_to_us` transactions plus unrelated wallet moves to
+//! ignore. [`Ledger::demo_at`] anchors every date to one unix time, so the standalone example's
+//! screenshot run is deterministic (like [`super::fake_lnd::Ledger::demo_at`]). `decode` reads
+//! the creation time, expiry, hash tag and hint count from the made-up invoice strings built by
+//! [`invoice_json`]; a test can still replace any route's answer with [`FakeCln::set_answer`].
 
 use super::fake_lnd::{FAKE_NODE_ONION, TestCert, serve_socks};
 use base64::Engine;
@@ -674,7 +674,9 @@ impl Ledger {
                 opened_at(now.saturating_sub(13 * d)),
             )
             .json(),
-            // Pending opening: DUALOPEND_AWAITING_LOCKIN -> opening.
+            // Pending opening: DUALOPEND_AWAITING_LOCKIN -> opening. Its history starts at
+            // DUALOPEND_OPEN_COMMITTED: CLN records a channel's state changes only once it has
+            // saved the channel.
             PeerChannel {
                 tag: 0xd4,
                 outnum: 1,
@@ -689,29 +691,13 @@ impl Ledger {
                 htlcs: Vec::new(),
                 closer: None,
                 scratch_txid: None,
-                state_changes: vec![
-                    state_change(
-                        pending_open,
-                        "DUALOPEND_OPEN_INIT",
-                        "DUALOPEND_OPEN_COMMIT_READY",
-                        "remote",
-                        "Ready to send our commitment sigs",
-                    ),
-                    state_change(
-                        pending_open.saturating_add(600),
-                        "DUALOPEND_OPEN_COMMIT_READY",
-                        "DUALOPEND_OPEN_COMMITTED",
-                        "remote",
-                        "Commitment transaction committed",
-                    ),
-                    state_change(
-                        pending_open.saturating_add(1_200),
-                        "DUALOPEND_OPEN_COMMITTED",
-                        "DUALOPEND_AWAITING_LOCKIN",
-                        "user",
-                        "Sigs exchanged, waiting for lock-in",
-                    ),
-                ],
+                state_changes: vec![state_change(
+                    pending_open,
+                    "DUALOPEND_OPEN_COMMITTED",
+                    "DUALOPEND_AWAITING_LOCKIN",
+                    "user",
+                    "Sigs exchanged, waiting for lock-in",
+                )],
             }
             .json(),
             // Cooperative shutdown -> closing.
@@ -2648,6 +2634,35 @@ mod tests {
         assert_ne!(
             l.peer_channels[0]["state_changes"][1]["timestamp"],
             shifted.peer_channels[0]["state_changes"][1]["timestamp"]
+        );
+    }
+
+    #[test]
+    fn a_history_starts_once_the_channel_is_saved() {
+        let ledger = Ledger::demo_at(DEMO_NOW);
+        for c in &ledger.peer_channels {
+            for change in c["state_changes"].as_array().expect("state_changes") {
+                let old = change["old_state"].as_str().expect("old_state");
+                assert!(
+                    !matches!(old, "DUALOPEND_OPEN_INIT" | "DUALOPEND_OPEN_COMMIT_READY"),
+                    "{change}"
+                );
+            }
+        }
+        let pending = ledger
+            .peer_channels
+            .iter()
+            .find(|c| c["state"] == "DUALOPEND_AWAITING_LOCKIN")
+            .expect("pending opening");
+        let changes = pending["state_changes"].as_array().expect("state_changes");
+        assert_eq!(changes.len(), 1, "{pending}");
+        assert_eq!(
+            changes[0]["old_state"], "DUALOPEND_OPEN_COMMITTED",
+            "{pending}"
+        );
+        assert_eq!(
+            changes[0]["new_state"], "DUALOPEND_AWAITING_LOCKIN",
+            "{pending}"
         );
     }
 
