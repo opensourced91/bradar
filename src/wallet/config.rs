@@ -407,21 +407,25 @@ impl Wallet {
     }
 }
 
-/// Largest macaroon accepted in the vault, as hex (two characters per byte).
-pub const MAX_MACAROON_HEX: usize = 2 * crate::lightning::macaroon::MAX_MACAROON_BYTES;
-
-/// Your Lightning node (D45, Settings → Node): reached over Tor through the same proxy as
-/// the Electrum server. Stored in the vault only; **the macaroon and the certificate never go
-/// back to the page** (`GET /api/config` says only how many calls the macaroon allows and
+/// Your Lightning node (D45, D62, Settings → Node): reached over Tor through the same proxy as
+/// the Electrum server. Stored in the vault only; **the credential and the certificate never go
+/// back to the page** (`GET /api/config` says only how many calls the credential allows and
 /// whether a certificate is pinned).
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct LightningConfig {
+    /// Which node implementation this is (D62); defaults to LND and is left out when LND, so
+    /// older vaults round-trip unchanged.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::lightning::NodeKind::is_default"
+    )]
+    pub kind: crate::lightning::NodeKind,
     /// The node's REST interface as a v3 onion, lowercase ([`normalize_lightning_onion`]).
     pub onion: String,
     /// Its REST port (LND's default is 8080).
     pub port: u16,
-    /// The macaroon, hex — checked to allow only the app's eight calls
-    /// ([`crate::lightning::macaroon::check`]). Scrubbed from memory when dropped.
+    /// The LND credential, hex — checked by the LND credential seam to allow only the app's
+    /// eight calls (D62: a node kind's own check). Scrubbed from memory when dropped.
     pub macaroon: Zeroizing<String>,
     /// The node's TLS certificate (DER, hex) when pinned; `None` = any certificate, for the
     /// onion only ([`crate::lightning::tls`]).
@@ -430,36 +434,23 @@ pub struct LightningConfig {
 }
 
 impl LightningConfig {
-    /// The calls the stored macaroon allows (`None` if it doesn't pass the check — it always
+    /// What the stored credential allows (`None` if it doesn't pass its kind's check — it always
     /// does once validated).
-    pub fn allowed(&self) -> Option<crate::lightning::macaroon::Allowed> {
-        let bytes = Zeroizing::new(Vec::<u8>::from_hex(&self.macaroon).ok()?);
-        crate::lightning::macaroon::check(&bytes).ok()
+    pub fn allowed(&self) -> Option<crate::lightning::Allowed> {
+        let kind = self.kind;
+        kind.allowed(self)
     }
 
-    /// Check and normalize (D45): the host a v3 onion (lowercased here), a port, the macaroon
-    /// hex of at most [`MAX_MACAROON_HEX`] characters that passes the permission check (its
-    /// refusal text, with the bake command, is the error), the certificate one rustls reads.
+    /// Check and normalize (D45, D62): the host a v3 onion (lowercased here), a port, the
+    /// credential by the kind's own check (its refusal text, with what to do, is the error), and
+    /// the certificate one rustls reads.
     fn validate(&mut self) -> Result<(), Box<dyn Error>> {
         self.onion = normalize_lightning_onion(&self.onion)?;
         if self.port == 0 {
             return Err("the Lightning node's port must be between 1 and 65535".into());
         }
-        let trimmed = self.macaroon.trim();
-        if trimmed.is_empty() {
-            return Err("add the macaroon (the file or its hex)".into());
-        }
-        if trimmed.len() > MAX_MACAROON_HEX {
-            return Err(crate::lightning::macaroon::Refusal::TooLarge
-                .to_string()
-                .into());
-        }
-        let bytes =
-            Zeroizing::new(Vec::<u8>::from_hex(trimmed).map_err(
-                |_| "the macaroon must be the file `lncli bakemacaroon` saved, or its hex",
-            )?);
-        crate::lightning::macaroon::check(&bytes)?;
-        self.macaroon = Zeroizing::new(trimmed.to_ascii_lowercase());
+        let kind = self.kind;
+        kind.validate_credential(self)?;
         if let Some(cert) = &self.cert {
             let der = Vec::<u8>::from_hex(cert).map_err(|_| "the stored certificate isn't hex")?;
             crate::lightning::tls::check_cert(&der)?;

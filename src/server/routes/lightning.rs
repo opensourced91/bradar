@@ -33,7 +33,7 @@ pub(crate) struct LightningStatus {
 
 /// `GET /api/lightning` (D45): your Lightning node's state and the last data fetched from it —
 /// node, balances, channels — from memory (the poll task's snapshot; nothing is stored). Never
-/// the macaroon, the certificate or the onion. Gated; the page fetches it at start and when the
+/// the credential, the certificate or the onion. Gated; the page fetches it at start and when the
 /// event stream sends `lightning`. With a node, also the count of the Privacy tab's findings
 /// about it (D50: [`privacy::lightning::node_findings`] over the same facts; a few indexed
 /// queries, no history scan) — a failure there only leaves the count out.
@@ -83,8 +83,8 @@ pub(crate) async fn lightning_status(
 /// `GET /api/lightning/accounts` body (D48).
 #[derive(Serialize)]
 pub(crate) struct LnAccountsBody {
-    /// The call the stored macaroon lacks for this (`/walletrpc.WalletKit/ListAccounts`);
-    /// then nothing was asked and `proposal` is `null`.
+    /// The app's accounts call the stored credential lacks (LND:
+    /// `/walletrpc.WalletKit/ListAccounts`); then nothing was asked and `proposal` is `null`.
     missing: Option<&'static str>,
     proposal: Option<lightning::accounts::Proposal>,
 }
@@ -95,7 +95,7 @@ pub(crate) struct LnAccountsBody {
 /// path, derived counts, the descriptor(s), whether each is already watched, and a gap-limit
 /// warning ([`lightning::accounts::propose`]). **Changes nothing**: the page saves the ticked
 /// wallets through the normal config save. Gated; no node → 404; one at a time (429); a
-/// macaroon without the call → 200 with `missing` (nothing sent); the node unreachable or
+/// credential without the call → 200 with `missing` (nothing sent); the node unreachable or
 /// refusing → 502 with its reason. Not counted as activity (a GET). The operation task owns the
 /// single-flight permit until the node read and proposal both finish, even if the browser
 /// disconnects and drops this handler.
@@ -110,10 +110,10 @@ pub(crate) async fn lightning_accounts(
             "No Lightning node is connected.".into(),
         ));
     };
-    let call = lightning::macaroon::LIST_ACCOUNTS;
-    if !ln.allowed().is_some_and(|a| a.allows(call)) {
+    let call = lightning::Call::Accounts;
+    if !ln.allowed().is_some_and(|a| a.grants(call)) {
         return Ok(Json(LnAccountsBody {
-            missing: Some(call),
+            missing: Some(ln.kind.call_name(call)),
             proposal: None,
         }));
     }
@@ -125,17 +125,20 @@ pub(crate) async fn lightning_accounts(
                 "Your node's accounts are being read already.".into(),
             )
         })?;
-    let (node, _) = lightning::lnd::Lnd::new(&ln, &config.tor_proxy)
-        .map_err(|e| AppError(StatusCode::CONFLICT, e))?;
+    let kind = ln.kind;
     // A disconnected browser drops only the JoinHandle: the operation keeps its permit until
     // all of its blocking and async work has ended.
     tokio::spawn(async move {
         let _slot = slot;
-        let accounts = node
-            .accounts()
+        let accounts = kind
+            .accounts(&ln, &config.tor_proxy)
             .await
-            .map_err(|e| AppError(StatusCode::BAD_GATEWAY, e.to_string()))?;
-        drop(node); // the connection closes now: nothing else is asked
+            .map_err(|e| match e {
+                lightning::AccountsError::Setup(m) => AppError(StatusCode::CONFLICT, m),
+                lightning::AccountsError::Node(e) => {
+                    AppError(StatusCode::BAD_GATEWAY, e.to_string())
+                }
+            })?;
         let proposal = read_db(db, move |conn| {
             let last_used =
                 |wallet: &str, chain: u32| -> Result<Option<u32>, Box<dyn std::error::Error>> {

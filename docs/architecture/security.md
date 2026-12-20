@@ -155,7 +155,7 @@ goes Offline and backs off.
 | `MAX_GAP_LIMIT` | 1 000 | `wallet/config.rs` | A typo can't turn a walk into a near-endless one. |
 | `OVERLAP_CHECK_DEPTH` | 20 | `wallet/config.rs` | Indices per chain checked for two wallets sharing an address. |
 | `AUTO_LOCK_MINUTES` / `MAX_AUTO_LOCK_MINUTES` | 15 / 720 | `wallet/config.rs` | Idle auto-lock default and ceiling (D28); 1 is the floor. |
-| `MAX_MACAROON_BYTES` (`MAX_MACAROON_HEX`) | 4 096 bytes (8 192 hex) | `lightning/macaroon.rs` (`wallet/config.rs`) | An eight-call macaroon is ~330 bytes; refuses absurd input before decoding (D45). |
+| `MAX_MACAROON_BYTES` (`MAX_MACAROON_HEX`) | 4 096 bytes (8 192 hex) | `lightning/macaroon.rs` | An eight-call macaroon is ~330 bytes; refuses absurd input before decoding (D45). |
 | `MAX_CAVEATS` / `MAX_OPS` / `MAX_ACTIONS` | 64 each | `lightning/macaroon.rs` | Bounds the decoder's loops and allocations. |
 | `MAX_CERT_BYTES` / `MAX_CERT_PEM` | 8 192 / 16 384 bytes | `lightning/tls.rs` | LND's certificate is ~700 bytes. |
 | `MAX_ACCOUNTS` / `MAX_NAME_CHARS` / `MAX_KEY_CHARS` | 64 / 64 / 120 | `lightning/accounts.rs` | One `ListAccounts` answer (a node has a handful of accounts); an account's name is cleaned and cut; an extended key is 111 characters, so longer key text is unreadable. |

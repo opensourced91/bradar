@@ -1268,6 +1268,7 @@ async fn channel_transactions_are_tagged_across_activity_and_coin_history() {
     ]}));
     let mut cfg = demo_config(node.proxy());
     cfg.lightning = Some(LightningConfig {
+        kind: Default::default(),
         onion: fake::FAKE_ONION.into(),
         port: testing::fake_lnd::LND_PORT,
         macaroon: Zeroizing::new(lnd.macaroon_hex()),
@@ -1495,6 +1496,7 @@ fn the_page_shows_the_bake_commands_of_the_one_source() {
 fn a_lightning_config_round_trips_through_the_vault_toml() {
     let mut config = demo_config("127.0.0.1:9050".into());
     config.lightning = Some(LightningConfig {
+        kind: Default::default(),
         onion: fake::FAKE_ONION.into(),
         port: 8080,
         macaroon: Zeroizing::new(bitcoin::hex::DisplayHex::to_lower_hex_string(

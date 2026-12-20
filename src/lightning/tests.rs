@@ -70,6 +70,13 @@ fn page_of<T: Clone>(list: &[T], index: impl Fn(&T) -> u64, req: PageRequest, ba
 }
 
 impl LightningNode for Arc<MemoryNode> {
+    fn history_mode(&self) -> HistoryMode {
+        HistoryMode {
+            backwards: true,
+            absence_is_canceled: true,
+        }
+    }
+
     async fn info(&self) -> Result<NodeInfo, NodeError> {
         self.count();
         locked(&self.info).clone()

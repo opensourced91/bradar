@@ -1,9 +1,9 @@
-//! Watching your node's on-chain wallet (D48): what LND's `WalletKit.ListAccounts` says about
+//! Watching your node's on-chain wallet (D48): what the node's `ListAccounts` call says about
 //! the wallet's accounts, the key conversion, and the wallets the app proposes to add.
 //!
 //! ```text
 //!   Settings → Wallets → "Watch the node's on-chain wallet" (a button, never the poll loop)
-//!     GET /api/lightning/accounts ─► Lnd::accounts() ─► ListAccounts (GET /v2/wallet/accounts)
+//!     GET /api/lightning/accounts ─► the node's accounts() ─► ListAccounts (GET /v2/wallet/accounts)
 //!        ─► [`NodeAccount`]s (every value checked) ─► [`propose`] ─► a [`Proposal`] for the page
 //!   the user ticks accounts ─► the normal config save (passphrase, "✓ Saved") ─► ordinary wallets
 //! ```

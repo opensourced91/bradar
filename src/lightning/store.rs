@@ -3,7 +3,7 @@
 //! [`waiting`]; D58) and the live view ([`latest`]).
 //!
 //! **One node at a time.** Rows are keyed `(node_pubkey, index)` and the `meta` key
-//! [`NODE_KEY`] names the node they belong to — the `GetInfo` pubkey the sync last saw. A sync
+//! [`NODE_KEY`] names the node they belong to — the pubkey the sync last saw. A sync
 //! for a different pubkey first deletes every row ([`bind_node`]); removing the node in
 //! Settings ([`forget`], after the vault write, D44's order) or finding no node configured at
 //! unlock ([`reconcile`]) deletes them all. `secure_delete` (on for every connection, see
@@ -83,8 +83,9 @@ pub fn progress(conn: &Connection, pubkey: &str, kind: Kind) -> Result<Progress,
     })
 }
 
-/// Is the highest stored invoice canceled? Native SQLite can reuse its `add_index` after LND
-/// deletes it, so this is the one stored position that can hide a distinct newer invoice.
+/// Is the highest stored invoice canceled? Native SQLite can reuse its index after a backend
+/// that deletes canceled invoices drops one (LND), so this is the one stored position that can
+/// hide a distinct newer invoice.
 pub fn top_invoice_canceled(conn: &Connection, pubkey: &str) -> Result<bool, Box<dyn Error>> {
     let status: Option<String> = conn
         .query_row(
@@ -323,7 +324,8 @@ pub fn next_unfinished(
 /// `None` for a short page (including an empty one), which proves absence through the end of the
 /// node's list. `present` is that page's indexes, bounded by the checked page-size limit.
 ///
-/// LND removes canceled invoices from `ListInvoices`; payments are never inferred absent.
+/// Only called for a backend whose [`super::history::HistoryMode::absence_is_canceled`] is set
+/// (LND removes canceled invoices from its list); payments are never inferred absent.
 pub fn cancel_absent(
     conn: &Connection,
     pubkey: &str,

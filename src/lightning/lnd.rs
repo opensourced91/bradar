@@ -30,9 +30,10 @@
 
 use super::accounts::{self, NodeAccount};
 use super::history::{
-    self, Invoice, InvoiceStatus, MAX_EXPIRY, PageRequest, Payment, PaymentStatus,
+    self, HistoryMode, Invoice, InvoiceStatus, MAX_EXPIRY, PageRequest, Payment, PaymentStatus,
 };
-use super::macaroon::{self, Allowed};
+use super::kind::{AccountsError, Allowed, Call};
+use super::macaroon;
 use super::tls;
 use super::{
     AddressCounts, Channel, ChannelBalance, ClosedChannel, LightningNode, NodeError, NodeInfo,
@@ -57,6 +58,83 @@ use zeroize::Zeroizing;
 
 /// The header LND's REST interface reads the macaroon from.
 pub const MACAROON_HEADER: &str = "grpc-metadata-macaroon";
+
+/// Check and normalize the LND macaroon stored in `ln` (D45, D62): non-empty hex of at most
+/// [`macaroon::MAX_MACAROON_HEX`] characters that passes the permission check; stores the trimmed
+/// lowercase hex back. The refusal text is the user's error.
+pub fn normalize_credential(ln: &mut LightningConfig) -> Result<(), String> {
+    let trimmed = ln.macaroon.trim();
+    if trimmed.is_empty() {
+        return Err(missing_credential_message().into());
+    }
+    if trimmed.len() > macaroon::MAX_MACAROON_HEX {
+        return Err(macaroon::Refusal::TooLarge.to_string());
+    }
+    let bytes = Zeroizing::new(
+        Vec::<u8>::from_hex(trimmed)
+            .map_err(|_| "the macaroon must be the file `lncli bakemacaroon` saved, or its hex")?,
+    );
+    macaroon::check(&bytes).map_err(|r| r.to_string())?;
+    ln.macaroon = Zeroizing::new(trimmed.to_ascii_lowercase());
+    Ok(())
+}
+
+/// What the stored macaroon allows (`None` if it doesn't decode or pass the permission check).
+pub fn allowed(ln: &LightningConfig) -> Option<Allowed> {
+    let bytes = Zeroizing::new(Vec::<u8>::from_hex(&ln.macaroon).ok()?);
+    macaroon::check(&bytes).ok()
+}
+
+/// The LND name of `call` (`/lnrpc.Lightning/GetInfo`, …).
+pub fn call_name(call: Call) -> &'static str {
+    match call {
+        Call::Info => macaroon::GET_INFO,
+        Call::Channels => macaroon::LIST_CHANNELS,
+        Call::PendingChannels => macaroon::PENDING_CHANNELS,
+        Call::ClosedChannels => macaroon::CLOSED_CHANNELS,
+        Call::Balance => macaroon::CHANNEL_BALANCE,
+        Call::Payments => macaroon::LIST_PAYMENTS,
+        Call::Invoices => macaroon::LIST_INVOICES,
+        Call::Accounts => macaroon::LIST_ACCOUNTS,
+    }
+}
+
+/// The short word an error uses for `call` (e.g. `ListChannels`).
+pub fn call_label(call: Call) -> &'static str {
+    let name = call_name(call);
+    name.rsplit('/').next().unwrap_or(name)
+}
+
+/// What LND calls its credential in messages.
+pub fn credential_noun() -> &'static str {
+    "macaroon"
+}
+
+/// What to do when the node refuses the macaroon: bake a narrower one.
+pub fn renew_hint() -> String {
+    format!("Bake a new one: {}", macaroon::BAKE_COMMAND)
+}
+
+/// The error when an LND node is added without its macaroon.
+pub fn missing_credential_message() -> &'static str {
+    "add the macaroon (the file or its hex)"
+}
+
+/// Build the LND client for a checked config; the concrete type stays in this module.
+pub fn connect(ln: &LightningConfig, proxy: &str) -> Result<(impl LightningNode, Allowed), String> {
+    Lnd::new(ln, proxy)
+}
+
+/// Read the node's on-chain wallet accounts once (D48), for the Settings button only.
+pub async fn accounts(
+    ln: &LightningConfig,
+    proxy: &str,
+) -> Result<Vec<NodeAccount>, AccountsError> {
+    let (node, _) = Lnd::new(ln, proxy).map_err(AccountsError::Setup)?;
+    let accounts = node.accounts().await.map_err(AccountsError::Node)?;
+    drop(node); // the connection closes when the read ends
+    Ok(accounts)
+}
 
 /// Largest response body accepted: 2 MiB — a personal node's channel lists are far smaller; a
 /// page of payments that isn't is asked again with fewer entries ([`history`]).
@@ -361,11 +439,16 @@ impl Lnd {
     }
 }
 
-/// The text of a failed TLS handshake: our own words for a certificate that doesn't match
+/// The error the user reads when the node presents another certificate than the pinned one
+/// (LND's wording: the file to look for is `tls.cert`).
+pub const PIN_MISMATCH: &str = "the node's TLS certificate isn't the one you entered (LND may \
+     have made a new one: enter its current tls.cert in Settings → Node)";
+
+/// The text of a failed TLS handshake: LND's words for a certificate that doesn't match
 /// the pinned one, rustls' otherwise.
 fn tls_error_text(e: &std::io::Error) -> String {
     if tls::is_pin_mismatch(e) {
-        tls::PIN_MISMATCH.to_string()
+        PIN_MISMATCH.to_string()
     } else {
         format!("TLS with your Lightning node failed: {e}")
     }
@@ -915,6 +998,13 @@ impl Lnd {
 }
 
 impl LightningNode for Lnd {
+    fn history_mode(&self) -> HistoryMode {
+        HistoryMode {
+            backwards: true,
+            absence_is_canceled: true,
+        }
+    }
+
     async fn info(&self) -> Result<NodeInfo, NodeError> {
         let raw: RawInfo = self.get(Endpoint::GetInfo).await?;
         let network = raw
@@ -939,7 +1029,7 @@ impl LightningNode for Lnd {
             version: raw.version,
             block_height: raw.block_height,
             synced_to_chain: raw.synced_to_chain,
-            synced_to_graph: raw.synced_to_graph,
+            synced_to_graph: Some(raw.synced_to_graph),
             active_channels: raw.num_active_channels,
             inactive_channels: raw.num_inactive_channels,
             pending_channels: raw.num_pending_channels,

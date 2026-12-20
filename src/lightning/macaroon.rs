@@ -38,11 +38,15 @@
 //! [`MAX_MACAROON_BYTES`], and anything unexpected — an unknown field, fields out of order,
 //! bytes after the signature — is refused, never skipped.
 
+use super::kind::{Allowed, Call, NodeKind};
 use std::fmt;
 
 /// Largest macaroon accepted, in bytes (binary). A baked eight-call macaroon is about 330 bytes;
 /// LND's admin macaroon about 300. 4 KiB leaves room for caveats and refuses anything absurd.
 pub const MAX_MACAROON_BYTES: usize = 4_096;
+
+/// Largest macaroon accepted in the vault, as hex (two characters per byte).
+pub const MAX_MACAROON_HEX: usize = 2 * MAX_MACAROON_BYTES;
 
 /// Most caveats one macaroon may carry.
 pub const MAX_CAVEATS: usize = 64;
@@ -71,7 +75,8 @@ pub const LIST_INVOICES: &str = "/lnrpc.Lightning/ListInvoices";
 /// choose to watch it (D48). Public keys only: it can't spend or derive a private key.
 pub const LIST_ACCOUNTS: &str = "/walletrpc.WalletKit/ListAccounts";
 
-/// Every call this app makes, in a fixed order. A macaroon may allow these and nothing else.
+/// Every call this app makes, in a fixed order — the same order as [`Call::ALL`], which
+/// [`Allowed`]'s bits follow. A macaroon may allow these and nothing else.
 pub const CALLS: [&str; 8] = [
     GET_INFO,
     LIST_CHANNELS,
@@ -99,39 +104,6 @@ pub const BAKE_COMMAND_UMBREL: &str = "docker exec -it lightning_lnd_1 lncli bak
      uri:/lnrpc.Lightning/PendingChannels uri:/lnrpc.Lightning/ClosedChannels \
      uri:/lnrpc.Lightning/ChannelBalance uri:/lnrpc.Lightning/ListPayments \
      uri:/lnrpc.Lightning/ListInvoices uri:/walletrpc.WalletKit/ListAccounts";
-
-/// The calls a checked macaroon allows: a subset of [`CALLS`] that contains [`GET_INFO`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Allowed {
-    /// Bit `i` set = `CALLS[i]` allowed.
-    bits: u8,
-}
-
-impl Allowed {
-    /// Does the macaroon allow `call` (one of [`CALLS`])?
-    pub fn allows(self, call: &str) -> bool {
-        CALLS
-            .iter()
-            .position(|c| *c == call)
-            .is_some_and(|i| self.bits & (1 << i) != 0)
-    }
-
-    /// The allowed calls, in [`CALLS`] order.
-    pub fn calls(self) -> Vec<&'static str> {
-        CALLS.into_iter().filter(|c| self.allows(c)).collect()
-    }
-
-    /// The calls of [`CALLS`] it does not allow.
-    pub fn missing(self) -> Vec<&'static str> {
-        CALLS.into_iter().filter(|c| !self.allows(c)).collect()
-    }
-
-    /// Every call allowed (tests and the fake node).
-    #[cfg(test)]
-    pub fn all() -> Self {
-        Allowed { bits: 0b1111_1111 }
-    }
-}
 
 /// Why a macaroon is refused. Its `Display` is the text the user reads, ending with what to do.
 #[derive(Debug, PartialEq, Eq)]
@@ -219,8 +191,8 @@ pub fn check(bytes: &[u8]) -> Result<Allowed, Refusal> {
         }
         return Err(Refusal::TooBroad(extra));
     }
-    let allowed = Allowed { bits };
-    if !allowed.allows(GET_INFO) {
+    let allowed = Allowed::new(NodeKind::Lnd, bits);
+    if !allowed.grants(Call::Info) {
         return Err(Refusal::NoGetInfo);
     }
     Ok(allowed)

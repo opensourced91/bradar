@@ -7,7 +7,6 @@ use crate::server::routes::privacy::config_wallet_ids;
 use crate::server::session::{pending_reader, restarting_view, touch};
 use crate::server::{AppError, AppState};
 use crate::util::locked;
-use crate::wallet::config::LightningConfig;
 use crate::wallet::portfolio::Portfolio;
 use crate::wallet::transactions::{InputView, OutputView, TxDetail};
 use crate::{chain, labels, lightning, privacy, server, storage, wallet};
@@ -188,8 +187,9 @@ pub(crate) struct TxListBody {
     /// Your open invoices not yet expired, newest first (first page, Lightning listed).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) waiting: Option<Vec<lightning::store::Waiting>>,
-    /// Of `ListPayments` and `ListInvoices`, the calls the stored macaroon doesn't allow
-    /// (first page, Lightning asked for and a node configured; absent when none is missing).
+    /// Of the payments and invoices calls, the ones the stored credential doesn't allow (first
+    /// page, Lightning asked for and a node configured; absent when none is missing), in the
+    /// node kind's own names.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) ln_missing: Vec<&'static str>,
     /// With a label search, on the first page: how many transactions match it (stored and
@@ -232,19 +232,18 @@ pub(crate) async fn transactions_page(
     )
     .map_err(AppError::from)?;
     let folded = labels::parse_query(params.q.as_deref()).map_err(|e| AppError::bad(e.0))?;
-    // Lightning: only with a node configured; the calls its macaroon lacks, said on page one.
+    // Lightning: only with a node configured; the calls its credential lacks, said on page one.
     let configured = config.lightning.is_some();
-    let ln_missing = if configured && query.source.lightning() && query.first() {
-        let allowed = config.lightning.as_ref().and_then(LightningConfig::allowed);
-        [
-            lightning::macaroon::LIST_PAYMENTS,
-            lightning::macaroon::LIST_INVOICES,
-        ]
-        .into_iter()
-        .filter(|c| !allowed.is_some_and(|a| a.allows(c)))
-        .collect()
-    } else {
-        Vec::new()
+    let ln_missing = match config.lightning.as_ref() {
+        Some(ln) if query.source.lightning() && query.first() => {
+            let allowed = ln.allowed();
+            [lightning::Call::Payments, lightning::Call::Invoices]
+                .into_iter()
+                .filter(|c| !allowed.is_some_and(|a| a.grants(*c)))
+                .map(|c| ln.kind.call_name(c))
+                .collect()
+        }
+        _ => Vec::new(),
     };
     let now = i64::try_from(chain::provider::unix_now()).unwrap_or(i64::MAX);
     let reader = pending_reader(&state);
