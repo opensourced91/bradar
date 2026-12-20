@@ -48,9 +48,9 @@ flowchart LR
   whether an open invoice a checked reread proves absent is marked canceled. LND reports both
   `true`; a backend without them starts at offset 0, receives no reversed request and never runs
   `cancel_absent`.
-- **Neutral shared wording.** `mod.rs`, `history.rs` and the routes speak of the credential, a
-  call and an index; the per-kind seam supplies LND's own names and words, so its messages stay
-  the same.
+- **Neutral shared wording.** `mod.rs`, `history.rs`, `tls.rs` and the routes speak of the
+  credential, a call, an index and the node; the per-kind seam supplies LND's own names and words
+  (TLS included: `lnd.rs::PIN_MISMATCH`), so its messages stay the same.
 
 ### The credential check (LND)
 
@@ -99,7 +99,7 @@ calls it doesn't allow, and their features carry an `Unavailable` reason.
 - **TLS** (`tls.rs`): the `ring` provider only, TLS 1.3 and 1.2 (LND's certificate is ECDSA
   P-256), ALPN `http/1.1`. `NodeVerifier::verify_server_cert` accepts the server name only if it
   is the configured `.onion`; then a **pinned** certificate must equal the presented one byte
-  for byte (else `PIN_MISMATCH`, shown as such), and **without a pin** any well-formed
+  for byte (else `lnd.rs::PIN_MISMATCH`, shown as such), and **without a pin** any well-formed
   certificate is accepted — the onion address is the hash of the service's key, so Tor already
   authenticated the node. `verify_tls12_signature` / `verify_tls13_signature` are rustls' own
   with the provider's algorithms: the handshake proves the server holds the certificate's key

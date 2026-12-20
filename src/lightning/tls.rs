@@ -88,10 +88,6 @@ impl NodeVerifier {
     }
 }
 
-/// The error the user reads when the node presents another certificate than the pinned one.
-pub const PIN_MISMATCH: &str = "the node's TLS certificate isn't the one you entered (the node \
-     may have made a new one: enter its current certificate in Settings → Node)";
-
 impl ServerCertVerifier for NodeVerifier {
     fn verify_server_cert(
         &self,
@@ -155,7 +151,7 @@ struct PinMismatch;
 
 impl std::fmt::Display for PinMismatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(PIN_MISMATCH)
+        f.write_str("the node's TLS certificate isn't the one you entered")
     }
 }
 

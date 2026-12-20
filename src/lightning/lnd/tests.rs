@@ -103,7 +103,14 @@ async fn a_pinned_certificate_is_required_to_match() {
     );
     let other = TestCert::new();
     let e = lnd(&fake, Some(&other)).info().await.unwrap_err();
-    assert_eq!(e, NodeError::Unreachable(tls::PIN_MISMATCH.into()));
+    assert_eq!(
+        e,
+        NodeError::Unreachable(
+            "the node's TLS certificate isn't the one you entered (LND may have made a new one: \
+             enter its current tls.cert in Settings → Node)"
+                .into()
+        )
+    );
 }
 
 /// A node that presents a certificate but signs with another key: the handshake signature

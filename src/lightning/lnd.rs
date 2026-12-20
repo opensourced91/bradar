@@ -439,11 +439,16 @@ impl Lnd {
     }
 }
 
-/// The text of a failed TLS handshake: our own words for a certificate that doesn't match
+/// The error the user reads when the node presents another certificate than the pinned one
+/// (LND's wording: the file to look for is `tls.cert`).
+pub const PIN_MISMATCH: &str = "the node's TLS certificate isn't the one you entered (LND may \
+     have made a new one: enter its current tls.cert in Settings → Node)";
+
+/// The text of a failed TLS handshake: LND's words for a certificate that doesn't match
 /// the pinned one, rustls' otherwise.
 fn tls_error_text(e: &std::io::Error) -> String {
     if tls::is_pin_mismatch(e) {
-        tls::PIN_MISMATCH.to_string()
+        PIN_MISMATCH.to_string()
     } else {
         format!("TLS with your Lightning node failed: {e}")
     }
