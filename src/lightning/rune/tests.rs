@@ -348,9 +348,23 @@ fn bounds_the_encoded_and_decoded_sizes() {
     assert!(check(&rune).is_ok());
 }
 
-/// Every truncation of a valid rune is accepted or refused without a panic — if it still decodes
-/// to a valid restriction list it grants no call outside the seven reads. So does every
-/// single-byte change, in the decoded bytes and in the base64 text.
+/// Some restriction's every alternative is literally `method=<one of the seven>`.
+fn has_allowlist(decoded: &[u8]) -> bool {
+    let Some(text) = decoded
+        .get(HASH_BYTES..)
+        .and_then(|b| std::str::from_utf8(b).ok())
+    else {
+        return false;
+    };
+    let seven = all_seven();
+    text.split('&')
+        .any(|r| r.split('|').all(|a| seven.iter().any(|m| m == a)))
+}
+
+/// Every truncation of a valid rune is accepted or refused without a panic, and every accepted
+/// truncation or mutation — nine byte values at each decoded position, eight characters at each
+/// base64 position — grants no call outside the seven reads and keeps a pure method allowlist
+/// (one restriction whose every alternative is literally `method=<one of the seven>`).
 #[test]
 fn truncated_or_mutated_input_never_panics_or_widens() {
     let good = seven_method_rune();
@@ -359,6 +373,13 @@ fn truncated_or_mutated_input_never_panics_or_widens() {
     for n in 0..good.len() {
         if let Ok(allowed) = check(&good[..n]) {
             assert!(within(&allowed), "prefix of {n} chars widens");
+            let decoded = URL_SAFE_ANY_PADDING
+                .decode(&good[..n])
+                .expect("accepted, so base64");
+            assert!(
+                has_allowlist(&decoded),
+                "prefix of {n} chars drops the allowlist"
+            );
         }
     }
     let bytes = URL_SAFE_NO_PAD.decode(&good).expect("valid base64");
@@ -369,6 +390,7 @@ fn truncated_or_mutated_input_never_panics_or_widens() {
             let rune = URL_SAFE_NO_PAD.encode(&mutated);
             if let Ok(allowed) = check(&rune) {
                 assert!(within(&allowed), "byte mutation at {i} widens");
+                assert!(has_allowlist(&mutated), "byte {i} = {value:#x} widens");
             }
         }
     }
@@ -379,6 +401,13 @@ fn truncated_or_mutated_input_never_panics_or_widens() {
             let rune = String::from_utf8(text).expect("ASCII");
             if let Ok(allowed) = check(&rune) {
                 assert!(within(&allowed), "text mutation at {i} widens");
+                let decoded = URL_SAFE_ANY_PADDING
+                    .decode(&rune)
+                    .expect("accepted, so base64");
+                assert!(
+                    has_allowlist(&decoded),
+                    "text mutation at {i} = {value:?} drops the allowlist"
+                );
             }
         }
     }

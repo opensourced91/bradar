@@ -94,11 +94,11 @@ impl LightningPayload {
             lightning::NodeKind::Lnd => {
                 let macaroon = macaroon
                     .or_else(|| same_kind.map(|o| o.macaroon.clone()))
-                    .unwrap_or_else(empty_macaroon);
+                    .unwrap_or_default();
                 (macaroon, rune)
             }
             lightning::NodeKind::Cln => {
-                let macaroon = macaroon.unwrap_or_else(empty_macaroon);
+                let macaroon = macaroon.unwrap_or_default();
                 let rune = rune.or_else(|| same_kind.and_then(|o| o.rune.clone()));
                 (macaroon, rune)
             }
@@ -120,11 +120,6 @@ impl LightningPayload {
             cert,
         }))
     }
-}
-
-/// An empty macaroon is a Core Lightning node's.
-fn empty_macaroon() -> Zeroizing<String> {
-    Zeroizing::new(String::new())
 }
 
 fn default_auto_lock() -> u32 {
