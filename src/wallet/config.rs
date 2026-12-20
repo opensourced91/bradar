@@ -447,7 +447,7 @@ fn empty_macaroon() -> Zeroizing<String> {
     Zeroizing::new(String::new())
 }
 
-/// An empty macaroon is a Core Lightning node's; it is left out of the vault as before.
+/// An empty macaroon is a Core Lightning node's; it is left out of the vault.
 fn macaroon_is_empty(macaroon: &Zeroizing<String>) -> bool {
     macaroon.is_empty()
 }

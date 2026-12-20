@@ -1674,3 +1674,66 @@ async fn core_lightning_settings_save_and_never_return_the_rune() {
     assert_eq!(view["lightning"]["kind"], "lnd");
     assert_eq!(view["lightning"]["calls"].as_array().unwrap().len(), 8);
 }
+
+/// Switching between LND and Core Lightning without sending a new certificate does not keep the
+/// other node's pinned certificate: a pin matches byte for byte, so it could only fail. A save
+/// of the same kind without a certificate keeps the stored pin.
+#[tokio::test]
+async fn switching_kinds_does_not_keep_the_other_nodes_certificate() {
+    let fake = FakeLnd::start(Mode::Normal).await;
+    let dir = TempPath::dir("main_kind_switch_cert");
+    let (state, creds, paths) = lightning_session(&fake, &dir, SSE_TIMING).await;
+    let lnd = serde_json::json!({
+        "kind": "lnd", "onion": fake::FAKE_ONION, "port": testing::fake_lnd::LND_PORT,
+        "macaroon": fake.macaroon_hex(), "cert": fake.cert().pem,
+    });
+    assert_eq!(
+        status(save_with(&state, &creds, &fake, lnd).await),
+        StatusCode::OK
+    );
+    assert!(stored_lightning(&paths).unwrap().cert.is_some());
+    let lnd_again = serde_json::json!({
+        "kind": "lnd", "onion": fake::FAKE_ONION, "port": testing::fake_lnd::LND_PORT,
+    });
+    assert_eq!(
+        status(save_with(&state, &creds, &fake, lnd_again).await),
+        StatusCode::OK
+    );
+    assert!(
+        stored_lightning(&paths).unwrap().cert.is_some(),
+        "the LND certificate is dropped for the same kind"
+    );
+    let cln = serde_json::json!({
+        "kind": "cln", "onion": fake::FAKE_ONION, "port": 3010,
+        "rune": lightning::rune::seven_method_rune(),
+    });
+    assert_eq!(
+        status(save_with(&state, &creds, &fake, cln).await),
+        StatusCode::OK
+    );
+    assert!(
+        stored_lightning(&paths).unwrap().cert.is_none(),
+        "the LND certificate is still pinned for the Core Lightning node"
+    );
+    let cln_cert = serde_json::json!({
+        "kind": "cln", "onion": fake::FAKE_ONION, "port": 3010,
+        "cert": fake.cert().pem,
+    });
+    assert_eq!(
+        status(save_with(&state, &creds, &fake, cln_cert).await),
+        StatusCode::OK
+    );
+    assert!(stored_lightning(&paths).unwrap().cert.is_some());
+    let lnd_switch = serde_json::json!({
+        "kind": "lnd", "onion": fake::FAKE_ONION, "port": testing::fake_lnd::LND_PORT,
+        "macaroon": fake.macaroon_hex(),
+    });
+    assert_eq!(
+        status(save_with(&state, &creds, &fake, lnd_switch).await),
+        StatusCode::OK
+    );
+    assert!(
+        stored_lightning(&paths).unwrap().cert.is_none(),
+        "the Core Lightning certificate is still pinned for the LND node"
+    );
+}

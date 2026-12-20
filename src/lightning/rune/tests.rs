@@ -347,3 +347,39 @@ fn bounds_the_encoded_and_decoded_sizes() {
     assert!(rune.len() <= MAX_RUNE_BASE64);
     assert!(check(&rune).is_ok());
 }
+
+/// Every truncation of a valid rune is accepted or refused without a panic — if it still decodes
+/// to a valid restriction list it grants no call outside the seven reads. So does every
+/// single-byte change, in the decoded bytes and in the base64 text.
+#[test]
+fn truncated_or_mutated_input_never_panics_or_widens() {
+    let good = seven_method_rune();
+    let full = check(&good).expect("the seven-method rune");
+    let within = |allowed: &Allowed| grants(allowed).into_iter().all(|call| full.grants(call));
+    for n in 0..good.len() {
+        if let Ok(allowed) = check(&good[..n]) {
+            assert!(within(&allowed), "prefix of {n} chars widens");
+        }
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(&good).expect("valid base64");
+    for i in 0..bytes.len() {
+        for value in [0x00, 0x01, 0x02, 0x26, 0x3d, 0x7c, 0x7f, 0x80, 0xff] {
+            let mut mutated = bytes.clone();
+            mutated[i] = value;
+            let rune = URL_SAFE_NO_PAD.encode(&mutated);
+            if let Ok(allowed) = check(&rune) {
+                assert!(within(&allowed), "byte mutation at {i} widens");
+            }
+        }
+    }
+    for i in 0..good.len() {
+        for value in ['A', '0', '-', '_', '=', '+', '/', '?'] {
+            let mut text = good.clone().into_bytes();
+            text[i] = value as u8;
+            let rune = String::from_utf8(text).expect("ASCII");
+            if let Ok(allowed) = check(&rune) {
+                assert!(within(&allowed), "text mutation at {i} widens");
+            }
+        }
+    }
+}

@@ -91,14 +91,6 @@ impl NodeKind {
         }
     }
 
-    /// The error when a node of this kind is added without a credential.
-    pub fn missing_credential_message(self) -> &'static str {
-        match self {
-            NodeKind::Lnd => lnd::missing_credential_message(),
-            NodeKind::Cln => rune::missing_credential_message(),
-        }
-    }
-
     /// Spawn the poll task for `ln` (fresh: forget the stored history first). The node's concrete
     /// type stays inside its kind's module; the poll loop only sees [`super::LightningNode`].
     pub(super) fn spawn_poll(

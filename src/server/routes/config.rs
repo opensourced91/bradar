@@ -74,10 +74,14 @@ pub(crate) struct LightningPayload {
 
 impl LightningPayload {
     /// The Lightning config this change leads to, from the one in force (`old`): `None` when
-    /// removed; the stored credential and certificate kept unless new ones came (the credential
-    /// only when the kind is unchanged: a save has exactly one credential, the selected kind's).
-    /// The result is validated with the rest of the config.
+    /// removed; the stored credential and certificate kept unless new ones came, and only for the
+    /// same node kind. The selected kind's credential is the new one or the stored one; a
+    /// credential of the other kind is left in place for validation to refuse in the kind's own
+    /// words. The result is validated with the rest of the config.
     fn merge(self, old: Option<&LightningConfig>) -> Result<Option<LightningConfig>, AppError> {
+        // Wrapped at once, like the passphrase: our copy is scrubbed on drop.
+        let macaroon = self.macaroon.map(Zeroizing::new);
+        let rune = self.rune.map(Zeroizing::new);
         if self.remove {
             return Ok(None);
         }
@@ -86,43 +90,17 @@ impl LightningPayload {
             .kind
             .unwrap_or_else(|| old.map(|o| o.kind).unwrap_or_default());
         let same_kind = old.filter(|o| o.kind == kind);
-        // A save of one kind must not carry the other kind's credential.
-        let wrong_credential = match kind {
-            lightning::NodeKind::Lnd => self
-                .rune
-                .as_deref()
-                .filter(|r| !r.trim().is_empty())
-                .map(|_| "an LND node uses a macaroon, not a rune — remove the rune or choose Core Lightning"),
-            lightning::NodeKind::Cln => self
-                .macaroon
-                .as_deref()
-                .filter(|m| !m.trim().is_empty())
-                .map(|_| "a Core Lightning node uses a rune, not a macaroon — remove the macaroon or choose LND"),
-        };
-        if let Some(reason) = wrong_credential {
-            return Err(bad(reason.into()));
-        }
-        // Wrapped at once, like the passphrase: our copy is scrubbed on drop.
         let (macaroon, rune) = match kind {
             lightning::NodeKind::Lnd => {
-                let macaroon = match self.macaroon.map(Zeroizing::new) {
-                    Some(new) => new,
-                    None => same_kind
-                        .map(|o| o.macaroon.clone())
-                        .ok_or_else(|| bad(kind.missing_credential_message().into()))?,
-                };
-                (macaroon, None)
+                let macaroon = macaroon
+                    .or_else(|| same_kind.map(|o| o.macaroon.clone()))
+                    .unwrap_or_else(empty_macaroon);
+                (macaroon, rune)
             }
             lightning::NodeKind::Cln => {
-                let rune = match self.rune.map(Zeroizing::new) {
-                    Some(new) => Some(new),
-                    None => Some(
-                        same_kind
-                            .and_then(|o| o.rune.clone())
-                            .ok_or_else(|| bad(kind.missing_credential_message().into()))?,
-                    ),
-                };
-                (Zeroizing::new(String::new()), rune)
+                let macaroon = macaroon.unwrap_or_else(empty_macaroon);
+                let rune = rune.or_else(|| same_kind.and_then(|o| o.rune.clone()));
+                (macaroon, rune)
             }
         };
         let cert = match self.cert {
@@ -131,7 +109,7 @@ impl LightningPayload {
                     .map(|der| bitcoin::hex::DisplayHex::to_lower_hex_string(&der[..]))
                     .map_err(bad)?,
             ),
-            None => old.and_then(|o| o.cert.clone()),
+            None => same_kind.and_then(|o| o.cert.clone()),
         };
         Ok(Some(LightningConfig {
             kind,
@@ -142,6 +120,11 @@ impl LightningPayload {
             cert,
         }))
     }
+}
+
+/// An empty macaroon is a Core Lightning node's.
+fn empty_macaroon() -> Zeroizing<String> {
+    Zeroizing::new(String::new())
 }
 
 fn default_auto_lock() -> u32 {

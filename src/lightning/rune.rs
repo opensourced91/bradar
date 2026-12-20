@@ -87,8 +87,7 @@ pub const METHODS: [&str; 7] = [
     DECODE,
 ];
 
-/// The command that creates **exactly** the rune this app wants — the one source the page, the
-/// user guide and D62 copy.
+/// The command that creates **exactly** the rune this app wants — the same one D62 §2 records.
 pub const CREATE_COMMAND: &str = r#"lightning-cli createrune restrictions='[["method=getinfo","method=listpeerchannels","method=listclosedchannels","method=listchainmoves","method=listsendpays","method=listinvoices","method=decode"]]'"#;
 
 /// Why a rune is refused. Its `Display` is the text the user reads, ending with what to do.
@@ -147,8 +146,8 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// The restrictions a previous rune's alternatives were checked against: every alternative is an
-/// exact `method=<one of [`METHODS`]>` condition.
+/// Is `restr` a method allowlist: not empty, and every alternative an exact
+/// `method=<one of [`METHODS`]>` condition?
 fn is_method_allowlist(restr: &Restr) -> bool {
     !restr.0.is_empty()
         && restr.0.iter().all(|alt| {
@@ -158,15 +157,19 @@ fn is_method_allowlist(restr: &Restr) -> bool {
 
 /// Check a rune (URL-safe base64 text): decode it, read its restrictions and accept it only if it
 /// has the numeric unique id, at least one method allowlist restriction over [`METHODS`], and
-/// allows `getinfo`. Other restrictions (an expiry, a rate limit, a peer lock) are accepted unread
-/// as long as they are syntactically valid: being ANDed they only narrow what the rune can call.
+/// allows `getinfo`. Other syntactically valid restrictions are accepted: those on `method` are
+/// evaluated against the seven reads and can only narrow them, and those on other fields (an
+/// expiry, a rate limit, a peer lock) are not interpreted and, being ANDed, only narrow what the
+/// rune can call.
 pub fn check(encoded: &str) -> Result<Allowed, Refusal> {
     if encoded.len() > MAX_RUNE_BASE64 {
         return Err(Refusal::TooLarge);
     }
-    let bytes = URL_SAFE_ANY_PADDING
-        .decode(encoded)
-        .map_err(|_| malformed("not URL-safe base64"))?;
+    let bytes = Zeroizing::new(
+        URL_SAFE_ANY_PADDING
+            .decode(encoded)
+            .map_err(|_| malformed("not URL-safe base64"))?,
+    );
     if bytes.len() > MAX_RUNE_BYTES {
         return Err(Refusal::TooLarge);
     }

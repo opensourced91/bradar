@@ -82,17 +82,17 @@ calls it doesn't allow, and their features carry an `Unavailable` reason.
 ### The credential check (Core Lightning)
 
 `lightning/rune.rs::check` is the Core Lightning arm of the credential seam (D62 §2): it runs
-through `kind::NodeKind::validate_credential` when a rune is saved (and again when a task starts).
-A rune is URL-safe base64 of 32 bytes of authentication hash followed by the restriction text
+through `kind::NodeKind::validate_credential` when the config is validated (setup and config
+save). A rune is URL-safe base64 of 32 bytes of authentication hash followed by the restriction text
 (`&` restrictions, `|` alternatives, `\` escapes; conditions `! = / ^ $ ~ < > { } #`), parsed as
 CLN's `ccan/rune/coding.c` does (a trailing `&` is consumed). The rule:
 
 | Permission | Result |
 |---|---|
-| first restriction is the unique id `=<n>` — empty field name, its only alternative, `=`; a decimal number within signed 64-bit (an optional `-version` after it is CLN's split) | required, and recorded so the rune can be blacklisted; not a method permission |
+| first restriction is the unique id `=<n>` — empty field name, its only alternative, `=`; a decimal number within signed 64-bit (an optional `-version` after it is CLN's split) | required, so the user can blacklist the rune; not a method permission |
 | at least one later restriction whose **every** alternative is an exact `method=<one of the seven reads>` (`getinfo`, `listpeerchannels`, `listclosedchannels`, `listchainmoves`, `listsendpays`, `listinvoices`, `decode`) | required; without it **refused** (`NotRestricted`: an unrestricted rune, the `readonly` shortcut, a prefix/contains/not-equal method rule or a mixed alternative) |
 | the effective allowed methods (all restrictions ANDed) include `getinfo` | required, else **refused** (`NoGetInfo`) |
-| other syntactically valid restrictions (an expiry, a rate or peer lock, a not-equal or prefix method rule) | accepted unread: ANDed, they only narrow permission |
+| other syntactically valid restrictions (an expiry, a rate or peer lock, a not-equal or prefix method rule) | accepted: a `method` rule is evaluated against the seven reads, the rest are not interpreted, and being ANDed they only narrow permission |
 | no unique id / a non-numeric one | **refused** (`NoUniqueId`, `BadUniqueId`) |
 | not URL-safe base64, shorter than the 32-byte hash, invalid text or bad restriction syntax | **refused** (`Malformed`) |
 | above `MAX_RUNE_BASE64` characters or `MAX_RUNE_BYTES` decoded bytes | **refused** (`TooLarge`) |
