@@ -68,3 +68,7 @@ were not acquired by a hosted runner even after multiple attempts, under a capac
 pinned arm64 label (`macos-15`) was not acquired either, so the job uses the versioned Intel label
 `macos-26-intel`. Both are standard hosted runner labels, free on a public repository, and the
 job's steps, cache key and timeout are unchanged.
+
+**2026-12-20.** A second workflow, `.github/workflows/release.yml`, builds the release archives on
+the four standard hosted runner labels, including `macos-26`: Apple-chip runners were acquired on
+2026-12-20 (D68). `ci.yml` and its jobs are unchanged.

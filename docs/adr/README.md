@@ -95,3 +95,4 @@ general left keeps its file, status `Superseded`, with one neutral paragraph (D4
 | [D65](0065-continuous-integration.md) | Continuous integration on hosted runners | active |
 | [D66](0066-visible-public-keys.md) | A coin's public key visibility: a separate fact, not a privacy level | active |
 | [D67](0067-kyc-sources.md) | KYC sources: which source can link which of your coins | active |
+| [D68](0068-github-release-builds.md) | GitHub builds the release downloads and prepares a draft | active |
