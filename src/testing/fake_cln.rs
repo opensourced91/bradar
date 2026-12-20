@@ -424,10 +424,17 @@ struct PeerChannel<'a> {
     receivable_msat: Option<u64>,
     to_self_delay: u32,
     htlcs: Vec<Value>,
+    /// Who started the close (`local` or `remote`), present once the channel is closing.
+    closer: Option<&'a str>,
+    /// Our last commitment transaction, when it differs from the default made-up txid.
+    scratch_txid: Option<String>,
 }
 
 impl PeerChannel<'_> {
     fn json(self) -> Value {
+        let scratch_txid = self
+            .scratch_txid
+            .unwrap_or_else(|| txid(self.tag.wrapping_add(0x80)));
         let mut channel = json!({
             "peer_id": pubkey(self.tag),
             "peer_connected": self.connected,
@@ -441,10 +448,13 @@ impl PeerChannel<'_> {
             "to_us_msat": self.to_us_msat,
             "private": self.private,
             "our_to_self_delay": self.to_self_delay,
-            "scratch_txid": txid(self.tag.wrapping_add(0x80)),
+            "scratch_txid": scratch_txid,
             "htlcs": self.htlcs,
         });
         if let Value::Object(map) = &mut channel {
+            if let Some(closer) = self.closer {
+                map.insert("closer".into(), json!(closer));
+            }
             if let Some(spendable) = self.spendable_msat {
                 map.insert("spendable_msat".into(), json!(spendable));
             }
@@ -570,6 +580,8 @@ impl Ledger {
             }),
             to_self_delay: 40,
             htlcs,
+            closer: None,
+            scratch_txid: None,
         };
         let peer_channels = vec![
             open(
@@ -594,6 +606,8 @@ impl Ledger {
                 receivable_msat: None,
                 to_self_delay: 40,
                 htlcs: Vec::new(),
+                closer: None,
+                scratch_txid: None,
             }
             .json(),
             // Cooperative shutdown -> closing.
@@ -609,9 +623,12 @@ impl Ledger {
                 receivable_msat: None,
                 to_self_delay: 40,
                 htlcs: Vec::new(),
+                closer: Some("local"),
+                scratch_txid: None,
             }
             .json(),
-            // ONCHAIN -> force_closing; its scratch_txid is not the actual close txid.
+            // ONCHAIN -> force_closing; our commitment closed it: closer is local and
+            // scratch_txid is the close transaction (e6).
             PeerChannel {
                 tag: 0xe5,
                 outnum: 0,
@@ -624,6 +641,8 @@ impl Ledger {
                 receivable_msat: None,
                 to_self_delay: 60,
                 htlcs: Vec::new(),
+                closer: Some("local"),
+                scratch_txid: Some(txid(0xe6)),
             }
             .json(),
         ];
@@ -1050,17 +1069,18 @@ impl Ledger {
                 300_000_000,
                 130,
             ),
-            // A wallet spend of the original deposit (a gap at 18).
+            // A wallet spend of the original 5,000,000-sat deposit, spending all of it
+            // (a gap at 18).
             chain_move_json(
                 19,
                 "wallet",
                 "withdrawal",
                 0,
-                300_000_000,
+                5_000_000_000,
                 now.saturating_sub(d),
                 &outpoint(0x01, 0),
                 Some(&txid(0x02)),
-                300_000_000,
+                5_000_000_000,
                 136,
             ),
         ];
@@ -2399,6 +2419,59 @@ mod tests {
                 .all(|m| m["primary_tag"] != "delayed_to_us"),
             "a pending force close has no delayed_to_us"
         );
+    }
+
+    #[test]
+    fn pending_force_close_says_who_closed() {
+        let l = Ledger::demo_at(DEMO_NOW);
+        let c = l
+            .peer_channels
+            .iter()
+            .find(|c| c["state"] == "ONCHAIN")
+            .expect("on chain");
+        assert_eq!(c["closer"], "local", "{c}");
+        let shutting_down = l
+            .peer_channels
+            .iter()
+            .find(|c| c["state"] == "CHANNELD_SHUTTING_DOWN")
+            .expect("shutting down");
+        assert_eq!(shutting_down["closer"], "local", "{shutting_down}");
+    }
+
+    #[test]
+    fn pending_local_close_is_our_commitment() {
+        let l = Ledger::demo_at(DEMO_NOW);
+        let c = l
+            .peer_channels
+            .iter()
+            .find(|c| c["state"] == "ONCHAIN")
+            .expect("on chain");
+        let close = l
+            .chain_moves
+            .iter()
+            .find(|m| m["account_id"] == c["channel_id"] && m["primary_tag"] == "channel_close")
+            .expect("close");
+        assert_eq!(c["scratch_txid"], close["spending_txid"]);
+    }
+
+    #[test]
+    fn a_spend_takes_the_whole_output() {
+        let l = Ledger::demo_at(DEMO_NOW);
+        let mut saw = false;
+        for spend in l
+            .chain_moves
+            .iter()
+            .filter(|m| m["primary_tag"] == "withdrawal")
+        {
+            saw = true;
+            let deposit = l
+                .chain_moves
+                .iter()
+                .find(|m| m["utxo"] == spend["utxo"] && m["primary_tag"] == "deposit")
+                .expect("deposit");
+            assert_eq!(spend["debit_msat"], deposit["credit_msat"], "{spend}");
+        }
+        assert!(saw, "a wallet withdrawal");
     }
 
     #[test]
