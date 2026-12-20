@@ -469,3 +469,25 @@ grouped by `(payment_hash, groupid)`, with parts staged and a persisted high-wat
 6: a terminal `deleted_unknown` invoice status. These are one `history.db` v14 migration with `ln_payment_parts`, `compacted`, `sealed_upto`, `groupid`, the
 `ln_cln_payments_seen` meta key and the `deleted_unknown` status; LND rows keep `groupid NULL` and
 every existing LND test name is kept.**
+
+## Amendments
+
+**2026-12-20 — force-closed money: unlock height, amount, whose close and two-step sweeps.**
+Core Lightning writes `delayed_to_us` only once the output has been spent
+([`onchaind.c::record_coin_movements`](https://github.com/ElementsProject/lightning/blob/v26.06.10/onchaind/onchaind.c#L352),
+called when an output is resolved), so an outstanding one never exists. For §3, when the other
+side closed, nothing is time-locked for us. Our side closed the channel when both hold: the
+`channel_close` event's `spending_txid` equals the channel's `scratch_txid`, and the channel's
+`state_changes` never reached `CLOSINGD_SIGEXCHANGE` (from there on, `scratch_txid` can be the
+cooperative close). `closer` is not used: it says who started the close, not whose transaction
+confirmed. When our side closed, the time-locked amount is the channel's `to_us_msat` and its
+unlock height is the `channel_close` event's `blockheight` plus `our_to_self_delay`; the amount is
+approximate — fees and pending HTLCs are not counted — and the page marks it so. Otherwise, or
+when a field is missing, no locked money is shown and the value is `None`, never a guess. The
+cost is that if a cooperative close fails at the signing step and our node then forces the close,
+the amount is not shown. `scratch_txid` is used only for that comparison and is never taken as
+the closing transaction itself. This adds no request.
+
+For §6, a transaction that spends the output of an HTLC transaction, itself a spend of the
+channel's close transaction, is a sweep too. Both are in the same `listchainmoves` stream, so it
+costs no request. Only that one step is followed.

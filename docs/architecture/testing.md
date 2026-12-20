@@ -32,6 +32,7 @@ the app.
 | Area | What is tested | Where |
 |---|---|---|
 | Fake Electrum node | the SOCKS5 + JSON-RPC test double itself, over real transactions | `testing/fake_electrum.rs` |
+| Fake Core Lightning node (D62) | the clnrest test double over local TLS behind the shared SOCKS5 stub: the seven-method rune (missing and wrong refused), POST only and non-read methods refused, the forward created-index paging contract (inclusive start, gaps, limit; reversed, updated and other parameters refused), and the demo ledger: open, pending and closed channels (every `listpeerchannels` channel carries its `state_changes` history, ending in its state and starting only once CLN has saved the channel, at `DUALOPEND_OPEN_COMMITTED`; a closed channel's `closer` matches its close cause), payments and invoices of every status (MPP parts, BOLT11 and BOLT12), funding, close, sweep and delayed-output chain moves | `testing/fake_cln.rs` |
 | End to end over the fake | catch-up builds the stored graph; `/api/transactions` handlers | `chain/sync.rs`, `chain/live.rs`, `server` tests |
 | The live engine | catch-up, notifications, reorgs, hostile nodes, bounds, Stop, panics, pending txs | `chain/live.rs` tests |
 | The HTTP layer | session gate, every 400/404, Lock, auto-lock, config-save restart, a config save cancelled, failing or locked mid-way, rescan, the event stream, the real router, `/api/wallet-id`, a stale labels import after a wallet removal | `server` tests |
@@ -255,8 +256,9 @@ pages are driven and captured by `tools/capture.js` (WKWebView via JXA), then do
   of answers (`fake_lnd <port> <cert> <answers.json>`) whose channel points are those txids — so
   Activity, the coin history and the import dialog show real tags over made-up data.
 - **Deterministic fake data**: the fake chain uses fixed block times, and the standalone fake LND
-  anchors its demo payments and invoices at 2026-11-29 00:00:00 UTC (`Ledger::demo_at`). Repeated
-  runs show the same transaction ids, block heights and Lightning dates. After Live, the scenario
+  anchors its demo payments and invoices at 2026-11-29 00:00:00 UTC (`Ledger::demo_at`); the
+  standalone fake CLN anchors its demo ledger at the same instant. Repeated runs show the same
+  transaction ids, block heights and Lightning dates. After Live, the scenario
   uses the page's `BT.route` test hook to re-read recent activity and waits for both pending
   transactions to render before any Overview shot. `addr`/`chg` refuse an index
   already handed out in the run, so two plans can't pay one address by accident.

@@ -175,6 +175,29 @@ impl TestCert {
     fn private_key(&self) -> PrivateKeyDer<'static> {
         PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.key.clone()))
     }
+
+    /// A rustls acceptor presenting this certificate (TLS 1.2/1.3, HTTP/1.1 ALPN). With
+    /// `wrong_key`, it presents the certificate but signs the handshake with another key — a
+    /// certificate whose key the server doesn't hold.
+    pub(crate) fn acceptor(&self, wrong_key: bool) -> tokio_rustls::TlsAcceptor {
+        let key = if wrong_key {
+            TestCert::new().private_key()
+        } else {
+            self.private_key()
+        };
+        let signing = rustls::crypto::ring::sign::any_supported_type(&key).expect("signing key");
+        let certified =
+            rustls::sign::CertifiedKey::new(vec![CertificateDer::from(self.der.clone())], signing);
+        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        tokio_rustls::TlsAcceptor::from(Arc::new(config))
+    }
 }
 
 // ---------- the demo node (LND's JSON shape) ----------
@@ -727,23 +750,7 @@ impl FakeLnd {
         calls: &[&str],
     ) -> std::io::Result<Self> {
         let cert = TestCert::new();
-        let key = if mode == Mode::WrongKey {
-            TestCert::new().private_key() // not the certificate's key
-        } else {
-            cert.private_key()
-        };
-        let signing = rustls::crypto::ring::sign::any_supported_type(&key).expect("signing key");
-        let certified =
-            rustls::sign::CertifiedKey::new(vec![CertificateDer::from(cert.der.clone())], signing);
-        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("versions")
-        .with_no_client_auth()
-        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let acceptor = cert.acceptor(mode == Mode::WrongKey);
 
         let macaroon = hex(&bake(&uri_ops(calls), &[]));
         let allowed: Arc<Vec<String>> = Arc::new(calls.iter().map(|c| c.to_string()).collect());
@@ -790,7 +797,7 @@ impl FakeLnd {
             while let Ok((tcp, _)) = proxy_listener.accept().await {
                 let log = Arc::clone(&proxy_log);
                 tokio::spawn(async move {
-                    let _ = socks(tcp, server, &log).await;
+                    let _ = serve_socks(tcp, server, LND_PORT, &log.targets).await;
                 });
             }
         });
@@ -852,8 +859,15 @@ impl FakeLnd {
     }
 }
 
-/// The SOCKS5 server side: no-auth, CONNECT by name; [`LND_PORT`] is piped to `server`.
-async fn socks(mut tcp: TcpStream, server: SocketAddr, log: &Log) -> std::io::Result<()> {
+/// The SOCKS5 server side: no-auth, CONNECT by name only; a target on `port` is piped to
+/// `server`, any other port answered "host unreachable". Each `name:port` asked for is recorded
+/// in `targets`.
+pub(crate) async fn serve_socks(
+    mut tcp: TcpStream,
+    server: SocketAddr,
+    port: u16,
+    targets: &Mutex<Vec<String>>,
+) -> std::io::Result<()> {
     let mut head = [0u8; 2];
     tcp.read_exact(&mut head).await?;
     let mut methods = vec![0u8; usize::from(head[1])];
@@ -871,11 +885,11 @@ async fn socks(mut tcp: TcpStream, server: SocketAddr, log: &Log) -> std::io::Re
     tcp.read_exact(&mut len).await?;
     let mut name = vec![0u8; usize::from(len[0])];
     tcp.read_exact(&mut name).await?;
-    let mut port = [0u8; 2];
-    tcp.read_exact(&mut port).await?;
-    let port = u16::from_be_bytes(port);
-    lock(&log.targets).push(format!("{}:{port}", String::from_utf8_lossy(&name)));
-    if port != LND_PORT {
+    let mut port_bytes = [0u8; 2];
+    tcp.read_exact(&mut port_bytes).await?;
+    let asked = u16::from_be_bytes(port_bytes);
+    lock(targets).push(format!("{}:{asked}", String::from_utf8_lossy(&name)));
+    if asked != port {
         return tcp.write_all(&[5, 4, 0, 1, 0, 0, 0, 0, 0, 0]).await; // host unreachable
     }
     let mut upstream = TcpStream::connect(server).await?;

@@ -48,8 +48,8 @@ repository (D57).
 - **Never use real wallet data** in code, tests, docs, commit messages, issues, pull requests,
   screenshots or any external service: no real xpubs, descriptors, addresses, txids, amounts,
   macaroons or onion hosts.
-- Use the fakes in `src/testing/` (`FakeElectrum`, `FakeLnd`) and public test vectors (BIP84 and
-  similar, Bitcoin Core multisig vectors).
+- Use the fakes in `src/testing/` (`FakeElectrum`, `FakeLnd`, `FakeCln`) and public test vectors
+  (BIP84 and similar, Bitcoin Core multisig vectors).
 - Don't run a development build against your real data directory (`~/Library/Application
   Support/bradar` on macOS, `$XDG_DATA_HOME/bradar` on Linux): a branch's schema migration would
   upgrade your database. Use `--data-dir` with a scratch folder.
@@ -99,8 +99,9 @@ Every change is hardened as it is written, not later:
 
 - A bug fix lands with a **regression test that fails before the fix**.
 - End-to-end tests run against the fakes (`FakeElectrum` can mine, reorg, drop connections and
-  count requests; `FakeLnd` checks TLS, permissions and paging). Prefer extending the test file
-  `docs/code-map.md` names over creating a new one.
+  count requests; `FakeLnd` checks TLS, permissions and paging; `FakeCln` checks the clnrest
+  rune, TLS, refusals and forward paging). Prefer extending the test file `docs/code-map.md` names
+  over creating a new one.
 - Interleaving and race bugs need tests that force the interleaving: barriers or `#[cfg(test)]`
   hooks, never sleeps. Test-only code stays behind `#[cfg(test)]`.
 - A move or refactor keeps every test name. Compare `cargo test -- --list` before and after.

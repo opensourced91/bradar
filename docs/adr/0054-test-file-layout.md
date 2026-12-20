@@ -14,7 +14,8 @@ setup. The change is behaviour-neutral: nothing served or stored changes.
   it, the crate root `main.rs` → `src/tests.rs`. More than one test file for a module: named by
   topic (`store/fixture_tests.rs`, `live/next_spend_tests.rs`). No `#[path]`; the name stays
   `tests`, so every test keeps its full name. The test-only files (`fake_electrum.rs`,
-  `fake_lnd.rs`, `multisig_vectors.rs`) keep their tests inside — they are test code already.
+  `fake_lnd.rs`, `fake_cln.rs`, `multisig_vectors.rs`) keep their tests inside — they are test
+  code already.
 - **Shared fixtures.** `Config::for_tests(wallets)` (`cfg(test)`, `config.rs`) gives the defaults
   a fresh setup gets, behind the fake Electrum onion; a test that depends on another value names
   it with `Config { gap_limit: 5, ..Config::for_tests(w) }`. A new setting is one test edit, not
