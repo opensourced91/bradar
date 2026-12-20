@@ -25,7 +25,8 @@
 //! `limit` returned. `index=updated`, `reversed`, `start=0`, `limit=0`, a missing `start` or
 //! `index`, or any other parameter is refused (`-32602`). This fake never serves a reversed page.
 //!
-//! **The made-up ledger** ([`Ledger`]) a test can change: open, pending and closed channels,
+//! **The made-up ledger** ([`Ledger`]) a test can change: open, pending and closed channels
+//! (each `listpeerchannels` entry with CLN's `state_changes` history ending in its state),
 //! payments and invoices of every status (MPP parts grouped by `payment_hash` + `groupid`,
 //! BOLT11 and BOLT12 invoices with route hints), and chain moves with funding, close, sweep and
 //! `delayed_to_us` transactions plus unrelated wallet moves to ignore. [`Ledger::demo_at`]
@@ -137,6 +138,29 @@ fn now_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// A unix time as CLN's `state_changes` timestamp, UTC `YYYY-mm-ddTHH:MM:SS.000Z`
+/// (civil-from-days, H. Hinnant's algorithm, so no date library is needed).
+fn state_change_time(unix: u64) -> String {
+    let unix = i64::try_from(unix).unwrap_or(i64::MAX);
+    let days = unix.div_euclid(86_400);
+    let secs = unix.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
 }
 
 /// The made-up BOLT11 string [`invoice_json`] builds: carries the hash tag, creation time,
@@ -411,6 +435,24 @@ pub fn chain_move_json(
     movement
 }
 
+/// One `listpeerchannels` `state_changes` entry in CLN's shape: UTC timestamp and the four
+/// state, cause and message fields.
+fn state_change(
+    timestamp: u64,
+    old_state: &str,
+    new_state: &str,
+    cause: &str,
+    message: &str,
+) -> Value {
+    json!({
+        "timestamp": state_change_time(timestamp),
+        "old_state": old_state,
+        "new_state": new_state,
+        "cause": cause,
+        "message": message,
+    })
+}
+
 /// One open or pending channel in `listpeerchannels`' shape.
 struct PeerChannel<'a> {
     tag: u8,
@@ -428,6 +470,8 @@ struct PeerChannel<'a> {
     closer: Option<&'a str>,
     /// Our last commitment transaction, when it differs from the default made-up txid.
     scratch_txid: Option<String>,
+    /// CLN's `state_changes` history, oldest first, ending in `state`.
+    state_changes: Vec<Value>,
 }
 
 impl PeerChannel<'_> {
@@ -450,6 +494,7 @@ impl PeerChannel<'_> {
             "our_to_self_delay": self.to_self_delay,
             "scratch_txid": scratch_txid,
             "htlcs": self.htlcs,
+            "state_changes": self.state_changes,
         });
         if let Value::Object(map) = &mut channel {
             if let Some(closer) = self.closer {
@@ -552,7 +597,27 @@ impl Ledger {
     /// [`DEMO_NOW`] so repeated screenshot runs serve identical dates. Made-up data only.
     pub fn demo_at(now: u64) -> Self {
         let (h, d) = (3_600u64, 86_400u64);
-        let open = |tag: u8, private, connected, htlcs| PeerChannel {
+        let opened_at = |at: u64| -> Vec<Value> {
+            vec![
+                state_change(
+                    at.saturating_sub(600),
+                    "DUALOPEND_OPEN_COMMITTED",
+                    "DUALOPEND_AWAITING_LOCKIN",
+                    "user",
+                    "Sigs exchanged, waiting for lock-in",
+                ),
+                state_change(
+                    at,
+                    "DUALOPEND_AWAITING_LOCKIN",
+                    "CHANNELD_NORMAL",
+                    "user",
+                    "Lockin complete",
+                ),
+            ]
+        };
+        let pending_open = now.saturating_sub(d);
+        let pending_close = now.saturating_sub(2 * d);
+        let open = |tag: u8, private, connected, htlcs, state_changes| PeerChannel {
             tag,
             outnum: 0,
             state: "CHANNELD_NORMAL",
@@ -582,6 +647,7 @@ impl Ledger {
             htlcs,
             closer: None,
             scratch_txid: None,
+            state_changes,
         };
         let peer_channels = vec![
             open(
@@ -589,10 +655,25 @@ impl Ledger {
                 false,
                 true,
                 vec![htlc("out", 1, 4_000_000, 900, 0x51)],
+                opened_at(now.saturating_sub(15 * d)),
             )
             .json(),
-            open(0xb2, true, true, vec![htlc("in", 1, 2_000_000, 901, 0x52)]).json(),
-            open(0xc3, false, false, Vec::new()).json(),
+            open(
+                0xb2,
+                true,
+                true,
+                vec![htlc("in", 1, 2_000_000, 901, 0x52)],
+                opened_at(now.saturating_sub(14 * d)),
+            )
+            .json(),
+            open(
+                0xc3,
+                false,
+                false,
+                Vec::new(),
+                opened_at(now.saturating_sub(13 * d)),
+            )
+            .json(),
             // Pending opening: DUALOPEND_AWAITING_LOCKIN -> opening.
             PeerChannel {
                 tag: 0xd4,
@@ -608,6 +689,29 @@ impl Ledger {
                 htlcs: Vec::new(),
                 closer: None,
                 scratch_txid: None,
+                state_changes: vec![
+                    state_change(
+                        pending_open,
+                        "DUALOPEND_OPEN_INIT",
+                        "DUALOPEND_OPEN_COMMIT_READY",
+                        "remote",
+                        "Ready to send our commitment sigs",
+                    ),
+                    state_change(
+                        pending_open.saturating_add(600),
+                        "DUALOPEND_OPEN_COMMIT_READY",
+                        "DUALOPEND_OPEN_COMMITTED",
+                        "remote",
+                        "Commitment transaction committed",
+                    ),
+                    state_change(
+                        pending_open.saturating_add(1_200),
+                        "DUALOPEND_OPEN_COMMITTED",
+                        "DUALOPEND_AWAITING_LOCKIN",
+                        "user",
+                        "Sigs exchanged, waiting for lock-in",
+                    ),
+                ],
             }
             .json(),
             // Cooperative shutdown -> closing.
@@ -625,10 +729,22 @@ impl Ledger {
                 htlcs: Vec::new(),
                 closer: Some("local"),
                 scratch_txid: None,
+                state_changes: {
+                    let mut changes = opened_at(now.saturating_sub(18 * d));
+                    changes.push(state_change(
+                        now.saturating_sub(6 * h),
+                        "CHANNELD_NORMAL",
+                        "CHANNELD_SHUTTING_DOWN",
+                        "user",
+                        "User or plugin invoked close command",
+                    ));
+                    changes
+                },
             }
             .json(),
-            // ONCHAIN -> force_closing; our commitment closed it: closer is local and
-            // scratch_txid is the close transaction (e6).
+            // ONCHAIN -> force_closing; our commitment closed it: closer is local,
+            // scratch_txid is the close transaction (e6), and its state history never
+            // reached CLOSINGD_SIGEXCHANGE.
             PeerChannel {
                 tag: 0xe5,
                 outnum: 0,
@@ -643,6 +759,29 @@ impl Ledger {
                 htlcs: Vec::new(),
                 closer: Some("local"),
                 scratch_txid: Some(txid(0xe6)),
+                state_changes: vec![
+                    state_change(
+                        pending_close.saturating_sub(600),
+                        "CHANNELD_NORMAL",
+                        "AWAITING_UNILATERAL",
+                        "local",
+                        "Local failure",
+                    ),
+                    state_change(
+                        pending_close,
+                        "AWAITING_UNILATERAL",
+                        "FUNDING_SPEND_SEEN",
+                        "local",
+                        "Onchain funding spend",
+                    ),
+                    state_change(
+                        pending_close.saturating_add(60),
+                        "FUNDING_SPEND_SEEN",
+                        "ONCHAIN",
+                        "local",
+                        "Onchain init reply",
+                    ),
+                ],
             }
             .json(),
         ];
@@ -672,7 +811,7 @@ impl Ledger {
                 &txid(0xf9),
             ),
             // Local force close: the main output is swept once (da), and the HTLC-timeout
-            // output takes two transactions (dc then dd); no closer.
+            // output takes two transactions (dc then dd); closer local.
             closed_channel(
                 0xd8,
                 0,
@@ -680,7 +819,7 @@ impl Ledger {
                 300_000_000,
                 120_000_000,
                 "local",
-                None,
+                Some("local"),
                 &txid(0xdb),
             ),
         ];
@@ -2007,7 +2146,6 @@ mod tests {
             .filter_map(|c| c.get("close_cause").and_then(Value::as_str))
             .collect();
         assert_eq!(causes, HashSet::from(["user", "remote", "local"]));
-        assert!(closed.iter().any(|c| c.get("closer").is_none()));
         let channel_ids: HashSet<String> = channels
             .iter()
             .chain(closed.iter())
@@ -2452,6 +2590,115 @@ mod tests {
             .find(|m| m["account_id"] == c["channel_id"] && m["primary_tag"] == "channel_close")
             .expect("close");
         assert_eq!(c["scratch_txid"], close["spending_txid"]);
+    }
+
+    #[test]
+    fn state_change_timestamps_are_cln_utc() {
+        assert_eq!(state_change_time(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(state_change_time(DEMO_NOW), "2026-11-29T00:00:00.000Z");
+        assert_eq!(state_change_time(951_782_400), "2000-02-29T00:00:00.000Z");
+    }
+
+    #[test]
+    fn every_peer_channel_has_its_state_history() {
+        let l = Ledger::demo_at(DEMO_NOW);
+        for c in &l.peer_channels {
+            let changes = c["state_changes"]
+                .as_array()
+                .unwrap_or_else(|| panic!("state_changes array: {c}"));
+            assert!(!changes.is_empty(), "{c}");
+            let mut previous: Option<&str> = None;
+            for change in changes {
+                let fields: HashSet<&str> = change
+                    .as_object()
+                    .expect("a state change object")
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                assert_eq!(
+                    fields,
+                    HashSet::from(["timestamp", "old_state", "new_state", "cause", "message"]),
+                    "{change}"
+                );
+                for key in ["timestamp", "old_state", "new_state", "cause", "message"] {
+                    assert!(change[key].is_string(), "{key}: {change}");
+                }
+                let timestamp = change["timestamp"].as_str().expect("timestamp");
+                assert!(
+                    timestamp.len() == 24 && timestamp.ends_with(".000Z"),
+                    "{timestamp}"
+                );
+                if let Some(previous) = previous {
+                    assert_eq!(change["old_state"], previous, "{c}");
+                }
+                previous = change["new_state"].as_str();
+            }
+            assert_eq!(
+                previous,
+                c["state"].as_str(),
+                "ends in the channel's state: {c}"
+            );
+        }
+        // Dates come from the anchor, so the same demo time gives the same history.
+        assert_eq!(
+            l.peer_channels[0]["state_changes"][1]["timestamp"],
+            "2026-11-14T00:00:00.000Z"
+        );
+        let shifted = Ledger::demo_at(DEMO_NOW + 60);
+        assert_ne!(
+            l.peer_channels[0]["state_changes"][1]["timestamp"],
+            shifted.peer_channels[0]["state_changes"][1]["timestamp"]
+        );
+    }
+
+    #[test]
+    fn pending_close_is_ours_by_the_rule() {
+        let l = Ledger::demo_at(DEMO_NOW);
+        let c = l
+            .peer_channels
+            .iter()
+            .find(|c| c["state"] == "ONCHAIN")
+            .expect("pending close");
+        let close = l
+            .chain_moves
+            .iter()
+            .find(|m| m["primary_tag"] == "channel_close" && m["account_id"] == c["channel_id"])
+            .expect("channel_close");
+        assert_eq!(close["spending_txid"], c["scratch_txid"]);
+        let changes = c["state_changes"]
+            .as_array()
+            .expect("state_changes is always in the answer");
+        assert_eq!(
+            changes
+                .iter()
+                .map(|s| s["new_state"].as_str().expect("new_state"))
+                .collect::<Vec<_>>(),
+            vec!["AWAITING_UNILATERAL", "FUNDING_SPEND_SEEN", "ONCHAIN"]
+        );
+        assert!(
+            changes
+                .iter()
+                .all(|s| s["old_state"] != "CLOSINGD_SIGEXCHANGE"
+                    && s["new_state"] != "CLOSINGD_SIGEXCHANGE")
+        );
+        assert!(changes.iter().all(|s| s["cause"] == "local"));
+    }
+
+    #[test]
+    fn a_known_close_cause_has_its_closer() {
+        let mut saw_local = false;
+        for c in Ledger::demo_at(DEMO_NOW).closed_channels {
+            let side = match c["close_cause"].as_str() {
+                Some("local" | "user") => "local",
+                Some("remote" | "onchain") => "remote",
+                _ => continue,
+            };
+            if side == "local" {
+                saw_local = true;
+            }
+            assert_eq!(c["closer"], side, "{c}");
+        }
+        assert!(saw_local, "the demo has a locally closed channel");
     }
 
     #[test]
