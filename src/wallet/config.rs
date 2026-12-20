@@ -407,10 +407,12 @@ impl Wallet {
     }
 }
 
-/// Your Lightning node (D45, D62, Settings → Node): reached over Tor through the same proxy as
-/// the Electrum server. Stored in the vault only; **the credential and the certificate never go
-/// back to the page** (`GET /api/config` says only how many calls the credential allows and
-/// whether a certificate is pinned).
+/// Your Lightning node (D45, D62, Settings → Node): an LND node (a macaroon) or a Core Lightning
+/// node (a rune) — one node of either kind at a time, with **exactly one** credential valid for
+/// the configured [`NodeKind`](crate::lightning::NodeKind) — reached over Tor through the same
+/// proxy as the Electrum server. Stored in the vault only; **the credential and the certificate
+/// never go back to the page** (`GET /api/config` says only its kind, how many calls the
+/// credential allows and whether a certificate is pinned).
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct LightningConfig {
     /// Which node implementation this is (D62); defaults to LND and is left out when LND, so
@@ -425,12 +427,29 @@ pub struct LightningConfig {
     /// Its REST port (LND's default is 8080).
     pub port: u16,
     /// The LND credential, hex — checked by the LND credential seam to allow only the app's
-    /// eight calls (D62: a node kind's own check). Scrubbed from memory when dropped.
+    /// eight calls (D62: a node kind's own check). Empty for a Core Lightning node (D62: one
+    /// credential, the selected kind's) and left out then. Scrubbed from memory when dropped.
+    #[serde(default = "empty_macaroon", skip_serializing_if = "macaroon_is_empty")]
     pub macaroon: Zeroizing<String>,
+    /// The Core Lightning rune (URL-safe base64) — checked to allow only the app's seven reads
+    /// ([`crate::lightning::rune::check`]). `None` for an LND node and left out then. Scrubbed
+    /// from memory when dropped, never logged and never sent back to the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rune: Option<Zeroizing<String>>,
     /// The node's TLS certificate (DER, hex) when pinned; `None` = any certificate, for the
     /// onion only ([`crate::lightning::tls`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cert: Option<String>,
+}
+
+/// The default for a stored config without a macaroon (a Core Lightning node's).
+fn empty_macaroon() -> Zeroizing<String> {
+    Zeroizing::new(String::new())
+}
+
+/// An empty macaroon is a Core Lightning node's; it is left out of the vault as before.
+fn macaroon_is_empty(macaroon: &Zeroizing<String>) -> bool {
+    macaroon.is_empty()
 }
 
 impl LightningConfig {

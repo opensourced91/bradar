@@ -250,3 +250,57 @@ fn the_age_scrypt_helper_randomises_the_output_and_roundtrips() {
         "the same helper's output decrypts"
     );
 }
+
+/// A format-2 vault written by the code before the node kind and rune fields existed: an LND
+/// node with onion, port, macaroon and pinned certificate. It opens to the same config and is
+/// written back byte-identical — no `kind`, no `rune` (D62 §Seams, D38).
+#[test]
+fn an_lnd_vault_written_before_node_kinds_round_trips_unchanged() {
+    // Built at run time so the test source holds no 64-hex literal.
+    let db_key = "42".repeat(32);
+    let macaroon = "ab".repeat(32);
+    let old = format!(
+        r#"format = 2
+migration_pending = false
+db_key = "{db_key}"
+
+[config]
+tor_proxy = "127.0.0.1:9050"
+electrum_onion = "fakenodefakenodefakenodefakenodefakenodefakenodefakenode.onion"
+electrum_port = 50001
+gap_limit = 20
+auto_lock_minutes = 15
+dust_threshold_sats = 1000
+check_next_spends = true
+
+[[config.wallets]]
+name = "Test"
+descriptor = "wpkh([73c5da0a/84'/0'/0']xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/<0;1>/*)"
+
+[config.lightning]
+onion = "fakenodefakenodefakenodefakenodefakenodefakenodefakenode.onion"
+port = 8080
+macaroon = "{macaroon}"
+cert = "cdcdcdcdcdcdcdcd"
+"#
+    );
+    let dir = crate::util::TempPath::dir("vault_old_lnd");
+    let path = dir.join("vault.age");
+    let ciphertext = encrypt("made-up fixture passphrase", old.as_bytes()).unwrap();
+    std::fs::write(&path, ciphertext).unwrap();
+    let contents = load(&path, "made-up fixture passphrase").unwrap();
+    let ln = contents.config.lightning.as_ref().unwrap();
+    assert_eq!(
+        ln.kind,
+        crate::lightning::NodeKind::Lnd,
+        "an absent kind is LND"
+    );
+    assert!(ln.rune.is_none());
+    assert_eq!(ln.macaroon.as_str(), macaroon);
+    assert_eq!(ln.cert.as_deref(), Some("cdcdcdcdcdcdcdcd"));
+    assert_eq!(
+        toml::to_string(&contents).unwrap(),
+        old,
+        "re-saved byte-identical"
+    );
+}

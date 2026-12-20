@@ -9,11 +9,11 @@
 //!
 //! There is no generic multi-node abstraction: one kind is configured at a time, and each
 //! operation is a `match` on the kind whose arm calls that kind's own code (`lnd.rs`,
-//! `macaroon.rs`).
+//! `macaroon.rs`; `rune.rs`).
 
 use super::history::HistoryDb;
-use super::lnd;
 use super::{Hub, NodeError, Poll, Timing};
+use super::{lnd, rune};
 use crate::wallet::config::LightningConfig;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,8 @@ pub enum NodeKind {
     /// LND's REST interface (`lnd.rs`, `macaroon.rs`).
     #[default]
     Lnd,
+    /// Core Lightning's clnrest interface (`rune.rs`).
+    Cln,
 }
 
 impl NodeKind {
@@ -40,6 +42,7 @@ impl NodeKind {
     pub fn validate_credential(self, ln: &mut LightningConfig) -> Result<(), String> {
         match self {
             NodeKind::Lnd => lnd::normalize_credential(ln),
+            NodeKind::Cln => rune::normalize_credential(ln),
         }
     }
 
@@ -47,6 +50,7 @@ impl NodeKind {
     pub fn allowed(self, ln: &LightningConfig) -> Option<Allowed> {
         match self {
             NodeKind::Lnd => lnd::allowed(ln),
+            NodeKind::Cln => rune::allowed(ln),
         }
     }
 
@@ -54,18 +58,20 @@ impl NodeKind {
     pub fn call_name(self, call: Call) -> &'static str {
         match self {
             NodeKind::Lnd => lnd::call_name(call),
+            NodeKind::Cln => rune::call_name(call),
         }
     }
 
-    /// Every call in [`Call::ALL`] order, in this kind's names.
+    /// Every call in [`Call::ALL`] order, in this kind's names, each name once.
     pub fn call_names(self) -> Vec<&'static str> {
-        Call::ALL.into_iter().map(|c| self.call_name(c)).collect()
+        distinct(Call::ALL.into_iter().map(|c| self.call_name(c)).collect())
     }
 
     /// The short word an error uses for a call (e.g. `ListChannels`).
     pub fn call_label(self, call: Call) -> &'static str {
         match self {
             NodeKind::Lnd => lnd::call_label(call),
+            NodeKind::Cln => rune::call_label(call),
         }
     }
 
@@ -73,6 +79,7 @@ impl NodeKind {
     pub fn credential_noun(self) -> &'static str {
         match self {
             NodeKind::Lnd => lnd::credential_noun(),
+            NodeKind::Cln => rune::credential_noun(),
         }
     }
 
@@ -80,6 +87,7 @@ impl NodeKind {
     pub fn renew_hint(self) -> String {
         match self {
             NodeKind::Lnd => lnd::renew_hint(),
+            NodeKind::Cln => rune::renew_hint(),
         }
     }
 
@@ -87,6 +95,7 @@ impl NodeKind {
     pub fn missing_credential_message(self) -> &'static str {
         match self {
             NodeKind::Lnd => lnd::missing_credential_message(),
+            NodeKind::Cln => rune::missing_credential_message(),
         }
     }
 
@@ -116,6 +125,7 @@ impl NodeKind {
                 };
                 Ok(tokio::spawn(task.run()))
             }
+            NodeKind::Cln => Err("Core Lightning nodes can't be connected in this version".into()),
         }
     }
 
@@ -128,8 +138,26 @@ impl NodeKind {
     ) -> Result<Vec<super::accounts::NodeAccount>, AccountsError> {
         match self {
             NodeKind::Lnd => lnd::accounts(ln, proxy).await,
+            NodeKind::Cln => Err(AccountsError::Setup(
+                "the node's on-chain wallet is unavailable on Core Lightning".into(),
+            )),
         }
     }
+}
+
+/// `names` without repeats, keeping the first occurrence of each (a kind may back several calls
+/// with one protocol method).
+fn distinct(mut names: Vec<&'static str>) -> Vec<&'static str> {
+    let mut seen = Vec::with_capacity(names.len());
+    names.retain(|name| {
+        if seen.contains(name) {
+            false
+        } else {
+            seen.push(*name);
+            true
+        }
+    });
+    names
 }
 
 /// The app's reads from a node, in the order [`Allowed`] stores them.
@@ -167,7 +195,7 @@ impl Call {
     ];
 
     /// Its position in [`Call::ALL`], which is also its bit in [`Allowed`].
-    fn bit(self) -> u8 {
+    pub(crate) const fn bit(self) -> u8 {
         let i = match self {
             Call::Info => 0,
             Call::Channels => 1,
@@ -210,22 +238,26 @@ impl Allowed {
             .any(|c| self.grants(c) && self.kind.call_name(c) == call)
     }
 
-    /// The allowed calls, in [`Call::ALL`] order, in this kind's names.
+    /// The allowed calls, in [`Call::ALL`] order, in this kind's names, each name once.
     pub fn calls(self) -> Vec<&'static str> {
-        Call::ALL
-            .into_iter()
-            .filter(|c| self.grants(*c))
-            .map(|c| self.kind.call_name(c))
-            .collect()
+        distinct(
+            Call::ALL
+                .into_iter()
+                .filter(|c| self.grants(*c))
+                .map(|c| self.kind.call_name(c))
+                .collect(),
+        )
     }
 
-    /// The calls of [`Call::ALL`] it does not allow, in this kind's names.
+    /// The calls of [`Call::ALL`] it does not allow, in this kind's names, each name once.
     pub fn missing(self) -> Vec<&'static str> {
-        Call::ALL
-            .into_iter()
-            .filter(|c| !self.grants(*c))
-            .map(|c| self.kind.call_name(c))
-            .collect()
+        distinct(
+            Call::ALL
+                .into_iter()
+                .filter(|c| !self.grants(*c))
+                .map(|c| self.kind.call_name(c))
+                .collect(),
+        )
     }
 
     /// What this kind calls its credential in messages.

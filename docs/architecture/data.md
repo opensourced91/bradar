@@ -56,6 +56,15 @@ from its metadata before its contents are read, a take bound covers growth durin
 plaintext reader has the same ceiling. Fifty maximum-length descriptors need about 200 KiB, so
 this leaves ample room for the remaining config and age overhead.
 
+The config's single `[config.lightning]` object holds one node (D45, D62): `kind` (`lnd`, or
+`cln`; left out for `lnd`), `onion`, `port`, the optional `cert` pin, and **exactly one**
+credential valid for that kind — `macaroon` (hex) for LND or `rune` (URL-safe base64) for Core
+Lightning; the other kind's field is absent and left out. An LND node written before the kind
+and rune fields existed (`kind` and `rune` have serde defaults) opens and round-trips
+byte-identical, with no vault `FORMAT` bump (D62 §Seams). Both credentials are checked before
+storage (LND's calls and caveats, Core Lightning's seven read methods) and held in `Zeroizing`
+memory; neither is ever logged or returned to the page.
+
 ### `history.db` — the transaction graph and your labels (D16, D34)
 
 SQLite via `rusqlite` with bundled SQLCipher (4.x: the file format is SQLCipher 4's), keyed

@@ -605,3 +605,171 @@ fn the_tor_proxy_must_be_on_loopback_with_a_port() {
         assert!(unlock.contains("this machine"), "{bad}: {unlock}");
     }
 }
+
+/// A valid LND node: the app macaroon, made-up onion and port (D45).
+fn lnd_lightning() -> LightningConfig {
+    LightningConfig {
+        kind: crate::lightning::NodeKind::Lnd,
+        onion: ONION.into(),
+        port: 8080,
+        macaroon: Zeroizing::new(bitcoin::hex::DisplayHex::to_lower_hex_string(
+            &crate::testing::fake_lnd::app_macaroon()[..],
+        )),
+        rune: None,
+        cert: None,
+    }
+}
+
+// D62: the config holds a Core Lightning node — kind, onion, port, rune (trimmed, checked) and
+// certificate pin — and writes `kind = "cln"` and the rune, never a macaroon.
+#[test]
+fn a_cln_node_validates_and_round_trips() {
+    let d = [format!("wpkh({XPUB}/<0;1>/*)")];
+    let rune = crate::lightning::rune::seven_method_rune();
+    let mut c = config(&d, 20);
+    c.lightning = Some(LightningConfig {
+        kind: crate::lightning::NodeKind::Cln,
+        onion: ONION.into(),
+        port: 3010,
+        macaroon: Zeroizing::new(String::new()),
+        rune: Some(Zeroizing::new(format!("  {rune}  "))),
+        cert: None,
+    });
+    c.validate().unwrap();
+    let ln = c.lightning.as_ref().unwrap();
+    assert_eq!(
+        ln.rune.as_deref().map(|r| r.as_str()),
+        Some(rune.as_str()),
+        "trimmed"
+    );
+    let allowed = ln.allowed().expect("the checked rune");
+    assert!(allowed.grants(crate::lightning::Call::Info));
+    assert!(!allowed.grants(crate::lightning::Call::Accounts));
+    let text = toml::to_string(&c).unwrap();
+    assert!(text.contains("kind = \"cln\""), "{text}");
+    assert!(text.contains(&format!("rune = \"{rune}\"")), "{text}");
+    assert!(!text.contains("macaroon"), "{text}");
+    let back: Config = toml::from_str(&text).unwrap();
+    assert!(back.lightning.as_ref().unwrap() == ln);
+    assert_eq!(
+        toml::to_string(&back).unwrap(),
+        text,
+        "round-trips unchanged"
+    );
+}
+
+// D62 §Seams: an LND vault keeps its bytes — no `kind`, no `rune`, the macaroon as before.
+#[test]
+fn an_lnd_node_is_still_written_without_kind_or_rune() {
+    let d = [format!("wpkh({XPUB}/<0;1>/*)")];
+    let mut c = config(&d, 20);
+    let ln = lnd_lightning();
+    let mac = ln.macaroon.to_string();
+    c.lightning = Some(ln);
+    c.validate().unwrap();
+    let text = toml::to_string(&c).unwrap();
+    assert!(text.contains(&format!("macaroon = \"{mac}\"")), "{text}");
+    assert!(!text.contains("kind ="), "{text}");
+    assert!(!text.contains("rune ="), "{text}");
+    let back: Config = toml::from_str(&text).unwrap();
+    assert!(back.lightning == c.lightning);
+    assert_eq!(
+        back.lightning.as_ref().unwrap().kind,
+        crate::lightning::NodeKind::Lnd
+    );
+}
+
+// D62: exactly one credential, valid for the selected kind; an empty other-kind field is no
+// credential and is normalized away.
+#[test]
+fn a_lightning_node_holds_exactly_one_credential_of_its_kind() {
+    let d = [format!("wpkh({XPUB}/<0;1>/*)")];
+    let rune = crate::lightning::rune::seven_method_rune();
+    // LND with a rune, and CLN with a macaroon: refused, saying which credential the kind uses.
+    let mut c = config(&d, 20);
+    let mut ln = lnd_lightning();
+    ln.rune = Some(Zeroizing::new(rune.clone()));
+    c.lightning = Some(ln);
+    let err = c.validate().unwrap_err().to_string();
+    assert!(
+        err.contains("an LND node uses a macaroon, not a rune"),
+        "{err}"
+    );
+    let mut c = config(&d, 20);
+    c.lightning = Some(LightningConfig {
+        kind: crate::lightning::NodeKind::Cln,
+        onion: ONION.into(),
+        port: 3010,
+        macaroon: Zeroizing::new("ab".repeat(32)),
+        rune: Some(Zeroizing::new(rune.clone())),
+        cert: None,
+    });
+    let err = c.validate().unwrap_err().to_string();
+    assert!(
+        err.contains("a Core Lightning node uses a rune, not a macaroon"),
+        "{err}"
+    );
+    // Missing credential of the chosen kind.
+    let mut c = config(&d, 20);
+    c.lightning = Some(LightningConfig {
+        kind: crate::lightning::NodeKind::Cln,
+        onion: ONION.into(),
+        port: 3010,
+        macaroon: Zeroizing::new(String::new()),
+        rune: None,
+        cert: None,
+    });
+    let err = c.validate().unwrap_err().to_string();
+    assert!(err.contains("add the rune"), "{err}");
+    let mut c = config(&d, 20);
+    let mut ln = lnd_lightning();
+    ln.macaroon = Zeroizing::new(String::new());
+    c.lightning = Some(ln);
+    let err = c.validate().unwrap_err().to_string();
+    assert!(err.contains("add the macaroon"), "{err}");
+    // An empty other-kind credential is normalized away, so nothing extra is written.
+    let mut c = config(&d, 20);
+    let mut ln = lnd_lightning();
+    ln.rune = Some(Zeroizing::new("  ".into()));
+    c.lightning = Some(ln);
+    c.validate().unwrap();
+    assert!(c.lightning.as_ref().unwrap().rune.is_none());
+}
+
+// D62 §2: a rune that allows more than the seven reads is refused with the reason and the
+// create command, and the refusal never echoes the rune; one without getinfo says so.
+#[test]
+fn a_broad_rune_is_refused_with_its_reason() {
+    let d = [format!("wpkh({XPUB}/<0;1>/*)")];
+    let broad =
+        crate::lightning::rune::encode_test_rune("=0&method^list|method^get|method=summary");
+    let mut c = config(&d, 20);
+    c.lightning = Some(LightningConfig {
+        kind: crate::lightning::NodeKind::Cln,
+        onion: ONION.into(),
+        port: 3010,
+        macaroon: Zeroizing::new(String::new()),
+        rune: Some(Zeroizing::new(broad.clone())),
+        cert: None,
+    });
+    let err = c.validate().unwrap_err().to_string();
+    assert!(err.contains("doesn't limit its methods"), "{err}");
+    assert!(
+        err.contains(crate::lightning::rune::CREATE_COMMAND),
+        "{err}"
+    );
+    assert!(!err.contains(&broad), "the error echoes the rune");
+    let no_getinfo =
+        crate::lightning::rune::encode_test_rune("=0&method=listinvoices|method=decode");
+    let mut c = config(&d, 20);
+    c.lightning = Some(LightningConfig {
+        kind: crate::lightning::NodeKind::Cln,
+        onion: ONION.into(),
+        port: 3010,
+        macaroon: Zeroizing::new(String::new()),
+        rune: Some(Zeroizing::new(no_getinfo)),
+        cert: None,
+    });
+    let err = c.validate().unwrap_err().to_string();
+    assert!(err.contains("doesn't allow getinfo"), "{err}");
+}

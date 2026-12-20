@@ -44,6 +44,7 @@ pub mod history;
 pub mod kind;
 pub mod lnd;
 pub mod macaroon;
+pub mod rune;
 pub mod store;
 pub mod tls;
 
