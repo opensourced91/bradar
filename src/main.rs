@@ -80,6 +80,10 @@ async fn main() {
         Err(LockError::Held) if open => match storage::paths::read_lock_port(&paths.dir) {
             Ok(Some(running_port)) => {
                 let running = Loopback::new(running_port);
+                // Print the running instance's address whatever the opener does: it may start
+                // and then fail (for example `xdg-open` without a browser), and the person
+                // still needs the address.
+                println!("Dashboard: {}", running.url());
                 if !open_dashboard(running.url()) {
                     std::process::exit(1);
                 }

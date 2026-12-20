@@ -98,7 +98,8 @@ machine: another account could impersonate the Tor proxy or the dashboard's port
   is bound, `paths::write_lock_port` writes the port there as plain decimal text — the port
   only, no path, key or token. With `--open`, a second start that gets `LockError::Held` reads
   it (`paths::read_lock_port`, bounded to six bytes: a port is at most five digits, and the
-  sixth refuses longer text; digits for 1–65535 by `util::parse_port_text`) and opens
-  `http://127.0.0.1:<port>` with exit 0. Empty or malformed keeps today's "already running"
+  sixth refuses longer text; digits for 1–65535 by `util::parse_port_text`), prints
+  `Dashboard: http://127.0.0.1:<port>`, opens that address with exit 0, and keeps the printed
+  address whatever the opener does. Empty or malformed keeps today's "already running"
   message and exit code; without `--open` a second start is unchanged. The lock is still taken
   before the vault or DB is touched and held for the process's life.

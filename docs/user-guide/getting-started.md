@@ -80,9 +80,10 @@ cargo run --release -- --open
 ```
 
 Without `--open` no browser is opened. With B-Radar already running on the same data folder,
-`--open` (and the same `--data-dir`, if you use one) opens the running dashboard — whatever
-port it uses — and exits successfully. If no browser can be opened, the app keeps running and
-the terminal prints its address (`Dashboard: http://127.0.0.1:<port>`) to open yourself.
+`--open` (and the same `--data-dir`, if you use one) prints the running dashboard's address —
+whatever port it uses — opens it in the browser, and exits successfully. If no browser can be
+opened, the app keeps running and the terminal prints its address
+(`Dashboard: http://127.0.0.1:<port>`) to open yourself.
 
 > [!TIP]
 > Keep the terminal visible if you like: background sync prints short lines such as

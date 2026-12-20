@@ -157,6 +157,11 @@ fn free_port() -> u16 {
 
 #[cfg(unix)]
 fn fake_opener(dir: &Path) {
+    fake_opener_exiting(dir, 0);
+}
+
+#[cfg(unix)]
+fn fake_opener_exiting(dir: &Path, status: u8) {
     use std::os::unix::fs::PermissionsExt;
     let program = if cfg!(target_os = "macos") {
         "open"
@@ -164,7 +169,8 @@ fn fake_opener(dir: &Path) {
         "xdg-open"
     };
     let path = dir.join(program);
-    let script = "#!/bin/sh\nprintf '%s' \"$1\" > \"$BRADAR_TEST_OPENED\"\n";
+    let script =
+        format!("#!/bin/sh\nprintf '%s' \"$1\" > \"$BRADAR_TEST_OPENED\"\nexit {status}\n");
     fs::write(&path, script).expect("write fake opener");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod fake opener");
 }
@@ -258,10 +264,51 @@ fn open_while_running_opens_the_running_port_and_exits_successfully() {
         out.status,
         String::from_utf8_lossy(&out.stderr)
     );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("Dashboard: http://127.0.0.1:39123"),
+        "the second start prints the running instance's address: {stdout}"
+    );
     assert_eq!(
         wait_for_capture(&capture),
         "http://127.0.0.1:39123",
         "the second start opens the running instance's port, not 3000 or --port"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn open_while_running_prints_the_address_even_when_the_opener_exits_with_an_error() {
+    let scratch = Scratch::new("second_open_failing_opener");
+    let data = scratch.path().join("data");
+    let bin = scratch.path().join("bin");
+    fs::create_dir(&bin).expect("create bin dir");
+    fake_opener_exiting(&bin, 3);
+    let capture = scratch.path().join("opened");
+    let _lock = hold_lock(&data, b"39123");
+    let out = Command::new(env!("CARGO_BIN_EXE_bradar"))
+        .arg("--data-dir")
+        .arg(&data)
+        .arg("--open")
+        .env("PATH", &bin)
+        .env("BRADAR_TEST_OPENED", &capture)
+        .output()
+        .expect("run bradar --open");
+    assert!(
+        out.status.success(),
+        "status {:?}, stderr {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("Dashboard: http://127.0.0.1:39123"),
+        "the address is printed whatever the opener does: {stdout}"
+    );
+    assert_eq!(
+        wait_for_capture(&capture),
+        "http://127.0.0.1:39123",
+        "the failing opener still received the running URL"
     );
 }
 
@@ -293,6 +340,11 @@ fn open_while_running_with_an_empty_or_malformed_port_keeps_the_already_running_
             Some(1),
             "{content:?} iteration {iteration}"
         );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !stdout.contains("Dashboard:"),
+            "{content:?} iteration {iteration}: {stdout}"
+        );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
             stderr.contains("bradar is already running with this data folder"),
@@ -306,16 +358,51 @@ fn open_while_running_with_an_empty_or_malformed_port_keeps_the_already_running_
 fn without_open_a_second_start_keeps_the_already_running_error() {
     let scratch = Scratch::new("second_no_open");
     let data = scratch.path().join("data");
+    let bin = scratch.path().join("bin");
+    fs::create_dir(&bin).expect("create bin dir");
+    fake_opener(&bin);
+    let capture = scratch.path().join("opened");
     let _lock = hold_lock(&data, b"39123");
     let out = Command::new(env!("CARGO_BIN_EXE_bradar"))
         .arg("--data-dir")
         .arg(&data)
+        .env("PATH", &bin)
+        .env("BRADAR_TEST_OPENED", &capture)
         .output()
         .expect("run bradar");
     assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("Dashboard:"), "{stdout}");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("bradar is already running with this data folder"),
         "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn without_open_the_first_start_never_tries_a_browser() {
+    use std::io::Read;
+    let scratch = Scratch::new("no_open");
+    let data = scratch.path().join("data");
+    // No opener on PATH: an attempt would print "could not open the browser" before serving.
+    let empty_bin = scratch.path().join("bin");
+    fs::create_dir(&empty_bin).expect("create empty bin dir");
+    let port = free_port();
+    let mut app = App::start(&data, port, false, empty_bin.into_os_string());
+    app.wait_stdout("Dashboard: ");
+    // An answered request means start-up is past the point where --open acts.
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("set timeout");
+    write!(stream, "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").expect("send request");
+    stream.read_exact(&mut [0u8; 12]).expect("an answer");
+    app.child.kill().expect("stop bradar");
+    let stderr: Vec<String> = app.stderr.iter().collect();
+    assert!(
+        !stderr.iter().any(|line| line.contains("browser")),
+        "{stderr:?}"
     );
 }

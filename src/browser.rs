@@ -2,8 +2,9 @@
 //! macOS, `xdg-open` on Linux — started directly with the loopback URL as its only argument,
 //! never through a shell, in its own process group (a terminal Ctrl-C stops B-Radar, not the
 //! browser) with stdin, stdout and stderr on `/dev/null`. The server never waits for it; a
-//! background thread reaps it when it ends. A missing or failing opener is returned as an
-//! error, never fatal to the server.
+//! background thread reaps it when it ends. An opener that cannot be started is returned as an
+//! error (the first start keeps serving and prints the address); an opener that starts and then
+//! exits with an error is not reported.
 
 use std::io;
 use std::process::{Child, Command, Stdio};
@@ -19,9 +20,9 @@ fn opener_program(target_os: &str) -> Option<&'static str> {
 }
 
 /// The command that opens `url` on `target_os`: the opener program and `url` as its only
-/// argument, never a shell; its own process group and `null` stdio, so it outlives a terminal
-/// interrupt only when the browser itself should. `None` where there is no opener for the
-/// system. Pure, so tests can inspect the command without spawning anything.
+/// argument, never a shell; its own process group, so the child is not signalled by a terminal
+/// Ctrl-C aimed at B-Radar, and `null` stdio. `None` where there is no opener for the system.
+/// Pure, so tests can inspect the command without spawning anything.
 pub(crate) fn opener_command(target_os: &str, url: &str) -> Option<Command> {
     let mut command = Command::new(opener_program(target_os)?);
     command.arg(url);

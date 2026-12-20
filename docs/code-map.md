@@ -188,7 +188,8 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `tests/page/page_test.js` — the page harness (one command); `harness.js` the DOM stand-in
   and `boot`; `fixtures/` the captured answers.
 - `tests/cli.rs` — start-up tests against the built binary: `--version` touches no data folder;
-  `--open` with a missing opener, a second start reading the lock file's port, and today's
+  `--open` with a missing opener, a second start printing and opening the lock file's port (even
+  when the opener exits with an error), no browser on a start without `--open`, and today's
   already-running error without `--open` or with an empty/malformed port.
 - `tests/page/sections/` — the checks by area: `01-tabs.js`, `02-settings-and-inputs.js`,
   `03-labels.js`, `04-audit-fixes.js`, `05-privacy-findings.js`, `06-coin-privacy.js`,

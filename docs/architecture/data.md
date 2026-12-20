@@ -35,11 +35,12 @@ Both files live in one **data directory**, resolved once at startup and carried 
   URL as its only argument, never through a shell, in its own process group with null stdio,
   reaped in the background — a terminal Ctrl-C stops B-Radar, not the browser; if the opener
   cannot start, the first start keeps serving and prints the address, and a second start
-  reports it and exits non-zero). A second start with `--open`
+  prints the running instance's address and exits non-zero). A second start with `--open`
   that gets `LockError::Held` reads the port (`paths::read_lock_port`, bounded to 6 bytes,
-  validated by `util::parse_port_text`), opens `http://127.0.0.1:<port>` and exits 0; an empty
-  or malformed port (still starting, or an older version) keeps the "already running" error
-  and exit code. Without `--open`, a second start is unchanged.
+  validated by `util::parse_port_text`), prints `Dashboard: http://127.0.0.1:<port>`, opens
+  that address and exits 0; an empty or malformed port (still starting, or an older version)
+  keeps the "already running" error and exit code. Without `--open`, a second start is
+  unchanged.
 
 ### `vault.age` — config + DB key (D15, D23)
 

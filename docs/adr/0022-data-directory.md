@@ -55,8 +55,9 @@ moved into the fixed directory (D38; see Amendments): it stays where it is.
   URL as its only argument, in its own process group with stdin, stdout and stderr on
   `/dev/null`, reaped in the background — Ctrl-C stops B-Radar, not the browser. It is off by
   default; if the opener cannot start, the first start keeps serving and prints the address (a
-  second start reports it and exits non-zero). With
+  second start prints the running instance's address and exits non-zero). With
   `--open` and a held lock, a second start reads the running instance's port from the lock
-  file (D44) and opens that dashboard with success; an empty or malformed port (still starting,
-  or an older version) keeps the "already running" error and exit code. Without `--open` a
-  second start is unchanged; the URL carries nothing but the loopback address.
+  file (D44), prints `Dashboard: http://127.0.0.1:<port>`, opens that dashboard and exits
+  successfully; an empty or malformed port (still starting, or an older version) keeps the
+  "already running" error and exit code. Without `--open` a second start is unchanged; the URL
+  carries nothing but the loopback address.
