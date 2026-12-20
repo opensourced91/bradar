@@ -640,7 +640,8 @@ impl Ledger {
                 Some("local"),
                 &txid(0xaa),
             ),
-            // Remote force close, a sweep back to the wallet (f8 from close output f7:1).
+            // Remote force close: our output is already ours and goes straight to the wallet
+            // as a deposit of the close transaction's output (f7:1), with no sweep.
             closed_channel(
                 0xf6,
                 0,
@@ -651,7 +652,8 @@ impl Ledger {
                 Some("remote"),
                 &txid(0xf9),
             ),
-            // Local force close with an htlc_timeout sweep (da from close output d9:0); no closer.
+            // Local force close: the main output is swept once (da), and the HTLC-timeout
+            // output takes two transactions (dc then dd); no closer.
             closed_channel(
                 0xd8,
                 0,
@@ -852,10 +854,11 @@ impl Ledger {
                 2_000_000_000,
                 96,
             ),
-            // Remote force close: the close debit on the channel, then the credit of our output
-            // on the same channel account before the sweep spends it.
+            // Remote force close: the close debit on the channel, then a wallet deposit of our
+            // output on the close transaction itself (f7:1), at the close height. No
+            // delayed_to_us and no sweep.
             chain_move_json(
-                4,
+                3,
                 &channel_id(0xf6, 0),
                 "channel_close",
                 0,
@@ -867,9 +870,9 @@ impl Ledger {
                 100,
             ),
             chain_move_json(
-                5,
-                &channel_id(0xf6, 0),
-                "delayed_to_us",
+                4,
+                "wallet",
+                "deposit",
                 120_000_000,
                 0,
                 now.saturating_sub(12 * d).saturating_add(60),
@@ -878,36 +881,14 @@ impl Ledger {
                 120_000_000,
                 100,
             ),
-            // The wallet gets the sweep transaction's output as a deposit; the channel account
-            // is debited the full spent output.
+            // Local force close: the close debit on the channel. The commitment transaction d9
+            // creates our delayed main output (d9:0) and our HTLC-timeout output (d9:1). The
+            // main output is swept by da; the HTLC-timeout transaction dc creates a time-locked
+            // output (dc:0) swept by a third transaction dd. Each spent output's credit is
+            // written when it is spent, right before its debit, with the creating
+            // transaction's height.
             chain_move_json(
-                6,
-                "wallet",
-                "deposit",
-                120_000_000,
-                0,
-                now.saturating_sub(11 * d),
-                &outpoint(0xf8, 0),
-                None,
-                120_000_000,
-                108,
-            ),
-            chain_move_json(
-                7,
-                &channel_id(0xf6, 0),
-                "to_wallet",
-                0,
-                120_000_000,
-                now.saturating_sub(11 * d).saturating_add(60),
-                &outpoint(0xf7, 1),
-                Some(&txid(0xf8)),
-                120_000_000,
-                108,
-            ),
-            // Local force close with an htlc_timeout sweep: credit then debit on the channel
-            // account, and a wallet deposit of the sweep output.
-            chain_move_json(
-                8,
+                5,
                 &channel_id(0xd8, 0),
                 "channel_close",
                 0,
@@ -919,44 +900,106 @@ impl Ledger {
                 110,
             ),
             chain_move_json(
+                6,
+                "wallet",
+                "deposit",
+                120_000_000,
+                0,
+                now.saturating_sub(9 * d),
+                &outpoint(0xda, 0),
+                None,
+                120_000_000,
+                113,
+            ),
+            chain_move_json(
+                7,
+                &channel_id(0xd8, 0),
+                "delayed_to_us",
+                120_000_000,
+                0,
+                now.saturating_sub(9 * d).saturating_add(1),
+                &outpoint(0xd9, 0),
+                None,
+                120_000_000,
+                110,
+            ),
+            chain_move_json(
+                8,
+                &channel_id(0xd8, 0),
+                "to_wallet",
+                0,
+                120_000_000,
+                now.saturating_sub(9 * d).saturating_add(2),
+                &outpoint(0xd9, 0),
+                Some(&txid(0xda)),
+                120_000_000,
+                113,
+            ),
+            // First stage of the HTLC timeout: dc spends the commitment's HTLC output (d9:1).
+            chain_move_json(
                 9,
                 &channel_id(0xd8, 0),
                 "htlc_timeout",
                 20_000_000,
                 0,
-                now.saturating_sub(10 * d).saturating_add(60),
-                &outpoint(0xd9, 0),
+                now.saturating_sub(9 * d).saturating_add(4 * h),
+                &outpoint(0xd9, 1),
                 None,
                 20_000_000,
                 110,
             ),
             chain_move_json(
                 10,
-                "wallet",
-                "deposit",
-                20_000_000,
-                0,
-                now.saturating_sub(9 * d),
-                &outpoint(0xda, 0),
-                None,
-                20_000_000,
-                113,
-            ),
-            chain_move_json(
-                11,
                 &channel_id(0xd8, 0),
                 "htlc_timeout",
                 0,
                 20_000_000,
-                now.saturating_sub(9 * d).saturating_add(60),
-                &outpoint(0xd9, 0),
-                Some(&txid(0xda)),
+                now.saturating_sub(9 * d).saturating_add(4 * h + 1),
+                &outpoint(0xd9, 1),
+                Some(&txid(0xdc)),
                 20_000_000,
-                113,
+                115,
             ),
-            // Cooperative close: close and the peer's output (a gap at 12).
+            // Second stage: dc's time-locked output (dc:0) is swept by dd to the wallet.
+            chain_move_json(
+                11,
+                "wallet",
+                "deposit",
+                20_000_000,
+                0,
+                now.saturating_sub(9 * d).saturating_add(8 * h),
+                &outpoint(0xdd, 0),
+                None,
+                20_000_000,
+                118,
+            ),
+            chain_move_json(
+                12,
+                &channel_id(0xd8, 0),
+                "htlc_tx",
+                20_000_000,
+                0,
+                now.saturating_sub(9 * d).saturating_add(8 * h + 1),
+                &outpoint(0xdc, 0),
+                None,
+                20_000_000,
+                115,
+            ),
             chain_move_json(
                 13,
+                &channel_id(0xd8, 0),
+                "to_wallet",
+                0,
+                20_000_000,
+                now.saturating_sub(9 * d).saturating_add(8 * h + 2),
+                &outpoint(0xdc, 0),
+                Some(&txid(0xdd)),
+                20_000_000,
+                118,
+            ),
+            // Cooperative close: close and the peer's output (a gap at 18 comes later).
+            chain_move_json(
+                14,
                 &channel_id(0xa7, 1),
                 "channel_close",
                 0,
@@ -968,7 +1011,7 @@ impl Ledger {
                 120,
             ),
             chain_move_json(
-                14,
+                15,
                 "external",
                 "to_them",
                 100_000_000,
@@ -979,7 +1022,7 @@ impl Ledger {
                 100_000_000,
                 120,
             ),
-            // Pending force close: close and the unspent delayed output (a gap at 15).
+            // Pending force close: close and the unspent delayed output.
             chain_move_json(
                 16,
                 &channel_id(0xe5, 0),
@@ -1870,11 +1913,11 @@ mod tests {
             .collect();
         assert_eq!(indexes, vec![7, 9]);
 
-        // Chain moves: gaps at 3, 12, 15 and 18.
+        // Chain moves: indexes 1 to 17 and 19 (a gap at 18).
         let page = post(
             &fake,
             "/v1/listchainmoves",
-            json!({"index": "created", "start": 11, "limit": 3}),
+            json!({"index": "created", "start": 16, "limit": 3}),
         )
         .await;
         let indexes: Vec<u64> = page.json()["chainmoves"]
@@ -1883,7 +1926,7 @@ mod tests {
             .iter()
             .map(entry_index)
             .collect();
-        assert_eq!(indexes, vec![11, 13, 14]);
+        assert_eq!(indexes, vec![16, 17, 19]);
     }
 
     #[tokio::test]
@@ -2065,6 +2108,7 @@ mod tests {
             "channel_close",
             "to_wallet",
             "htlc_timeout",
+            "htlc_tx",
             "delayed_to_us",
             "to_them",
         ] {
@@ -2083,17 +2127,30 @@ mod tests {
             );
             assert!(close["spending_txid"].is_string());
         }
+        // Remote force close: our output goes straight to the wallet as a deposit on the
+        // close transaction itself; the channel account has no delayed_to_us and no sweep.
+        let f6 = channel_id(0xf6, 0);
         let close_f7 = moves
             .iter()
-            .find(|m| m["spending_txid"] == txid(0xf7))
+            .find(|m| m["primary_tag"] == "channel_close" && m["spending_txid"] == txid(0xf7))
             .expect("close f7");
+        assert_eq!(close_f7["account_id"], f6);
         let close_tx = close_f7["spending_txid"].as_str().expect("txid");
-        let sweep = moves
+        let remote_deposit = moves
             .iter()
-            .find(|m| m["primary_tag"] == "to_wallet")
-            .expect("to_wallet sweep");
-        assert!(sweep["utxo"].as_str().expect("utxo").starts_with(close_tx));
-        assert!(sweep["spending_txid"].is_string());
+            .find(|m| {
+                m["account_id"] == "wallet"
+                    && m["primary_tag"] == "deposit"
+                    && m["utxo"].as_str().is_some_and(|u| u.starts_with(close_tx))
+            })
+            .expect("the remote close output's wallet deposit");
+        assert_eq!(remote_deposit["blockheight"], close_f7["blockheight"]);
+        assert_eq!(remote_deposit["credit_msat"], 120_000_000);
+        assert!(
+            moves.iter().filter(|m| m["account_id"] == f6).all(|m| {
+                m["primary_tag"] != "delayed_to_us" && m["primary_tag"] != "to_wallet"
+            })
+        );
         let e5 = channel_id(0xe5, 0);
         let delayed = moves
             .iter()
@@ -2105,8 +2162,10 @@ mod tests {
         assert!(delayed.get("spending_txid").is_none(), "still unspent");
         assert!(moves.iter().all(|m| m["extra_tags"].is_array()));
 
-        // Sweeps: each is a channel-account debit of the full close output, after a credit of
-        // the same utxo on that channel and paired with a wallet deposit of the sweep output.
+        // Sweeps: each is a channel-account debit of the spent output, after the credit of
+        // the same utxo on that channel (written when spent). A to_wallet sweep's output is a
+        // wallet deposit; an htlc_timeout sweep's output is time-locked again and swept by a
+        // later to_wallet.
         let sweeps: Vec<&Value> = moves
             .iter()
             .filter(|m| {
@@ -2117,7 +2176,7 @@ mod tests {
                     )
             })
             .collect();
-        assert_eq!(sweeps.len(), 2, "the to_wallet and htlc_timeout sweeps");
+        assert_eq!(sweeps.len(), 3, "two to_wallet sweeps and one htlc_timeout");
         let tags: HashSet<&str> = sweeps
             .iter()
             .filter_map(|m| m["primary_tag"].as_str())
@@ -2137,26 +2196,95 @@ mod tests {
                         && m.get("spending_txid").is_none()
                         && m["credit_msat"] == sweep["output_msat"]
                 })
-                .expect("the close output's credit on the same channel account");
+                .expect("the spent output's credit on the same channel account");
             assert_eq!(credit["debit_msat"], 0);
             let sweep_txid = sweep["spending_txid"].as_str().expect("spending txid");
-            let deposit = moves
-                .iter()
-                .find(|m| {
-                    m["account_id"] == "wallet"
-                        && m["primary_tag"] == "deposit"
-                        && m["utxo"]
-                            .as_str()
-                            .is_some_and(|utxo| utxo.starts_with(sweep_txid))
-                })
-                .expect("the swept output's wallet deposit");
-            assert_eq!(deposit["credit_msat"], sweep["output_msat"]);
+            if sweep["primary_tag"] == "to_wallet" {
+                let deposit = moves
+                    .iter()
+                    .find(|m| {
+                        m["account_id"] == "wallet"
+                            && m["primary_tag"] == "deposit"
+                            && m["utxo"]
+                                .as_str()
+                                .is_some_and(|utxo| utxo.starts_with(sweep_txid))
+                    })
+                    .expect("the swept output's wallet deposit");
+                assert_eq!(deposit["credit_msat"], sweep["output_msat"]);
+            }
         }
 
         // An override replaces the demo's answer.
         fake.set_answer("/v1/getinfo", json!({"alias": "override"}));
         let overridden = post(&fake, "/v1/getinfo", json!({})).await.json();
         assert_eq!(overridden["alias"], "override");
+    }
+
+    #[test]
+    fn remote_close_has_no_channel_sweep() {
+        let l = Ledger::demo_at(DEMO_NOW);
+        let mut saw_remote = false;
+        for c in l.closed_channels.iter().filter(|c| c["closer"] == "remote") {
+            saw_remote = true;
+            let moves: Vec<&Value> = l
+                .chain_moves
+                .iter()
+                .filter(|m| m["account_id"] == c["channel_id"])
+                .collect();
+            let close = moves
+                .iter()
+                .find(|m| m["primary_tag"] == "channel_close")
+                .expect("close");
+            assert!(moves.iter().all(|m| m["primary_tag"] != "delayed_to_us"));
+            assert!(moves.iter().all(|m| m["primary_tag"] != "to_wallet"));
+            let close_tx = close["spending_txid"].as_str().expect("close tx");
+            assert!(l.chain_moves.iter().any(|m| {
+                m["account_id"] == "wallet"
+                    && m["primary_tag"] == "deposit"
+                    && m["utxo"].as_str().is_some_and(|u| u.starts_with(close_tx))
+            }));
+        }
+        assert!(saw_remote, "a remote force close");
+    }
+
+    #[test]
+    fn htlc_timeout_output_is_swept_by_a_second_transaction() {
+        let l = Ledger::demo_at(DEMO_NOW);
+        let mut saw = false;
+        for m in l
+            .chain_moves
+            .iter()
+            .filter(|m| m["primary_tag"] == "htlc_timeout" && m.get("spending_txid").is_some())
+        {
+            saw = true;
+            let htlc_tx = m["spending_txid"].as_str().expect("txid");
+            assert!(
+                l.chain_moves
+                    .iter()
+                    .any(|s| s["account_id"] == m["account_id"]
+                        && s["primary_tag"] == "to_wallet"
+                        && s["utxo"].as_str().is_some_and(|u| u.starts_with(htlc_tx))),
+                "{m}"
+            );
+        }
+        assert!(saw, "an htlc_timeout sweep");
+    }
+
+    #[test]
+    fn credit_is_written_when_spent() {
+        let l = Ledger::demo_at(DEMO_NOW);
+        let mut saw = false;
+        for (i, debit) in l.chain_moves.iter().enumerate().filter(|(_, m)| {
+            m.get("spending_txid").is_some()
+                && matches!(
+                    m["primary_tag"].as_str(),
+                    Some("to_wallet" | "htlc_timeout")
+                )
+        }) {
+            saw = true;
+            assert_eq!(l.chain_moves[i - 1]["utxo"], debit["utxo"], "{debit}");
+        }
+        assert!(saw, "a sweep debit");
     }
 
     #[test]
@@ -2253,8 +2381,22 @@ mod tests {
             );
         }
 
-        // Chain moves: created_index order matches timestamp, and heights never go backwards.
-        for pair in ledger.chain_moves.windows(2) {
+        // Chain moves: created_index and timestamp ascend. Heights never go backwards, except
+        // that the credit of an output spent later is written when it is spent, right before
+        // its debit, with the height of the transaction that created it.
+        let spent_credit = |i: usize| {
+            let m = &ledger.chain_moves[i];
+            m["credit_msat"].as_u64().is_some_and(|credit| credit > 0)
+                && m.get("spending_txid").is_none()
+                && ledger.chain_moves.iter().any(|debit| {
+                    debit["account_id"] == m["account_id"]
+                        && debit["utxo"] == m["utxo"]
+                        && debit.get("spending_txid").is_some()
+                        && debit["debit_msat"] == m["credit_msat"]
+                })
+        };
+        let mut saw_spent_credit = false;
+        for (i, pair) in ledger.chain_moves.windows(2).enumerate() {
             let (a, b) = (&pair[0], &pair[1]);
             assert!(a["created_index"].as_u64() < b["created_index"].as_u64());
             assert!(
@@ -2263,13 +2405,18 @@ mod tests {
                 a["created_index"],
                 b["created_index"]
             );
-            assert!(
-                a["blockheight"].as_u64() <= b["blockheight"].as_u64(),
-                "chain move {} has a later height than {}",
-                a["created_index"],
-                b["created_index"]
-            );
+            if spent_credit(i + 1) {
+                saw_spent_credit = true;
+            } else {
+                assert!(
+                    a["blockheight"].as_u64() <= b["blockheight"].as_u64(),
+                    "chain move {} has a later height than {}",
+                    a["created_index"],
+                    b["created_index"]
+                );
+            }
         }
+        assert!(saw_spent_credit, "a spent output's credit at the spend");
     }
 
     #[test]
