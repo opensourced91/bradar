@@ -290,7 +290,7 @@ pub fn info_json() -> Value {
 // ---------- the made-up ledger (CLN's JSON shapes) ----------
 
 /// A `listsendpays` entry. CLN lists **one entry per route attempt / MPP part**:
-/// `(payment_hash, groupid)` groups a payment, `partid` names its parts. `status` is CLI's
+/// `(payment_hash, groupid)` groups a payment, `partid` names its parts. `status` is CLN's
 /// `"pending"`, `"complete"` or `"failed"`; a complete entry carries a made-up preimage and
 /// `completed_at`, a failed one `completed_at`. `amount_sent_msat` is `amount_msat + fee_msat`.
 #[allow(clippy::too_many_arguments)]
@@ -687,6 +687,8 @@ impl Ledger {
                 now.saturating_sub(5 * d),
                 &pubkey(0xb2),
             ),
+            // First MPP part of the group (payment_hash 0x33, groupid 0x77); the second part is
+            // at index 6, separated by another payment and created before part 0 completes.
             payment_json(
                 3,
                 "complete",
@@ -695,22 +697,50 @@ impl Ledger {
                 0,
                 60_000_000,
                 8_000,
-                now.saturating_sub(3 * d),
+                now.saturating_sub(4 * d),
                 &pubkey(0x77),
             ),
+            // Failed attempt of the group that succeeds at index 7; a different partid keeps
+            // (payment_hash, partid, groupid) unique.
             payment_json(
                 4,
-                "complete",
+                "failed",
                 0x44,
                 0,
                 0,
+                30_000_000,
+                0,
+                now.saturating_sub(4 * d).saturating_add(1),
+                &pubkey(0x11),
+            ),
+            // Second MPP part of the group begun at index 3 (a gap at 5); created two seconds
+            // later, before part 0 completes at created + 4s.
+            payment_json(
+                6,
+                "complete",
+                0x33,
+                0x77,
+                1,
+                60_500_000,
+                7_400,
+                now.saturating_sub(4 * d).saturating_add(2),
+                &pubkey(0x77),
+            ),
+            // The success of the group whose attempt failed at index 4.
+            payment_json(
+                7,
+                "complete",
+                0x44,
+                0,
+                1,
                 30_000_000,
                 12_000,
                 now.saturating_sub(2 * d),
                 &pubkey(0x11),
             ),
+            // Pending (a gap at 8).
             payment_json(
-                5,
+                9,
                 "pending",
                 0x35,
                 0x99,
@@ -720,36 +750,24 @@ impl Ledger {
                 now.saturating_sub(1_200),
                 &pubkey(0xb2),
             ),
-            // An earlier failed attempt of the group that succeeded at index 4.
-            payment_json(
-                6,
-                "failed",
-                0x44,
-                0,
-                0,
-                30_000_000,
-                0,
-                now.saturating_sub(2 * d).saturating_sub(10),
-                &pubkey(0x11),
-            ),
-            // Second MPP part of the group begun at index 3 (separated by other entries; a gap at 7).
-            payment_json(
-                8,
-                "complete",
-                0x33,
-                0x77,
-                1,
-                60_500_000,
-                7_400,
-                now.saturating_sub(3 * d).saturating_add(10),
-                &pubkey(0x77),
-            ),
         ];
 
         let invoices = vec![
-            // Paid BOLT11 with one route hint.
+            // Expired BOLT11 (oldest).
             invoice_json(
                 1,
+                "expired",
+                Some(5_000_000),
+                "Old quote",
+                now.saturating_sub(7 * d),
+                h,
+                0x45,
+                false,
+                0,
+            ),
+            // Paid BOLT11 with one route hint.
+            invoice_json(
+                2,
                 "paid",
                 Some(100_000_000),
                 "Coffee beans — November",
@@ -759,9 +777,21 @@ impl Ledger {
                 false,
                 1,
             ),
+            // Paid to yourself (the hash payment 0x44 paid), no hints.
+            invoice_json(
+                3,
+                "paid",
+                Some(30_000_000),
+                "Move to the savings channel",
+                now.saturating_sub(2 * d),
+                d,
+                0x44,
+                false,
+                0,
+            ),
             // Paid BOLT12 with two invoice paths.
             invoice_json(
-                2,
+                4,
                 "paid",
                 Some(2_100_000),
                 "Podcast donation",
@@ -773,7 +803,7 @@ impl Ledger {
             ),
             // Unpaid BOLT11 with two route hints and the long expiry (Nov 29, nine years on).
             invoice_json(
-                3,
+                5,
                 "unpaid",
                 Some(15_000_000),
                 "Invoice 43 — design work",
@@ -783,37 +813,13 @@ impl Ledger {
                 false,
                 2,
             ),
-            // Paid to yourself (the hash payment 4 paid), no hints.
-            invoice_json(
-                4,
-                "paid",
-                Some(30_000_000),
-                "Move to the savings channel",
-                now.saturating_sub(2 * d).saturating_sub(60),
-                d,
-                0x44,
-                false,
-                0,
-            ),
-            // Expired BOLT11.
-            invoice_json(
-                5,
-                "expired",
-                Some(5_000_000),
-                "Old quote",
-                now.saturating_sub(7 * d),
-                h,
-                0x45,
-                false,
-                0,
-            ),
-            // Unpaid any-amount invoice (no amount_msat); a gap at index 6.
+            // Unpaid any-amount invoice (no amount_msat); a gap at index 6, still payable.
             invoice_json(
                 7,
                 "unpaid",
                 None,
                 "Any amount",
-                now.saturating_sub(d),
+                now.saturating_sub(h),
                 d,
                 0x47,
                 false,
@@ -844,10 +850,113 @@ impl Ledger {
                 &outpoint(0xa1, 0),
                 None,
                 2_000_000_000,
-                90,
+                96,
             ),
+            // Remote force close: the close debit on the channel, then the credit of our output
+            // on the same channel account before the sweep spends it.
             chain_move_json(
                 4,
+                &channel_id(0xf6, 0),
+                "channel_close",
+                0,
+                120_000_000,
+                now.saturating_sub(12 * d),
+                &outpoint(0xf6, 0),
+                Some(&txid(0xf7)),
+                1_000_000_000,
+                100,
+            ),
+            chain_move_json(
+                5,
+                &channel_id(0xf6, 0),
+                "delayed_to_us",
+                120_000_000,
+                0,
+                now.saturating_sub(12 * d).saturating_add(60),
+                &outpoint(0xf7, 1),
+                None,
+                120_000_000,
+                100,
+            ),
+            // The wallet gets the sweep transaction's output as a deposit; the channel account
+            // is debited the full spent output.
+            chain_move_json(
+                6,
+                "wallet",
+                "deposit",
+                120_000_000,
+                0,
+                now.saturating_sub(11 * d),
+                &outpoint(0xf8, 0),
+                None,
+                120_000_000,
+                108,
+            ),
+            chain_move_json(
+                7,
+                &channel_id(0xf6, 0),
+                "to_wallet",
+                0,
+                120_000_000,
+                now.saturating_sub(11 * d).saturating_add(60),
+                &outpoint(0xf7, 1),
+                Some(&txid(0xf8)),
+                120_000_000,
+                108,
+            ),
+            // Local force close with an htlc_timeout sweep: credit then debit on the channel
+            // account, and a wallet deposit of the sweep output.
+            chain_move_json(
+                8,
+                &channel_id(0xd8, 0),
+                "channel_close",
+                0,
+                120_000_000,
+                now.saturating_sub(10 * d),
+                &outpoint(0xd8, 0),
+                Some(&txid(0xd9)),
+                300_000_000,
+                110,
+            ),
+            chain_move_json(
+                9,
+                &channel_id(0xd8, 0),
+                "htlc_timeout",
+                20_000_000,
+                0,
+                now.saturating_sub(10 * d).saturating_add(60),
+                &outpoint(0xd9, 0),
+                None,
+                20_000_000,
+                110,
+            ),
+            chain_move_json(
+                10,
+                "wallet",
+                "deposit",
+                20_000_000,
+                0,
+                now.saturating_sub(9 * d),
+                &outpoint(0xda, 0),
+                None,
+                20_000_000,
+                113,
+            ),
+            chain_move_json(
+                11,
+                &channel_id(0xd8, 0),
+                "htlc_timeout",
+                0,
+                20_000_000,
+                now.saturating_sub(9 * d).saturating_add(60),
+                &outpoint(0xd9, 0),
+                Some(&txid(0xda)),
+                20_000_000,
+                113,
+            ),
+            // Cooperative close: close and the peer's output (a gap at 12).
+            chain_move_json(
+                13,
                 &channel_id(0xa7, 1),
                 "channel_close",
                 0,
@@ -859,67 +968,20 @@ impl Ledger {
                 120,
             ),
             chain_move_json(
-                5,
+                14,
                 "external",
                 "to_them",
                 100_000_000,
                 0,
-                now.saturating_sub(8 * d),
-                &format!("{}:1", txid(0xa8)),
+                now.saturating_sub(8 * d).saturating_add(60),
+                &outpoint(0xa8, 1),
                 None,
                 100_000_000,
                 120,
             ),
+            // Pending force close: close and the unspent delayed output (a gap at 15).
             chain_move_json(
-                7,
-                &channel_id(0xf6, 0),
-                "channel_close",
-                0,
-                120_000_000,
-                now.saturating_sub(12 * d),
-                &outpoint(0xf6, 0),
-                Some(&txid(0xf7)),
-                1_000_000_000,
-                95,
-            ),
-            chain_move_json(
-                8,
-                "wallet",
-                "to_wallet",
-                120_000_000,
-                0,
-                now.saturating_sub(12 * d),
-                &format!("{}:1", txid(0xf7)),
-                Some(&txid(0xf8)),
-                120_000_000,
-                101,
-            ),
-            chain_move_json(
-                10,
-                &channel_id(0xd8, 0),
-                "channel_close",
-                0,
-                120_000_000,
-                now.saturating_sub(10 * d),
-                &outpoint(0xd8, 0),
-                Some(&txid(0xd9)),
-                300_000_000,
-                100,
-            ),
-            chain_move_json(
-                11,
-                "wallet",
-                "htlc_timeout",
-                20_000_000,
-                0,
-                now.saturating_sub(10 * d),
-                &outpoint(0xd9, 0),
-                Some(&txid(0xda)),
-                20_000_000,
-                105,
-            ),
-            chain_move_json(
-                13,
+                16,
                 &channel_id(0xe5, 0),
                 "channel_close",
                 0,
@@ -928,22 +990,23 @@ impl Ledger {
                 &outpoint(0xe5, 0),
                 Some(&txid(0xe6)),
                 300_000_000,
-                100,
+                130,
             ),
             chain_move_json(
-                14,
+                17,
                 &channel_id(0xe5, 0),
                 "delayed_to_us",
                 120_000_000,
                 0,
-                now.saturating_sub(2 * d),
+                now.saturating_sub(2 * d).saturating_add(60),
                 &outpoint(0xe6, 0),
                 None,
                 120_000_000,
-                100,
+                130,
             ),
+            // A wallet spend of the original deposit (a gap at 18).
             chain_move_json(
-                15,
+                19,
                 "wallet",
                 "withdrawal",
                 0,
@@ -952,7 +1015,7 @@ impl Ledger {
                 &outpoint(0x01, 0),
                 Some(&txid(0x02)),
                 300_000_000,
-                130,
+                136,
             ),
         ];
 
@@ -995,6 +1058,8 @@ pub struct Seen {
 #[derive(Default)]
 struct Log {
     requests: Mutex<Vec<Seen>>,
+    /// Wakes the silent-mode test once a request is logged.
+    seen: tokio::sync::Notify,
     targets: Mutex<Vec<String>>,
     ledger: Mutex<Ledger>,
     /// Answers given instead of the demo's, by route (`/v1/getinfo`, …).
@@ -1003,6 +1068,11 @@ struct Log {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn record_request(log: &Log, seen: Seen) {
+    lock(&log.requests).push(seen);
+    log.seen.notify_one();
 }
 
 /// A running fake: its SOCKS stub, its clnrest TLS server, and what it saw.
@@ -1122,6 +1192,19 @@ impl FakeCln {
     /// Every request so far, in order.
     pub fn requests(&self) -> Vec<Seen> {
         lock(&self.log.requests).clone()
+    }
+
+    /// Wait until at least `count` requests have been logged (never sleeps: the fake notifies
+    /// on each logged request, so the silent-mode test can wait for the request to arrive
+    /// before checking that no answer comes).
+    #[allow(dead_code)]
+    async fn wait_for_requests(&self, count: usize) {
+        loop {
+            if lock(&self.log.requests).len() >= count {
+                return;
+            }
+            self.log.seen.notified().await;
+        }
     }
 
     /// Every SOCKS target (`name:port`) so far, in order.
@@ -1269,24 +1352,30 @@ async fn answer(
     let body = match Limited::new(req.into_body(), MAX_BODY_SIZE).collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(_) => {
-            lock(&log.requests).push(Seen {
-                method: method.to_string(),
-                path: path.clone(),
-                rune: rune.clone(),
-                body: String::new(),
-            });
+            record_request(
+                &log,
+                Seen {
+                    method: method.to_string(),
+                    path: path.clone(),
+                    rune: rune.clone(),
+                    body: String::new(),
+                },
+            );
             let message =
                 format!("Request body exceeds the maximum allowed size of {MAX_BODY_SIZE} bytes");
             return Ok(rpc_error(StatusCode::PAYLOAD_TOO_LARGE, -32600, &message));
         }
     };
     let body_text = String::from_utf8_lossy(&body).into_owned();
-    lock(&log.requests).push(Seen {
-        method: method.to_string(),
-        path: path.clone(),
-        rune: rune.clone(),
-        body: body_text.clone(),
-    });
+    record_request(
+        &log,
+        Seen {
+            method: method.to_string(),
+            path: path.clone(),
+            rune: rune.clone(),
+            body: body_text.clone(),
+        },
+    );
     if mode == Mode::Silent {
         std::future::pending::<()>().await;
     }
@@ -1400,7 +1489,7 @@ mod tests {
     use hyper::body::Bytes;
     use hyper::header;
     use rustls::pki_types::ServerName;
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::time::Duration;
     use tokio_rustls::TlsConnector;
 
@@ -1766,11 +1855,11 @@ mod tests {
         .await;
         assert_eq!(empty.json()["invoices"], json!([]));
 
-        // Payments: indexes 1, 2, 3, 4, 5, 6, 8 (a gap at 7).
+        // Payments: indexes 1, 2, 3, 4, 6, 7, 9 (gaps at 5 and 8).
         let page = post(
             &fake,
             "/v1/listsendpays",
-            json!({"index": "created", "start": 6, "limit": 2}),
+            json!({"index": "created", "start": 7, "limit": 2}),
         )
         .await;
         let indexes: Vec<u64> = page.json()["payments"]
@@ -1779,9 +1868,9 @@ mod tests {
             .iter()
             .map(entry_index)
             .collect();
-        assert_eq!(indexes, vec![6, 8]);
+        assert_eq!(indexes, vec![7, 9]);
 
-        // Chain moves: gaps at 3, 6, 9, 12.
+        // Chain moves: gaps at 3, 12, 15 and 18.
         let page = post(
             &fake,
             "/v1/listchainmoves",
@@ -1913,26 +2002,38 @@ mod tests {
             .find(|i| i["description"] == "Any amount")
             .expect("any-amount invoice");
         assert!(any_amount.get("amount_msat").is_none());
-        let bolt11 = invoices[0]["bolt11"].as_str().expect("BOLT11");
+        let coffee = invoices
+            .iter()
+            .find(|i| i["description"] == "Coffee beans — November")
+            .expect("paid BOLT11");
+        let bolt11 = coffee["bolt11"].as_str().expect("BOLT11");
         let decoded = post(&fake, "/v1/decode", json!({"string": bolt11})).await;
         assert_eq!(decoded.status, StatusCode::CREATED);
         let decoded = decoded.json();
         assert_eq!(decoded["type"], "bolt11 invoice");
         assert_eq!(decoded["valid"], true);
         assert_eq!(decoded["created_at"], now - 4 * d);
-        assert_eq!(decoded["payment_hash"], invoices[0]["payment_hash"]);
+        assert_eq!(decoded["payment_hash"], coffee["payment_hash"]);
         assert_eq!(decoded["routes"].as_array().expect("routes").len(), 1);
-        let bolt12 = invoices[1]["bolt12"].as_str().expect("BOLT12");
+        let podcast = invoices
+            .iter()
+            .find(|i| i["description"] == "Podcast donation")
+            .expect("paid BOLT12");
+        let bolt12 = podcast["bolt12"].as_str().expect("BOLT12");
         let decoded = post(&fake, "/v1/decode", json!({"string": bolt12}))
             .await
             .json();
         assert_eq!(decoded["type"], "bolt12 invoice");
         assert_eq!(decoded["valid"], true);
         assert_eq!(decoded["invoice_created_at"], now - d);
-        assert_eq!(decoded["invoice_payment_hash"], invoices[1]["payment_hash"]);
+        assert_eq!(decoded["invoice_payment_hash"], podcast["payment_hash"]);
         assert_eq!(decoded["invoice_paths"].as_array().expect("paths").len(), 2);
         assert!(decoded.get("routes").is_none());
-        let hints = invoices[2]["bolt11"].as_str().expect("BOLT11");
+        let design = invoices
+            .iter()
+            .find(|i| i["description"] == "Invoice 43 — design work")
+            .expect("unpaid BOLT11 with hints");
+        let hints = design["bolt11"].as_str().expect("BOLT11");
         let decoded = post(&fake, "/v1/decode", json!({"string": hints}))
             .await
             .json();
@@ -1993,17 +2094,182 @@ mod tests {
             .expect("to_wallet sweep");
         assert!(sweep["utxo"].as_str().expect("utxo").starts_with(close_tx));
         assert!(sweep["spending_txid"].is_string());
+        let e5 = channel_id(0xe5, 0);
         let delayed = moves
             .iter()
-            .find(|m| m["primary_tag"] == "delayed_to_us")
+            .find(|m| {
+                m["primary_tag"] == "delayed_to_us" && m["account_id"].as_str() == Some(e5.as_str())
+            })
             .expect("delayed output");
-        assert_eq!(delayed["account_id"], channel_id(0xe5, 0));
+        assert_eq!(delayed["account_id"], e5);
+        assert!(delayed.get("spending_txid").is_none(), "still unspent");
         assert!(moves.iter().all(|m| m["extra_tags"].is_array()));
+
+        // Sweeps: each is a channel-account debit of the full close output, after a credit of
+        // the same utxo on that channel and paired with a wallet deposit of the sweep output.
+        let sweeps: Vec<&Value> = moves
+            .iter()
+            .filter(|m| {
+                m.get("spending_txid").is_some()
+                    && matches!(
+                        m["primary_tag"].as_str(),
+                        Some("to_wallet" | "htlc_timeout")
+                    )
+            })
+            .collect();
+        assert_eq!(sweeps.len(), 2, "the to_wallet and htlc_timeout sweeps");
+        let tags: HashSet<&str> = sweeps
+            .iter()
+            .filter_map(|m| m["primary_tag"].as_str())
+            .collect();
+        assert_eq!(tags, HashSet::from(["to_wallet", "htlc_timeout"]));
+        for sweep in sweeps {
+            let account = sweep["account_id"].as_str().expect("account id");
+            assert!(channel_ids.contains(account), "a sweep's channel account");
+            assert_eq!(sweep["credit_msat"], 0, "{sweep}");
+            assert_eq!(sweep["debit_msat"], sweep["output_msat"], "{sweep}");
+            let utxo = sweep["utxo"].as_str().expect("utxo");
+            let credit = moves
+                .iter()
+                .find(|m| {
+                    m["account_id"].as_str() == Some(account)
+                        && m["utxo"].as_str() == Some(utxo)
+                        && m.get("spending_txid").is_none()
+                        && m["credit_msat"] == sweep["output_msat"]
+                })
+                .expect("the close output's credit on the same channel account");
+            assert_eq!(credit["debit_msat"], 0);
+            let sweep_txid = sweep["spending_txid"].as_str().expect("spending txid");
+            let deposit = moves
+                .iter()
+                .find(|m| {
+                    m["account_id"] == "wallet"
+                        && m["primary_tag"] == "deposit"
+                        && m["utxo"]
+                            .as_str()
+                            .is_some_and(|utxo| utxo.starts_with(sweep_txid))
+                })
+                .expect("the swept output's wallet deposit");
+            assert_eq!(deposit["credit_msat"], sweep["output_msat"]);
+        }
 
         // An override replaces the demo's answer.
         fake.set_answer("/v1/getinfo", json!({"alias": "override"}));
         let overridden = post(&fake, "/v1/getinfo", json!({})).await.json();
         assert_eq!(overridden["alias"], "override");
+    }
+
+    #[test]
+    fn demo_ledger_is_created_in_order_with_unique_payment_keys() {
+        let ledger = Ledger::demo_at(DEMO_NOW);
+
+        // Payments: created_index rises with created_at, part keys are unique, a failed
+        // attempt precedes its group's success, and every part predates the first completion.
+        let created_at = |p: &Value| p["created_at"].as_u64().expect("created_at");
+        let created_index = |p: &Value| p["created_index"].as_u64().expect("created_index");
+        let mut keys = HashSet::new();
+        let mut groups: HashMap<(String, u64), Vec<&Value>> = HashMap::new();
+        for pair in ledger.payments.windows(2) {
+            assert!(created_index(&pair[0]) < created_index(&pair[1]));
+            assert!(
+                created_at(&pair[0]) < created_at(&pair[1]),
+                "payment {} is not older than {}",
+                created_index(&pair[0]),
+                created_index(&pair[1])
+            );
+        }
+        for payment in &ledger.payments {
+            let key = (
+                payment["payment_hash"].as_str().expect("payment_hash"),
+                payment["partid"].as_u64().expect("partid"),
+                payment["groupid"].as_u64().expect("groupid"),
+            );
+            assert!(keys.insert(key), "duplicate payment key {key:?}");
+            groups
+                .entry((key.0.to_string(), key.2))
+                .or_default()
+                .push(payment);
+        }
+        let mut saw_failed_before_success = false;
+        for (group, parts) in &groups {
+            let first_complete = parts
+                .iter()
+                .filter(|p| p["status"] == "complete")
+                .filter_map(|p| p["completed_at"].as_u64())
+                .min();
+            if let Some(first_complete) = first_complete {
+                for part in parts {
+                    assert!(
+                        created_at(part) < first_complete,
+                        "group {group:?}: a part was created after the group completed"
+                    );
+                }
+            }
+            let failed_max = parts
+                .iter()
+                .filter(|p| p["status"] == "failed")
+                .map(|p| created_index(p))
+                .max();
+            let complete_min = parts
+                .iter()
+                .filter(|p| p["status"] == "complete")
+                .map(|p| created_index(p))
+                .min();
+            if let (Some(failed), Some(complete)) = (failed_max, complete_min) {
+                assert!(failed < complete, "group {group:?}: failed after success");
+                saw_failed_before_success = true;
+            }
+        }
+        assert!(saw_failed_before_success, "a failed attempt before success");
+
+        // Invoices: created_index order matches the invoice string's creation time, and no
+        // unpaid invoice has already expired at the anchor.
+        let mut created = Vec::new();
+        for invoice in &ledger.invoices {
+            let string = invoice
+                .get("bolt11")
+                .or_else(|| invoice.get("bolt12"))
+                .and_then(Value::as_str)
+                .expect("an invoice string");
+            let decoded = decode_invoice(string).expect("its decode answer");
+            let time = decoded
+                .get("created_at")
+                .or_else(|| decoded.get("invoice_created_at"))
+                .and_then(Value::as_u64)
+                .expect("creation time");
+            created.push((entry_index(invoice), time));
+            if invoice["status"] == "unpaid" {
+                let expires_at = invoice["expires_at"].as_u64().expect("expires_at");
+                assert!(expires_at > DEMO_NOW, "an unpaid invoice already expired");
+            }
+        }
+        for pair in created.windows(2) {
+            assert!(pair[0].0 < pair[1].0);
+            assert!(
+                pair[0].1 < pair[1].1,
+                "invoice {} is not older than {}",
+                pair[0].0,
+                pair[1].0
+            );
+        }
+
+        // Chain moves: created_index order matches timestamp, and heights never go backwards.
+        for pair in ledger.chain_moves.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            assert!(a["created_index"].as_u64() < b["created_index"].as_u64());
+            assert!(
+                a["timestamp"].as_u64() < b["timestamp"].as_u64(),
+                "chain move {} is not older than {}",
+                a["created_index"],
+                b["created_index"]
+            );
+            assert!(
+                a["blockheight"].as_u64() <= b["blockheight"].as_u64(),
+                "chain move {} has a later height than {}",
+                a["created_index"],
+                b["created_index"]
+            );
+        }
     }
 
     #[test]
@@ -2064,18 +2330,21 @@ mod tests {
 
         let silent = FakeCln::start(Mode::Silent).await;
         let rune = silent.rune();
-        let timed_out = tokio::time::timeout(
-            Duration::from_millis(200),
-            request(
-                &silent,
-                hyper::Method::POST,
-                "/v1/getinfo",
-                Some(&rune),
-                Some(json!({})),
-            ),
-        )
-        .await;
+        let request = request(
+            &silent,
+            hyper::Method::POST,
+            "/v1/getinfo",
+            Some(&rune),
+            Some(json!({})),
+        );
+        tokio::pin!(request);
+        let arrived = tokio::time::timeout(Duration::from_secs(10), silent.wait_for_requests(1));
+        tokio::select! {
+            _ = &mut request => panic!("a silent node answered"),
+            arrived = arrived => arrived.expect("the request arrived under a generous limit"),
+        }
+        assert_eq!(silent.requests().len(), 1, "the request arrived");
+        let timed_out = tokio::time::timeout(Duration::from_millis(200), &mut request).await;
         assert!(timed_out.is_err(), "a silent node never answers");
-        assert_eq!(silent.requests().len(), 1, "but the request arrived");
     }
 }
