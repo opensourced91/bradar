@@ -198,13 +198,20 @@
     return !d.error;
   }
   // Write the Source field's value to the label: `#kyc:<name>`, or plain #kyc when cleared.
-  // Returns false (and shows the message by the field) for a refused name or one that won't fit.
+  // An untouched field only shows what the label already carries, so it changes nothing: the
+  // label text stays exactly as written (case, spacing, an invalid name, a plain tag beside a
+  // named one). Returns false (and shows the message by the field) for a refused name or one
+  // that won't fit.
   function applySourceField(el, prefix) {
     if (el.readOnly) return true;
     const labelInput = $(`${prefix}-input`);
     if (!labelInput) return true;
-    const d = sourceDraft(labelInput.value, el.value);
     const err = `${prefix}-source-error`;
+    if (el.value === sourceFieldState(labelInput.value).value) {
+      showError(err, "");
+      return true;
+    }
+    const d = sourceDraft(labelInput.value, el.value);
     if (d.error) {
       showError(err, d.error);
       return false;
@@ -217,7 +224,8 @@
     if (origin) origin.value = originOf(d.next);
     return true;
   }
-  // Before saving: write a valid Source draft to the label; false = refused, the editor stays open.
+  // Before saving: write a valid edited Source draft to the label; false = refused, the editor
+  // stays open.
   function commitSourceField(prefix) {
     const labelInput = $(`${prefix}-input`);
     if (!labelInput) return true;

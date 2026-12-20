@@ -239,6 +239,56 @@
     };
     const saveButton = box => tagsIn($(box).innerHTML, (n, a) => n === "button" && a["data-label-act"] === "save")[0];
 
+    // Saving without editing Source leaves the label text exactly as written; a typed label
+    // (invalid name, case, spacing, a plain tag beside a named one) is not rewritten.
+    const saveUntouched = async (stored, typed) => {
+      const pf = JSON.parse(JSON.stringify(portfolio));
+      pf.utxos.forEach(u => { u.label = stored ? { text: stored, from: "coin" } : null; });
+      BT = boot({ hash: "#coins", p: pf }); await settle();
+      const posts = [];
+      routes.unshift(["/api/labels/sources", [200, { sources: [] }]]);
+      routes.unshift(["/api/labels", (url, opts) => { const b = JSON.parse(opts.body); posts.push(b.label); return [200, { label: b.label || null }]; }]);
+      await openCoinEditor();
+      if (typed !== undefined) { $("lbl-edit-input").value = typed; $("coins-table").dispatch("input", { target: $("lbl-edit-input") }); }
+      $("coins-table").click(targetFor(saveButton("coins-table"))); await settle();
+      return posts;
+    };
+    eq(await saveUntouched("Kiosk #kyc:coin.base"), ["Kiosk #kyc:coin.base"], "an untouched invalid name is saved as written");
+    eq(await saveUntouched("", "Kiosk #kyc:acme.eu"), ["Kiosk #kyc:acme.eu"], "an invalid name typed in the label is saved as written");
+    eq(await saveUntouched("Two  spaces #KYC:Alpha", "Two  spaces #KYC:Alpha more"), ["Two  spaces #KYC:Alpha more"], "spacing and case are saved as written");
+    eq(await saveUntouched("a #kyc b #kyc:alpha"), ["a #kyc b #kyc:alpha"], "a plain tag beside a named one is saved as written");
+    // A change event on an untouched Source field rewrites nothing either.
+    {
+      const pf = JSON.parse(JSON.stringify(portfolio));
+      pf.utxos.forEach(u => { u.label = { text: "Two  spaces #KYC:Alpha", from: "coin" }; });
+      BT = boot({ hash: "#coins", p: pf }); await settle();
+      routes.unshift(["/api/labels/sources", [200, { sources: [] }]]);
+      await openCoinEditor();
+      $("coins-table").dispatch("change", { target: $("lbl-edit-source") });
+      eq($("lbl-edit-input").value, "Two  spaces #KYC:Alpha",
+         "change with an untouched Source field leaves the label as written");
+    }
+    // An edited draft still applies on Save, and a refused one keeps Save open over the label.
+    {
+      const pf = JSON.parse(JSON.stringify(portfolio));
+      pf.utxos.forEach(u => { u.label = { text: "Kiosk #kyc:coin.base", from: "coin" }; });
+      BT = boot({ hash: "#coins", p: pf }); await settle();
+      const posts = [];
+      routes.unshift(["/api/labels/sources", [200, { sources: [] }]]);
+      routes.unshift(["/api/labels", (url, opts) => { const b = JSON.parse(opts.body); posts.push(b.label); return [200, { label: b.label || null }]; }]);
+      await openCoinEditor();
+      eq($("lbl-edit-source").value, "", "an invalid name leaves the Source field empty");
+      setSource("lbl-edit", "bad!", $("coins-table"));
+      $("coins-table").click(targetFor(saveButton("coins-table"))); await settle();
+      check(posts.length === 0 && !$("lbl-edit-source").hidden && $("lbl-edit-input").value === "Kiosk #kyc:coin.base" &&
+            !$("lbl-edit-source-error").hidden,
+            "Save refuses an edited invalid name and leaves the label as written");
+      setSource("lbl-edit", "alpha", $("coins-table"));
+      $("coins-table").click(targetFor(saveButton("coins-table"))); await settle();
+      eq([posts.length, posts.length === 1 ? posts[0] : null], [1, "Kiosk #kyc:alpha"],
+         "Save applies an edited valid name to the unchanged invalid tag");
+    }
+
     // Inline editor: shows, follows, writes, clears, refuses; suggestions from the route; read-only with two names.
     BT = boot({ hash: "#coins" }); await settle();
     let sourceFetches = [];
@@ -465,4 +515,55 @@
        "Receive: Save writes the typed source name to the label before posting");
     const receiveMarkup = readFile(`${root}/src/web/index.html`);
     check(receiveMarkup.includes('id="recv-lbl-source"') && receiveMarkup.includes('id="recv-lbl-source-list"'), "Receive's markup has the Source field");
+
+    // Receive: saving without editing Source saves the label as written; a change on an untouched
+    // field rewrites nothing; an edited draft still applies or is refused.
+    const saveReceiveUntouched = async (stored, typed) => {
+      BT = boot({ hash: "#overview" }); await settle();
+      routes.unshift(["/api/labels/sources", [200, { sources: [] }]]);
+      routes.unshift([/^\/api\/receive\?wallet=3r0wrtd9$/, [200, { ...fx("receive_seg"), label: stored }]]);
+      const posts = [];
+      routes.unshift(["/api/labels", (url, opts) => { const b = JSON.parse(opts.body); posts.push(b.label); return [200, { label: b.label || null }]; }]);
+      G.location.hash = "#receive"; fire("hashchange"); await settle();
+      $("recv-lbl-add").click(); await settle();
+      if (typed !== undefined) { $("recv-lbl-input").value = typed; $("recv-lbl-input").dispatch("input"); }
+      $("recv-lbl-save").click(); await settle();
+      return posts;
+    };
+    eq(await saveReceiveUntouched("Kiosk #kyc:coin.base"), ["Kiosk #kyc:coin.base"],
+       "Receive: an untouched invalid name is saved as written");
+    eq(await saveReceiveUntouched("", "Kiosk #kyc:acme.eu"), ["Kiosk #kyc:acme.eu"],
+       "Receive: an invalid name typed in the label is saved as written");
+    eq(await saveReceiveUntouched("Two  spaces #KYC:Alpha"), ["Two  spaces #KYC:Alpha"],
+       "Receive: stored spelling and case are saved as written");
+    eq(await saveReceiveUntouched("a #kyc b #kyc:alpha"), ["a #kyc b #kyc:alpha"],
+       "Receive: a plain tag beside a named one is saved as written");
+    {
+      BT = boot({ hash: "#overview" }); await settle();
+      routes.unshift(["/api/labels/sources", [200, { sources: [] }]]);
+      routes.unshift([/^\/api\/receive\?wallet=3r0wrtd9$/, [200, { ...fx("receive_seg"), label: "Two  spaces #KYC:Alpha" }]]);
+      G.location.hash = "#receive"; fire("hashchange"); await settle();
+      $("recv-lbl-add").click(); await settle();
+      $("recv-lbl-source").dispatch("change");
+      eq($("recv-lbl-input").value, "Two  spaces #KYC:Alpha",
+         "Receive: change with an untouched Source field leaves the label as written");
+    }
+    {
+      BT = boot({ hash: "#overview" }); await settle();
+      routes.unshift(["/api/labels/sources", [200, { sources: [] }]]);
+      routes.unshift([/^\/api\/receive\?wallet=3r0wrtd9$/, [200, { ...fx("receive_seg"), label: "Kiosk #kyc:coin.base" }]]);
+      const posts = [];
+      routes.unshift(["/api/labels", (url, opts) => { const b = JSON.parse(opts.body); posts.push(b.label); return [200, { label: b.label || null }]; }]);
+      G.location.hash = "#receive"; fire("hashchange"); await settle();
+      $("recv-lbl-add").click(); await settle();
+      setSource("recv-lbl", "bad!");
+      $("recv-lbl-save").click(); await settle();
+      check(posts.length === 0 && !$("recv-lbl-edit").hidden && $("recv-lbl-input").value === "Kiosk #kyc:coin.base" &&
+            !$("recv-lbl-source-error").hidden,
+            "Receive: Save refuses an edited invalid name and leaves the label as written");
+      setSource("recv-lbl", "alpha");
+      $("recv-lbl-save").click(); await settle();
+      eq([posts.length, posts.length === 1 ? posts[0] : null], [1, "Kiosk #kyc:alpha"],
+         "Receive: Save applies an edited valid name to the unchanged invalid tag");
+    }
 

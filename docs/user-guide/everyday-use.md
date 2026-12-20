@@ -601,9 +601,10 @@ obtained without identity checks (cash, a meetup, mining).
   example `#kyc:exchange-a` — and the rest of the label stays as written. A source name has 1 to
   32 letters, digits, `-` or `_`; upper and lower case are the same. The field suggests the names
   already used in your labels. It follows a tag you type in the label, and the field edits one
-  name: clearing it leaves plain `#kyc` (**KYC, source not named**). A name the rule refuses, or
-  one that won't fit in 255 characters, shows a message by the field and is not written to the
-  label; saving waits until the name is fixed or cleared. A label can name several sources
+  name: clearing it leaves plain `#kyc` (**KYC, source not named**). Saving without editing the
+  field keeps the label text exactly as written. A name the rule refuses, or one that won't fit
+  in 255 characters, shows a message by the field and is not written to the label; saving waits
+  until the name is fixed or cleared. A label can name several sources
   (`#kyc:exchange-a #kyc:exchange-b`); with two or more, the Source field shows them read-only
   and asks you to edit the label text.
 - A tag counts only as a **word of its own**, in any case: `#KYC`, `#KYC:Exchange-A` and plain
