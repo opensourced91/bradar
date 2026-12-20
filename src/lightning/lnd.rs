@@ -59,10 +59,20 @@ use zeroize::Zeroizing;
 /// The header LND's REST interface reads the macaroon from.
 pub const MACAROON_HEADER: &str = "grpc-metadata-macaroon";
 
-/// Check and normalize the LND macaroon stored in `ln` (D45, D62): non-empty hex of at most
-/// [`macaroon::MAX_MACAROON_HEX`] characters that passes the permission check; stores the trimmed
-/// lowercase hex back. The refusal text is the user's error.
+/// Check and normalize the LND macaroon stored in `ln` (D45, D62): an LND node has a macaroon,
+/// not a rune; a non-empty hex of at most [`macaroon::MAX_MACAROON_HEX`] characters that passes
+/// the permission check; stores the trimmed lowercase hex back. The refusal text is the user's
+/// error.
 pub fn normalize_credential(ln: &mut LightningConfig) -> Result<(), String> {
+    if ln.rune.as_ref().is_some_and(|r| !r.trim().is_empty()) {
+        return Err(
+            "an LND node uses a macaroon, not a rune — remove the rune or choose Core Lightning"
+                .into(),
+        );
+    }
+    if ln.rune.is_some() {
+        ln.rune = None; // an empty rune is no credential: one spelling for it
+    }
     let trimmed = ln.macaroon.trim();
     if trimmed.is_empty() {
         return Err(missing_credential_message().into());

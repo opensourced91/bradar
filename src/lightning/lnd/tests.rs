@@ -12,6 +12,7 @@ fn config(fake: &FakeLnd, pin: Option<&TestCert>) -> LightningConfig {
         onion: FAKE_ONION.into(),
         port: fake_lnd::LND_PORT,
         macaroon: Zeroizing::new(fake.macaroon_hex()),
+        rune: None,
         cert: pin.map(|c| c.der.to_lower_hex_string()),
     }
 }

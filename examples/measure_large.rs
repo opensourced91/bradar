@@ -235,6 +235,7 @@ fn config(node: &FakeElectrum, lnd: &FakeLnd) -> Config {
             onion: testing::fake_lnd::FAKE_NODE_ONION.into(),
             port: LND_PORT,
             macaroon: Zeroizing::new(lnd.macaroon_hex()),
+            rune: None,
             cert: Some(hex(&lnd.cert().der)),
         }),
     }

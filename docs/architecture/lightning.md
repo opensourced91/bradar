@@ -7,8 +7,9 @@
 Read-only access to **your own Lightning node**, over Tor: the node, its channels and their
 balances — and your payments and invoices ([Lightning payments](#lightning-payments-d46)). The app
 never sends, pays, opens or closes anything. Which node implementation runs comes from the
-config's `kind` (D62, `lightning/kind.rs::NodeKind`): LND is the implementation in `lnd.rs` and
-`macaroon.rs`, and everything outside those files uses the neutral seam. The channel and balance
+config's `kind` (D62, `lightning/kind.rs::NodeKind`): `lnd` is the implementation in `lnd.rs` and
+`macaroon.rs`, `cln` is Core Lightning with its rune credential checked in `rune.rs`, and
+everything outside those files uses the neutral seam. The channel and balance
 snapshot lives in memory; the node's settings are in the vault, and its payments, invoices and
 channel transactions are stored encrypted in `history.db` (payments and invoices v10, memo index
 v11, channel transactions v12).
@@ -33,14 +34,18 @@ flowchart LR
 ### The neutral seams (D62)
 
 - **Node kind and credential kind** (`kind.rs`). The config has an optional `kind` that defaults
-  to `lnd` and is left out for LND, so older vaults round-trip unchanged. `NodeKind` chooses the
-  node: its `validate_credential` and `allowed` run the kind's own credential check, and its
-  `spawn_poll` and `accounts` build the node for that kind. `Call` names the app's reads
+  to `lnd` and is left out for LND, so older vaults round-trip unchanged; the other kind is
+  `cln`. `NodeKind` chooses the node: its `validate_credential` and `allowed` run the kind's own
+  credential check (`macaroon.rs` for LND, `rune.rs` for Core Lightning), and its `spawn_poll`
+  and `accounts` dispatch the poll task and the accounts read for that kind. `Call` names the
+  app's reads
   (`Info`, `Channels`, `PendingChannels`, `ClosedChannels`, `Balance`, `Payments`, `Invoices`,
   `Accounts`); `Allowed` is what a checked credential allows, carrying its kind so the call names
   and error words (`credential_noun`, `call_label`, `renew_hint`) are the kind's own. LND's
-  `Lnd` type and macaroon format stay in `lnd.rs` and `macaroon.rs`. There is no generic
-  multi-node abstraction: one node is configured at a time, and each seam is a match on the kind.
+  `Lnd` type and macaroon format stay in `lnd.rs` and `macaroon.rs`; Core Lightning's rune check
+  stays in `rune.rs`. There is no generic multi-node abstraction: one node is configured at a
+  time, and each seam is a match on the kind. The config holds exactly one credential, the
+  selected kind's (`LightningConfig`).
 - **Graph sync is optional.** `NodeInfo::synced_to_graph` is `Option<bool>`: `None` means the node
   has no such state, never invented as `true`.
 - **History per backend.** `LightningNode::history_mode()` returns a `HistoryMode`:
@@ -73,6 +78,31 @@ holds the root key. The rule:
 
 A refusal's text ends with the bake command. A subset is accepted: the task doesn't make the
 calls it doesn't allow, and their features carry an `Unavailable` reason.
+
+### The credential check (Core Lightning)
+
+`lightning/rune.rs::check` is the Core Lightning arm of the credential seam (D62 §2): it runs
+through `kind::NodeKind::validate_credential` when the config is validated (setup and config
+save). A rune is URL-safe base64 of 32 bytes of authentication hash followed by the restriction text
+(`&` restrictions, `|` alternatives, `\` escapes; conditions `! = / ^ $ ~ < > { } #`), parsed as
+CLN's `ccan/rune/coding.c` does (a trailing `&` is consumed). The rule:
+
+| Permission | Result |
+|---|---|
+| first restriction is the unique id `=<n>` — empty field name, its only alternative, `=`; a decimal number within signed 64-bit (an optional `-version` after it is CLN's split) | required, so the user can blacklist the rune; not a method permission |
+| at least one later restriction whose **every** alternative is an exact `method=<one of the seven reads>` (`getinfo`, `listpeerchannels`, `listclosedchannels`, `listchainmoves`, `listsendpays`, `listinvoices`, `decode`) | required; without it **refused** (`NotRestricted`: an unrestricted rune, the `readonly` shortcut, a prefix/contains/not-equal method rule or a mixed alternative) |
+| the effective allowed methods (all restrictions ANDed) include `getinfo` | required, else **refused** (`NoGetInfo`) |
+| other syntactically valid restrictions (an expiry, a rate or peer lock, a not-equal or prefix method rule) | accepted: a `method` rule is evaluated against the seven reads, the rest are not interpreted, and being ANDed they only narrow permission |
+| no unique id / a non-numeric one | **refused** (`NoUniqueId`, `BadUniqueId`) |
+| not URL-safe base64, shorter than the 32-byte hash, invalid text or bad restriction syntax | **refused** (`Malformed`) |
+| above `MAX_RUNE_BASE64` characters or `MAX_RUNE_BYTES` decoded bytes | **refused** (`TooLarge`) |
+
+A refusal's text ends with the create command (`rune::CREATE_COMMAND`, D62 §2) and never echoes
+the rune. The allowed methods map to the app's calls: `getinfo` → `Info`; `listpeerchannels` →
+`Channels`, `PendingChannels` and `Balance`; `listclosedchannels` with `listchainmoves` →
+`ClosedChannels`; `listsendpays` → `Payments`; `listinvoices` with `decode` → `Invoices`; the
+on-chain wallet (`Accounts`) is never allowed because Core Lightning has no watch-only wallet
+import (D62 §7). A subset that allows `getinfo` is accepted, and the missing calls say so.
 
 ### Transport and TLS
 

@@ -1272,6 +1272,7 @@ async fn channel_transactions_are_tagged_across_activity_and_coin_history() {
         onion: fake::FAKE_ONION.into(),
         port: testing::fake_lnd::LND_PORT,
         macaroon: Zeroizing::new(lnd.macaroon_hex()),
+        rune: None,
         cert: None,
     });
     let path = TempPath::db("main_ln_channel_txs");
@@ -1502,6 +1503,7 @@ fn a_lightning_config_round_trips_through_the_vault_toml() {
         macaroon: Zeroizing::new(bitcoin::hex::DisplayHex::to_lower_hex_string(
             &testing::fake_lnd::app_macaroon()[..],
         )),
+        rune: None,
         cert: Some(bitcoin::hex::DisplayHex::to_lower_hex_string(
             &TestCert::new().der[..],
         )),
@@ -1510,4 +1512,228 @@ fn a_lightning_config_round_trips_through_the_vault_toml() {
     let back: Config = toml::from_str(&toml).unwrap();
     assert!(back.lightning == config.lightning);
     assert!(back.clone().validate().is_ok());
+}
+
+/// Settings → Node with a Core Lightning node (D62): the vault holds the kind, onion, port, rune
+/// and certificate pin; `GET /api/config`, `GET /api/lightning` and the accounts answer never
+/// carry the rune; a save of another section or another field keeps it; a broad rune is refused
+/// with the reason and the create command; switching kinds needs the new kind's credential.
+#[tokio::test]
+async fn core_lightning_settings_save_and_never_return_the_rune() {
+    let fake = FakeLnd::start(Mode::Normal).await;
+    let dir = TempPath::dir("main_cln_settings");
+    let (state, creds, paths) = lightning_session(&fake, &dir, SSE_TIMING).await;
+    let rune = lightning::rune::seven_method_rune();
+    let cert = fake.cert();
+    let add = serde_json::json!({
+        "kind": "cln",
+        "onion": fake::FAKE_ONION.to_uppercase(),
+        "port": 3010,
+        "rune": format!(" {rune} "),
+        "cert": cert.pem,
+    });
+    assert_eq!(
+        status(save_with(&state, &creds, &fake, add).await),
+        StatusCode::OK
+    );
+    let stored = stored_lightning(&paths).expect("stored in the vault");
+    assert_eq!(stored.kind, lightning::NodeKind::Cln);
+    assert_eq!(stored.onion, fake::FAKE_ONION, "lowercased");
+    assert_eq!(stored.port, 3010);
+    assert!(stored.macaroon.is_empty(), "no macaroon for CLN");
+    assert_eq!(
+        stored.rune.as_deref().map(|r| r.as_str()),
+        Some(rune.as_str()),
+        "trimmed"
+    );
+    let der_hex = bitcoin::hex::DisplayHex::to_lower_hex_string(&cert.der[..]);
+    assert_eq!(stored.cert.as_deref(), Some(der_hex.as_str()));
+
+    // GET /api/config: the kind and allowed calls in CLN's names, never the rune or the cert.
+    let shown = config_json(&state, &creds).await;
+    assert!(!shown.contains(&rune), "GET /api/config leaks the rune");
+    assert!(
+        !shown.contains(&der_hex),
+        "GET /api/config leaks the certificate"
+    );
+    let view: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(view["lightning"]["kind"], "cln");
+    assert_eq!(view["lightning"]["port"], 3010);
+    assert_eq!(view["lightning"]["cert_pinned"], true);
+    let calls = view["lightning"]["calls"].as_array().unwrap();
+    assert!(
+        calls.iter().any(|c| c == "getinfo")
+            && calls
+                .iter()
+                .any(|c| c == "listclosedchannels + listchainmoves")
+            && calls.iter().any(|c| c == "listinvoices + decode"),
+        "{calls:?}"
+    );
+    assert_eq!(
+        view["lightning"]["missing"],
+        serde_json::json!(["unavailable on Core Lightning"])
+    );
+
+    // No client for CLN in this build: refused, and the view carries no secret either.
+    let live = wait_lightning(&state, &creds, "refused").await;
+    let live_text = live.to_string();
+    for secret in [rune.as_str(), der_hex.as_str()] {
+        assert!(
+            !live_text.contains(secret),
+            "GET /api/lightning leaks a secret"
+        );
+    }
+    // The accounts answer says the on-chain wallet is unavailable, naming no secret.
+    let Json(accounts) = lightning_accounts(State(Arc::clone(&state)), creds.clone())
+        .await
+        .ok()
+        .unwrap();
+    let accounts_text = serde_json::to_string(&accounts).unwrap();
+    assert!(!accounts_text.contains(&rune), "{accounts_text}");
+    assert!(
+        accounts_text.contains("unavailable on Core Lightning"),
+        "{accounts_text}"
+    );
+
+    // A Wallets-only save keeps the node as it was; so does a lightning save without a rune
+    // (whether it names the kind or leaves it out to keep the stored one).
+    assert_eq!(
+        status(save_with(&state, &creds, &fake, Value::Null).await),
+        StatusCode::OK
+    );
+    assert!(stored_lightning(&paths).unwrap() == stored);
+    for port_only in [
+        serde_json::json!({ "kind": "cln", "onion": fake::FAKE_ONION, "port": 3011 }),
+        serde_json::json!({ "onion": fake::FAKE_ONION, "port": 3012 }),
+    ] {
+        assert_eq!(
+            status(save_with(&state, &creds, &fake, port_only).await),
+            StatusCode::OK
+        );
+        let moved = stored_lightning(&paths).unwrap();
+        assert_eq!(moved.kind, lightning::NodeKind::Cln);
+        assert_eq!(
+            moved.rune.as_deref().map(|r| r.as_str()),
+            Some(rune.as_str())
+        );
+    }
+    let kept = stored_lightning(&paths).unwrap();
+
+    // A broad rune: refused (400) with the reason and the create command, never echoing the
+    // rune; the vault is unchanged.
+    let broad = lightning::rune::encode_test_rune("=0&method^list|method^get|method=summary");
+    let bad = serde_json::json!({ "kind": "cln", "onion": fake::FAKE_ONION, "port": 3010, "rune": broad });
+    let Err(AppError(code, text)) = save_with(&state, &creds, &fake, bad).await else {
+        panic!("accepted a broad rune")
+    };
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert!(
+        text.contains("doesn't limit its methods")
+            && text.contains(lightning::rune::CREATE_COMMAND),
+        "{text}"
+    );
+    assert!(!text.contains(&broad), "the refusal echoes the rune");
+    assert!(stored_lightning(&paths).unwrap() == kept);
+
+    // Exactly one credential: a CLN save carrying a macaroon is refused; switching to LND
+    // without its macaroon is refused (nothing is carried across kinds), with one it saves.
+    let both = serde_json::json!({
+        "kind": "cln", "onion": fake::FAKE_ONION, "port": 3010,
+        "rune": rune, "macaroon": fake.macaroon_hex(),
+    });
+    let Err(AppError(code, text)) = save_with(&state, &creds, &fake, both).await else {
+        panic!("accepted two credentials")
+    };
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert!(
+        text.contains("a Core Lightning node uses a rune, not a macaroon"),
+        "{text}"
+    );
+    let switch_bare = serde_json::json!({
+        "kind": "lnd", "onion": fake::FAKE_ONION, "port": testing::fake_lnd::LND_PORT,
+    });
+    let Err(AppError(code, text)) = save_with(&state, &creds, &fake, switch_bare).await else {
+        panic!("switched to LND without a macaroon")
+    };
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert!(text.contains("add the macaroon"), "{text}");
+    assert!(stored_lightning(&paths).unwrap() == kept);
+    let switch = serde_json::json!({
+        "kind": "lnd", "onion": fake::FAKE_ONION, "port": testing::fake_lnd::LND_PORT,
+        "macaroon": fake.macaroon_hex(),
+    });
+    assert_eq!(
+        status(save_with(&state, &creds, &fake, switch).await),
+        StatusCode::OK
+    );
+    let switched = stored_lightning(&paths).unwrap();
+    assert_eq!(switched.kind, lightning::NodeKind::Lnd);
+    assert!(switched.rune.is_none(), "the old rune is dropped");
+    assert_eq!(switched.macaroon.as_str(), fake.macaroon_hex());
+    let view: Value = serde_json::from_str(&config_json(&state, &creds).await).unwrap();
+    assert_eq!(view["lightning"]["kind"], "lnd");
+    assert_eq!(view["lightning"]["calls"].as_array().unwrap().len(), 8);
+}
+
+/// Switching between LND and Core Lightning without sending a new certificate does not keep the
+/// other node's pinned certificate: a pin matches byte for byte, so it could only fail. A save
+/// of the same kind without a certificate keeps the stored pin.
+#[tokio::test]
+async fn switching_kinds_does_not_keep_the_other_nodes_certificate() {
+    let fake = FakeLnd::start(Mode::Normal).await;
+    let dir = TempPath::dir("main_kind_switch_cert");
+    let (state, creds, paths) = lightning_session(&fake, &dir, SSE_TIMING).await;
+    let lnd = serde_json::json!({
+        "kind": "lnd", "onion": fake::FAKE_ONION, "port": testing::fake_lnd::LND_PORT,
+        "macaroon": fake.macaroon_hex(), "cert": fake.cert().pem,
+    });
+    assert_eq!(
+        status(save_with(&state, &creds, &fake, lnd).await),
+        StatusCode::OK
+    );
+    assert!(stored_lightning(&paths).unwrap().cert.is_some());
+    let lnd_again = serde_json::json!({
+        "kind": "lnd", "onion": fake::FAKE_ONION, "port": testing::fake_lnd::LND_PORT,
+    });
+    assert_eq!(
+        status(save_with(&state, &creds, &fake, lnd_again).await),
+        StatusCode::OK
+    );
+    assert!(
+        stored_lightning(&paths).unwrap().cert.is_some(),
+        "the LND certificate is dropped for the same kind"
+    );
+    let cln = serde_json::json!({
+        "kind": "cln", "onion": fake::FAKE_ONION, "port": 3010,
+        "rune": lightning::rune::seven_method_rune(),
+    });
+    assert_eq!(
+        status(save_with(&state, &creds, &fake, cln).await),
+        StatusCode::OK
+    );
+    assert!(
+        stored_lightning(&paths).unwrap().cert.is_none(),
+        "the LND certificate is still pinned for the Core Lightning node"
+    );
+    let cln_cert = serde_json::json!({
+        "kind": "cln", "onion": fake::FAKE_ONION, "port": 3010,
+        "cert": fake.cert().pem,
+    });
+    assert_eq!(
+        status(save_with(&state, &creds, &fake, cln_cert).await),
+        StatusCode::OK
+    );
+    assert!(stored_lightning(&paths).unwrap().cert.is_some());
+    let lnd_switch = serde_json::json!({
+        "kind": "lnd", "onion": fake::FAKE_ONION, "port": testing::fake_lnd::LND_PORT,
+        "macaroon": fake.macaroon_hex(),
+    });
+    assert_eq!(
+        status(save_with(&state, &creds, &fake, lnd_switch).await),
+        StatusCode::OK
+    );
+    assert!(
+        stored_lightning(&paths).unwrap().cert.is_none(),
+        "the Core Lightning certificate is still pinned for the LND node"
+    );
 }

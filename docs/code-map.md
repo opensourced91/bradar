@@ -109,14 +109,17 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `mod.rs` — `LightningNode` (the trait), `LightningView`, `Hub`, `Lightning`, `Poll`;
   test-only `Lightning::history_db` and `Lightning::hub_weak` for teardown interleavings and
   idle-task release checks.
-- `kind.rs` — the neutral node-kind / credential seam (D62): `NodeKind` (the config's kind),
-  `Call`, `Allowed` (what a credential allows, with its kind's own names and error words),
-  `AccountsError`; the kind's match picks the credential check, the poll task and the accounts
-  read.
+- `kind.rs` — the neutral node-kind / credential seam (D62): `NodeKind` (`lnd`, `cln`; the
+  config's kind), `Call`, `Allowed` (what a credential allows, with its kind's own names and
+  error words), `AccountsError`; the kind's match picks the credential check, the poll task and
+  the accounts read.
 - `lnd.rs` — `Lnd` (the real node over Tor), `Endpoint`, the LND arm of the seam (credential
   check and normalization, call names, accounts, poll construction).
 - `macaroon.rs` — `check` → `Allowed` / `Refusal`; `CALLS`, `BAKE_COMMAND`, `MAX_MACAROON_BYTES`
   (`MAX_MACAROON_HEX`).
+- `rune.rs` — the Core Lightning arm of the seam (D62 §2): `check` → `Allowed` / `Refusal`,
+  `normalize_credential`, `allowed`, `call_name`, `METHODS`, `CREATE_COMMAND`,
+  `MAX_RUNE_BASE64`, `MAX_RUNE_BYTES`.
 - `tls.rs` — `client_config`, `NodeVerifier`, `cert_from_pem`.
 - `history.rs` — `Payment`, `Invoice`, `HistoryMode`, `HistoryDb`, `sync`, `check_page`,
   `CANCELED_TOP_PAGE`.
@@ -241,11 +244,12 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - Tests: `src/privacy/tests.rs`, `tests/page/sections/05-privacy-findings.js`
 
 **A Lightning endpoint** (a new read from the node)
-- `src/lightning/kind.rs::{Call, NodeKind}` (the neutral call), `src/lightning/macaroon.rs::{CALLS, BAKE_COMMAND}` (LND: the macaroon must allow it)
+- `src/lightning/kind.rs::{Call, NodeKind}` (the neutral call), `src/lightning/macaroon.rs::{CALLS, BAKE_COMMAND}` (LND: the macaroon must allow it), `src/lightning/rune.rs::{METHODS, CREATE_COMMAND}` (Core Lightning: the rune must allow it)
 - `src/lightning/mod.rs::LightningNode`, `src/lightning/lnd.rs::Endpoint`
 - `src/testing/fake_lnd.rs::FakeLnd`, `src/server/routes/lightning.rs::lightning_status`
-- Tests: `src/lightning/macaroon/tests.rs`, `src/lightning/lnd/tests.rs`,
-  `src/server/tests/lightning_routes.rs`, `tests/page/sections/10-lightning.js`
+- Tests: `src/lightning/macaroon/tests.rs`, `src/lightning/rune/tests.rs`,
+  `src/lightning/lnd/tests.rs`, `src/server/tests/lightning_routes.rs`,
+  `tests/page/sections/10-lightning.js`
 
 **A schema change**
 - `src/storage/store/migrations.rs::MIGRATIONS` (read its rules), `src/storage/store.rs::open`

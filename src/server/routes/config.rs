@@ -48,40 +48,60 @@ pub(crate) struct ConfigPayload {
     pub(crate) lightning: Option<LightningPayload>,
 }
 
-/// Settings → Node's part of a config save (D45). The credential (hex) and the certificate
-/// (PEM) are sent only when the user enters new ones: absent = keep the stored ones. `remove`
-/// clears the whole node.
+/// Settings → Node's part of a config save (D45, D62). The credential (hex macaroon or rune) and
+/// the certificate (PEM) are sent only when the user enters new ones: absent = keep the stored
+/// ones for the same node kind. `remove` clears the whole node.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LightningPayload {
     #[serde(default)]
     remove: bool,
+    /// The node kind; absent = keep the kind in force (LND when adding a node).
+    #[serde(default)]
+    kind: Option<lightning::NodeKind>,
     #[serde(default)]
     onion: String,
     #[serde(default)]
     port: u16,
     #[serde(default)]
     macaroon: Option<String>,
+    /// The Core Lightning rune, sent only when the user enters a new one.
+    #[serde(default)]
+    rune: Option<String>,
     #[serde(default)]
     cert: Option<String>,
 }
 
 impl LightningPayload {
     /// The Lightning config this change leads to, from the one in force (`old`): `None` when
-    /// removed; the stored credential and certificate kept unless new ones came. The result is
-    /// validated with the rest of the config.
+    /// removed; the stored credential and certificate kept unless new ones came, and only for the
+    /// same node kind. The selected kind's credential is the new one or the stored one; a
+    /// credential of the other kind is left in place for validation to refuse in the kind's own
+    /// words. The result is validated with the rest of the config.
     fn merge(self, old: Option<&LightningConfig>) -> Result<Option<LightningConfig>, AppError> {
+        // Wrapped at once, like the passphrase: our copy is scrubbed on drop.
+        let macaroon = self.macaroon.map(Zeroizing::new);
+        let rune = self.rune.map(Zeroizing::new);
         if self.remove {
             return Ok(None);
         }
         let bad = |m: String| AppError(StatusCode::BAD_REQUEST, m);
-        let kind = old.map(|o| o.kind).unwrap_or_default();
-        // Wrapped at once, like the passphrase: our copy is scrubbed on drop.
-        let macaroon = match self.macaroon.map(Zeroizing::new) {
-            Some(new) => new,
-            None => old
-                .map(|o| o.macaroon.clone())
-                .ok_or_else(|| bad(kind.missing_credential_message().into()))?,
+        let kind = self
+            .kind
+            .unwrap_or_else(|| old.map(|o| o.kind).unwrap_or_default());
+        let same_kind = old.filter(|o| o.kind == kind);
+        let (macaroon, rune) = match kind {
+            lightning::NodeKind::Lnd => {
+                let macaroon = macaroon
+                    .or_else(|| same_kind.map(|o| o.macaroon.clone()))
+                    .unwrap_or_default();
+                (macaroon, rune)
+            }
+            lightning::NodeKind::Cln => {
+                let macaroon = macaroon.unwrap_or_default();
+                let rune = rune.or_else(|| same_kind.and_then(|o| o.rune.clone()));
+                (macaroon, rune)
+            }
         };
         let cert = match self.cert {
             Some(pem) => Some(
@@ -89,13 +109,14 @@ impl LightningPayload {
                     .map(|der| bitcoin::hex::DisplayHex::to_lower_hex_string(&der[..]))
                     .map_err(bad)?,
             ),
-            None => old.and_then(|o| o.cert.clone()),
+            None => same_kind.and_then(|o| o.cert.clone()),
         };
         Ok(Some(LightningConfig {
             kind,
             onion: self.onion.trim().to_string(),
             port: self.port,
             macaroon,
+            rune,
             cert,
         }))
     }
@@ -165,15 +186,16 @@ pub(crate) struct ConfigView {
     lightning: Option<LightningSettingsView>,
 }
 
-/// Settings → Node as the page sees it (D45): where the node is, which of the app's calls
-/// the stored credential allows, whether a certificate is pinned — **never the credential or
-/// the certificate themselves**.
+/// Settings → Node as the page sees it (D45, D62): the node's kind and address, which of the
+/// app's calls the stored credential allows, whether a certificate is pinned — **never the
+/// credential or the certificate themselves**.
 #[derive(Serialize)]
 struct LightningSettingsView {
+    kind: lightning::NodeKind,
     onion: String,
     port: u16,
     /// The calls the credential allows, in the node kind's own names (LND:
-    /// `/lnrpc.Lightning/GetInfo`).
+    /// `/lnrpc.Lightning/GetInfo`; Core Lightning: `getinfo`).
     calls: Vec<&'static str>,
     /// The app's calls it doesn't allow (their features say so on the Lightning tab).
     missing: Vec<&'static str>,
@@ -185,6 +207,7 @@ impl From<&LightningConfig> for LightningSettingsView {
         let allowed = ln.allowed();
         let kind = ln.kind;
         LightningSettingsView {
+            kind,
             onion: ln.onion.clone(),
             port: ln.port,
             calls: allowed.map(lightning::Allowed::calls).unwrap_or_default(),
