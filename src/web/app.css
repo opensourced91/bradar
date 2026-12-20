@@ -735,7 +735,10 @@ details.ln-cert-box summary:focus-visible { outline: 2px solid var(--btc); outli
 .label-edit { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .6rem; margin: .1rem 0 .9rem; }
 .label-edit .field { margin: 0; flex: 1 1 22rem; max-width: 34rem; }
 .label-edit .field-origin { flex: 0 1 auto; }
+.label-edit .field-source { flex: 0 1 auto; }
 .label-edit .effective { display: block; margin-top: .25rem; color: var(--muted); font-size: .76rem; }
+.label-edit .source-hint { display: block; margin-top: .25rem; color: var(--muted); font-size: .76rem; }
+.label-edit .source-hint:empty { display: none; }
 .label-edit .count { color: var(--muted); font-size: .76rem; font-family: var(--mono); align-self: flex-end; }
 .label-edit .error { flex-basis: 100%; }
 .io-label { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; font-size: .84rem; margin-top: .15rem; }

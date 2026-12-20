@@ -450,7 +450,7 @@ has an origin (from a tag or its wallet's default), nor while **Hide amounts** i
 
 ![An opened coin on Coins: Origin "Unknown" with the button "Set origin: KYC" and "Opens its transaction's label, ready to save.", Received, Not linked with your other coins; Note — "This payment came in a transaction with 22 outputs to 2 address types — it looks like a payout from an exchange or a service, which would know it paid you.", Why? · What you can do opened; then Add label, View transaction, Show history](../images/coins-payout.png)
 
-![The transaction opened in Activity by Set origin: KYC: its label editor with "#kyc" in the field, Origin set to KYC, Save label and Cancel](../images/activity-set-origin.png)
+![The transaction opened in Activity by Set origin: KYC: its label editor with "#kyc" in the field, Origin set to KYC, an empty optional Source field, Save label and Cancel](../images/activity-set-origin.png)
 
 - **Group B · linked with N other coins** lists how many of your **other coins still unspent**
   an observer could tie to this one, and the letter of their group — the same letter as on the
@@ -586,16 +586,31 @@ obtained without identity checks (cash, a meetup, mining).
 
 ![The label editor of a coin: "Label for this coin" holding "Meetup again #nokyc", the Origin selector set to non-KYC with "Effective origin: non-KYC — from this coin's label" under it, the 19 / 255 counter, Save label, Cancel and Remove label](../images/label-origin.png)
 
-- The origin is a **tag in the label**: the word `#kyc` or `#nokyc`. The **Origin** selector in
-  every label editor (**Unknown** · **KYC** · **non-KYC**) adds, swaps or removes that word for
-  you; typing it yourself works too, and the selector follows. The selector shows **this label's
-  own tag** — a coin's origin may come from another label or from its wallet, so a coin's editor
-  also says what decides today, e.g. *Effective origin: KYC — from its transaction's label* or
-  *— the wallet's default*. Save the label as usual. Because
-  it is plain label text, it travels with a [labels export](settings.md#labels-export-and-import) — other
-  BIP329 wallets keep it as text.
-- A tag counts only as a **word of its own**, in any case: `#KYC` counts, `#kycx` or `x#kyc`
-  don't. A label with **both** tags means **Unknown**.
+- The origin is a **tag in the label**: the word `#kyc`, `#kyc:<name>`, or `#nokyc`. The
+  **Origin** selector in every label editor (**Unknown** · **KYC** · **non-KYC**) adds, swaps or
+  removes the tag for you; typing it yourself works too, and the selector follows. Choosing
+  **KYC** keeps any source name already in the label; choosing **non-KYC** or **Unknown** removes
+  every `#kyc` tag, named or not. The selector shows **this label's own tag** — a coin's origin
+  may come from another label or from its wallet, so a coin's editor also says what decides
+  today, e.g. *Effective origin: KYC — from its transaction's label* or *— the wallet's
+  default*. Save the label as usual. Because it is plain label text, the tag and its source name
+  travel with a [labels export](settings.md#labels-export-and-import) — other BIP329 wallets keep
+  them as text.
+- **Naming the source.** When **KYC** is chosen, an optional **Source** field appears in the
+  editor, on Activity, Coins and Receive. A name there becomes `#kyc:<name>` in the label — for
+  example `#kyc:exchange-a` — and the rest of the label stays as written. A source name has 1 to
+  32 letters, digits, `-` or `_`; upper and lower case are the same. The field suggests the names
+  already used in your labels. It follows a tag you type in the label, and the field edits one
+  name: clearing it leaves plain `#kyc` (**KYC, source not named**). Saving without editing the
+  field keeps the label text exactly as written. A name the rule refuses, or one that won't fit
+  in 255 characters, shows a message by the field and is not written to the label; saving waits
+  until the name is fixed or cleared. A label can name several sources
+  (`#kyc:exchange-a #kyc:exchange-b`); with two or more, the Source field shows them read-only
+  and asks you to edit the label text.
+- A tag counts only as a **word of its own**, in any case: `#KYC`, `#KYC:Exchange-A` and plain
+  `#kyc` count; `#kycx`, `x#kyc` or `#nokyc:x` don't. An invalid source name (`#kyc:` with no
+  name, a longer name, another character) counts as plain `#kyc`, so a typo never hides the KYC
+  tag. A label with **both** `#kyc` (named or not) and `#nokyc` means **Unknown**.
 - **Inherited** like the shown label — the coin's own label, else its address's, else its
   transaction's — but the **first label with a tag** decides: tag a transaction `#kyc` and every
   coin it paid you is KYC, even one that has its own label without a tag. A label with both tags

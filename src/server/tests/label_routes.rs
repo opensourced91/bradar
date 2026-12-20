@@ -63,6 +63,49 @@ fn row_label<'a>(list: &'a Value, txid: &str) -> &'a Value {
     &items.iter().find(|t| t["txid"] == txid).unwrap()["label"]
 }
 
+/// `GET /api/labels/sources`: distinct valid source names from the shown labels, sorted;
+/// labels without a tag or with an invalid name are ignored; a locked session is refused.
+#[tokio::test]
+async fn label_sources_are_distinct_sorted_and_session_gated() {
+    let path = TempPath::db("main_labels_sources");
+    let (state, jar) = unlocked(demo_config("127.0.0.1:9".into()), &path);
+    let db = Arc::clone(&locked(&state.unlocked).as_ref().unwrap().db);
+    for (kind, reference, label) in [
+        (
+            labels::LabelType::Tx,
+            "aa".repeat(32),
+            "Rent #kyc:Exchange-B #kyc:alpha",
+        ),
+        (labels::LabelType::Tx, "bb".repeat(32), "Salary #kyc:alpha"),
+        (
+            labels::LabelType::Addr,
+            "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu".to_string(),
+            "Savings",
+        ),
+        (
+            labels::LabelType::Output,
+            format!("{}:0", "cc".repeat(32)),
+            "#kyc:",
+        ),
+    ] {
+        let mut conn = locked(&db);
+        labels::store::save(&mut conn, kind, &reference, label, None).unwrap();
+    }
+    let Json(sources) = server::routes::labels::sources(State(Arc::clone(&state)), jar.clone())
+        .await
+        .ok()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&sources).unwrap(),
+        json!({ "sources": ["alpha", "exchange-b"] })
+    );
+    lock_session(&state).await;
+    assert_eq!(
+        status(server::routes::labels::sources(State(Arc::clone(&state)), jar.clone()).await),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
 // Save, sanitize, show (rows, coins, detail, receive), inherit, search, refuse what isn't
 // yours, and the lock.
 #[tokio::test]
@@ -830,6 +873,7 @@ async fn label_routes_are_guarded_and_bounded_over_http() {
     for route in [
         "/api/labels",
         "/api/labels/coins?q=x",
+        "/api/labels/sources",
         "/api/labels/forget-preview?wallet=x",
     ] {
         let r = http(addr, &head("GET", route, "", 0), "\r\n\r\n").await;

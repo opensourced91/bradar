@@ -143,7 +143,10 @@
       clampLabel($("recv-lbl-input"));
       countReceiveLabel();
       $("recv-lbl-origin").value = originOf($("recv-lbl-input").value);
+      syncSource($("recv-lbl-input").value, "recv-lbl");
     });
+    $("recv-lbl-source").addEventListener("input", () => checkSourceInput($("recv-lbl-source"), "recv-lbl"));
+    $("recv-lbl-source").addEventListener("change", () => applySourceField($("recv-lbl-source"), "recv-lbl"));
     $("recv-lbl-origin").addEventListener("change", () =>
       applyOrigin($("recv-lbl-origin"), $("recv-lbl-input"), $("recv-lbl-count"), "recv-lbl-error"));
     $("recv-lbl-cancel").addEventListener("click", () => { S.recv.editing = false; renderReceive(); });
@@ -250,7 +253,7 @@
                 dateTicks, ioLabel, feeText, walletCardsHTML, rowTitle, labelStats, previewHTML,
                 isAge, forgetLine, showSection, cleanLabel, renderLabelsSection, importedText,
                 walletLabel, failure, MASK, LABEL_MASK_TEXT, privacyHTML, findingPlaces,
-                originOf, withOrigin, coinNotesHTML, pvKeeps, summaryText, linkStepsHTML, linkPlan,
+                originOf, withOrigin, sourceName, sourceNames, withSource, sourceFieldState, coinNotesHTML, pvKeeps, summaryText, linkStepsHTML, linkPlan,
                 spentOriginText, mixSentence, savedText, coinRef, historyReach, historySummary,
                 parentsOf, forkColumns, branchName, fitZoom, historyHTML, renderHistory, stepAmounts,
                 adviceItemHTML, privacyTabHTML, levelBarHTML, fingerprintsHTML, traitsText, nextSpendLineHTML,

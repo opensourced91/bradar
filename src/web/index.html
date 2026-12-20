@@ -222,6 +222,13 @@
               </select>
               <span class="sr" id="recv-lbl-origin-hint">Adds the tag #kyc or #nokyc to the label</span>
             </div>
+            <div class="field field-source" id="recv-lbl-source-field" hidden>
+              <label for="recv-lbl-source">Source</label>
+              <input type="text" id="recv-lbl-source" list="recv-lbl-source-list" autocomplete="off" placeholder="e.g. exchange-a" aria-describedby="recv-lbl-source-hint">
+              <datalist id="recv-lbl-source-list"></datalist>
+              <span class="source-hint" id="recv-lbl-source-hint"></span>
+              <span class="error" id="recv-lbl-source-error" role="alert"></span>
+            </div>
             <span class="count" id="recv-lbl-count">0 / 255</span>
             <button type="button" class="btn-primary" id="recv-lbl-save">Save label</button>
             <button type="button" id="recv-lbl-cancel">Cancel</button>
@@ -545,7 +552,7 @@
         <label id="lbl-fmt-plain-l"><input type="radio" name="lbl-fmt" id="lbl-fmt-plain" value="jsonl"><span><b>Plain text (BIP329)</b>
           <span class="d"><span id="lbl-name-plain">bradar-labels.jsonl</span> — imports into Sparrow, Nunchuk and other wallets.</span></span></label>
       </div>
-      <div class="warn t-plain" id="lbl-plain-warn" hidden><b>Anyone who gets this file can read it.</b> It lists your transactions, addresses and amounts with your labels — enough to link them to you. Delete it once you've imported it elsewhere.</div>
+      <div class="warn t-plain" id="lbl-plain-warn" hidden><b>Anyone who gets this file can read it.</b> It lists your transactions, addresses and amounts with your labels, including the names of your sources — enough to link them to you. Delete it once you've imported it elsewhere.</div>
       <div class="actions">
         <button type="button" class="btn-primary" id="lbl-export">Export labels…</button>
         <span class="error" id="lbl-export-error" role="alert"></span>

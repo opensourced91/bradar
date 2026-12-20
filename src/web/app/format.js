@@ -88,21 +88,168 @@
     const chars = [...String(input.value ?? "")];
     if (chars.length > MAX_LABEL) input.value = chars.slice(0, MAX_LABEL).join("");
   }
-  // Origin tags: a word of their own in the label, any case — the server reads the same rule.
-  // Both tags at once say nothing (Unknown).
+  // Origin tags (D40, D67): a word of their own in the label, any ASCII case — the server
+  // reads the same rule. `#kyc:<name>` names a KYC source (1–32 letters, digits, - or _,
+  // lower-cased); an invalid name counts as plain `#kyc`; `#nokyc` takes no name.
   const ORIGIN_TAGS = { kyc: "#kyc", nokyc: "#nokyc" };
-  const ORIGIN_WORD = /^#(kyc|nokyc)$/i;
+  const MAX_SOURCE_NAME = 32;
+  const isKycWord = w => /^#kyc(?::|$)/i.test(w);
+  const isNonKycWord = w => /^#nokyc$/i.test(w);
+  // The source name after `#kyc:`, lower-cased, or null when the rule refuses it (D67 §1).
+  function sourceName(raw) {
+    const s = String(raw ?? "");
+    return s.length >= 1 && s.length <= MAX_SOURCE_NAME && /^[A-Za-z0-9_-]+$/.test(s) ? s.toLowerCase() : null;
+  }
+  // The valid source names a label carries, lower-cased, in order, without duplicates.
+  function sourceNames(text) {
+    const out = [];
+    for (const w of String(text ?? "").split(/\s+/)) {
+      if (!/^#kyc:/i.test(w)) continue;
+      const name = sourceName(w.slice(5));
+      if (name && !out.includes(name)) out.push(name);
+    }
+    return out;
+  }
   function originOf(text) {
     const words = String(text ?? "").split(/\s+/);
-    const kyc = words.some(w => /^#kyc$/i.test(w)), non = words.some(w => /^#nokyc$/i.test(w));
+    const kyc = words.some(isKycWord), non = words.some(isNonKycWord);
     return kyc && !non ? "kyc" : non && !kyc ? "nokyc" : "";
   }
-  // The label with its origin tag set to `origin` ("" = none): other tags removed, the new one
-  // appended. Words are re-joined with single spaces.
+  // The label with its origin tag set to `origin` ("" = none): Unknown and non-KYC remove every
+  // KYC tag (named or not); KYC never drops a name already there, and adds plain #kyc only when
+  // the label has no KYC tag. Other words keep their order and spelling; words are re-joined
+  // with single spaces.
   function withOrigin(text, origin) {
-    const words = String(text ?? "").trim().split(/\s+/).filter(w => w && !ORIGIN_WORD.test(w));
-    if (Object.prototype.hasOwnProperty.call(ORIGIN_TAGS, origin)) words.push(ORIGIN_TAGS[origin]);
-    return words.join(" ");
+    const words = String(text ?? "").trim().split(/\s+/).filter(Boolean);
+    if (origin === "kyc") {
+      const kept = words.filter(w => !isNonKycWord(w));
+      if (!kept.some(isKycWord)) kept.push(ORIGIN_TAGS.kyc);
+      return kept.join(" ");
+    }
+    const kept = words.filter(w => !isKycWord(w) && !isNonKycWord(w));
+    if (Object.prototype.hasOwnProperty.call(ORIGIN_TAGS, origin)) kept.push(ORIGIN_TAGS[origin]);
+    return kept.join(" ");
+  }
+  // The label with its one KYC source name set to `name` ("" = plain #kyc): the KYC tag word
+  // becomes #kyc:<name> in the first tag's place; other words keep their order and spelling.
+  function withSource(text, name) {
+    const tag = name ? `#kyc:${name}` : ORIGIN_TAGS.kyc;
+    const words = String(text ?? "").trim().split(/\s+/).filter(Boolean);
+    const out = [];
+    let placed = false;
+    for (const w of words) {
+      if (isKycWord(w)) {
+        if (!placed) { out.push(tag); placed = true; }
+      } else out.push(w);
+    }
+    if (!placed) out.push(tag);
+    return out.join(" ");
+  }
+  // The Source field's state for a label (pure): visible only with KYC; one name is editable,
+  // two or more are listed read-only with a note to edit the label text.
+  function sourceFieldState(text) {
+    if (originOf(text) !== "kyc") return { visible: false, value: "", readonly: false, hint: "" };
+    const names = sourceNames(text);
+    const readonly = names.length >= 2;
+    return {
+      visible: true,
+      value: readonly ? names.join(", ") : (names[0] || ""),
+      readonly,
+      hint: readonly ? "This label names more than one source — edit them in the label text." : "",
+    };
+  }
+  // Suggestion options for the Source field, escaped (the names are user text).
+  const sourceOptionsHTML = names =>
+    (names || []).map(n => `<option value="${esc(String(n))}"></option>`).join("");
+  // The Source field markup, shared by the inline editor (Receive's markup is static HTML).
+  function sourceFieldHTML(prefix, text) {
+    const st = sourceFieldState(text);
+    return `<div class="field field-source" id="${prefix}-source-field"${st.visible ? "" : " hidden"}>
+        <label for="${prefix}-source">Source</label>
+        <input type="text" id="${prefix}-source" list="${prefix}-source-list" autocomplete="off" placeholder="e.g. exchange-a"${st.readonly ? " readonly" : ""} value="${esc(st.value)}" aria-describedby="${prefix}-source-hint">
+        <datalist id="${prefix}-source-list">${sourceOptionsHTML(S.labelSources.names)}</datalist>
+        <span class="source-hint" id="${prefix}-source-hint">${esc(st.hint)}</span>
+        <span class="error" id="${prefix}-source-error" role="alert"></span>
+      </div>`;
+  }
+  // The Source field's draft (pure): the label it would become, or the message that refuses it.
+  // A refused name or a tag that doesn't fit changes nothing.
+  function sourceDraft(text, raw) {
+    const nameError = `A source name has 1 to ${MAX_SOURCE_NAME} letters, digits, - or _.`;
+    const roomError = `No room for the tag: shorten the label first (${MAX_LABEL} characters at most).`;
+    const v = String(raw ?? "").trim();
+    let next;
+    if (v === "") next = withSource(text, "");
+    else {
+      const name = sourceName(v);
+      if (name === null) return { error: nameError };
+      next = withSource(text, name);
+    }
+    return charCount(next) > MAX_LABEL ? { error: roomError } : { next };
+  }
+  // A keystroke in the Source field only checks the draft: the label changes when the field
+  // changes (blur) or on Save, so it never holds part of a name that is later refused.
+  function checkSourceInput(el, prefix) {
+    if (el.readOnly) return true;
+    const labelInput = $(`${prefix}-input`);
+    if (!labelInput) return true;
+    const d = sourceDraft(labelInput.value, el.value);
+    showError(`${prefix}-source-error`, d.error || "");
+    return !d.error;
+  }
+  // Write the Source field's value to the label: `#kyc:<name>`, or plain #kyc when cleared.
+  // An untouched field only shows what the label already carries, so it changes nothing: the
+  // label text stays exactly as written (case, spacing, an invalid name, a plain tag beside a
+  // named one). Returns false (and shows the message by the field) for a refused name or one
+  // that won't fit.
+  function applySourceField(el, prefix) {
+    if (el.readOnly) return true;
+    const labelInput = $(`${prefix}-input`);
+    if (!labelInput) return true;
+    const err = `${prefix}-source-error`;
+    if (el.value === sourceFieldState(labelInput.value).value) {
+      showError(err, "");
+      return true;
+    }
+    const d = sourceDraft(labelInput.value, el.value);
+    if (d.error) {
+      showError(err, d.error);
+      return false;
+    }
+    showError(err, "");
+    labelInput.value = d.next;
+    const count = $(`${prefix}-count`);
+    if (count) count.textContent = `${charCount(d.next)} / ${MAX_LABEL}`;
+    const origin = $(`${prefix}-origin`);
+    if (origin) origin.value = originOf(d.next);
+    return true;
+  }
+  // Before saving: write a valid edited Source draft to the label; false = refused, the editor
+  // stays open.
+  function commitSourceField(prefix) {
+    const labelInput = $(`${prefix}-input`);
+    if (!labelInput) return true;
+    const st = sourceFieldState(labelInput.value);
+    if (!st.visible || st.readonly) return true;
+    const input = $(`${prefix}-source`);
+    return input ? applySourceField(input, prefix) : true;
+  }
+  // Show the Source field from the label text and fill its suggestions; asks the server when
+  // KYC is opened or chosen (not on every keystroke or live update).
+  function syncSource(text, prefix, retry = false) {
+    const st = sourceFieldState(text);
+    const field = $(`${prefix}-source-field`);
+    const wasVisible = !!field && !field.hidden;
+    if (field) field.hidden = !st.visible;
+    if (!st.visible) return;
+    const input = $(`${prefix}-source`);
+    if (input) { input.readOnly = st.readonly; input.value = st.value; }
+    const hint = $(`${prefix}-source-hint`);
+    if (hint) hint.textContent = st.hint;
+    showError(`${prefix}-source-error`, "");
+    const list = $(`${prefix}-source-list`);
+    if (list) list.innerHTML = sourceOptionsHTML(S.labelSources.names);
+    loadLabelSources(retry || !wasVisible);
   }
   const originOptions = current => [["", "Unknown"], ["kyc", "KYC"], ["nokyc", "non-KYC"]]
     .map(([v, t]) => `<option value="${v}"${v === current ? " selected" : ""}>${t}</option>`).join("");
@@ -132,6 +279,7 @@
           <select id="lbl-edit-origin" aria-describedby="lbl-edit-origin-hint${effective ? " lbl-edit-effective" : ""}">${originOptions(originOf(v))}</select>
           <span class="sr" id="lbl-edit-origin-hint">Adds the tag #kyc or #nokyc to the label</span>
           ${effective ? `<span class="effective" id="lbl-edit-effective">${effective}</span>` : ""}</div>
+        ${sourceFieldHTML("lbl-edit", v)}
         <span class="count" id="lbl-edit-count">${charCount(v)} / ${MAX_LABEL}</span>
         <button type="button" class="btn-primary" data-label-act="save" ${data}>Save label</button>
         <button type="button" data-label-act="cancel">Cancel</button>

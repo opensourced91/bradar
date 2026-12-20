@@ -137,4 +137,6 @@ Each step leaves `master` complete and usable:
 
 ## Amendments
 
-None.
+- **2026-12-20 — the Source field edits one name.** When a label names two or more sources, the
+  Source field shows them read-only and says to edit the label text. A coin linked to several
+  sources gets them from its group, not from the label editor.
