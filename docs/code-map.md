@@ -201,6 +201,10 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `tools/gates.sh` — every Definition-of-Done gate, one line each (`--shots` for screenshots).
 - `tools/screenshots.sh` + `tools/capture.js` + `tools/pngdiff.py` — capture the pages against the
   fakes and install the changed `docs/images/` files.
+- `tools/third-party-licenses.py` — writes a release archive's `THIRD-PARTY-LICENSES` from
+  `cargo metadata` for one target, the licence files in the downloaded crates, including bundled
+  SQLCipher and OpenSSL, and the Rust standard library's copyright notice from the toolchain, with
+  explicit pinned sources for crates that ship none.
 
 ## The repository root
 
@@ -215,6 +219,9 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 
 - `workflows/ci.yml` — the hosted CI: `tools/gates.sh` on macOS, and clippy plus `cargo test` on
   Linux, for a push to `master`, a pull request and a manual run.
+- `workflows/release.yml` — the manual release build: checks the branch, version, tag and release;
+  builds, starts and packages four native archives; attests them and creates a draft release
+  (D68).
 - `pull_request_template.md` — what changed and why, tests, gates and docs.
 - `ISSUE_TEMPLATE/` — the bug-report and feature-request forms; both say never to paste real
   wallet data, and a vulnerability goes to `SECURITY.md`.

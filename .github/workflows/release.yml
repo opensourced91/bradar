@@ -1,0 +1,236 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, without a leading v (must match Cargo.toml)
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - tools/third-party-licenses.py
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  MACOSX_DEPLOYMENT_TARGET: "13.0"
+
+jobs:
+  check:
+    name: Check release
+    if: github.event.repository.private == false && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the branch, version, tag and release
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/master" ]; then
+            echo "::error::the release workflow runs only from master (got $GITHUB_REF)"
+            exit 1
+          fi
+          expected="$(cargo metadata --no-deps --format-version 1 --locked | python3 -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
+          if [ "$RELEASE_VERSION" != "$expected" ]; then
+            echo "::error::version $RELEASE_VERSION does not match Cargo.toml version $expected"
+            exit 1
+          fi
+          tag="v$RELEASE_VERSION"
+          tags="$(git ls-remote --tags origin "refs/tags/$tag")"
+          if [ -n "$tags" ]; then
+            echo "::error::tag $tag already exists"
+            exit 1
+          fi
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
+          if grep -Fx "$tag" <<<"$releases" >/dev/null; then
+            echo "::error::release $tag already exists"
+            exit 1
+          fi
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: check
+    if: ${{ !cancelled() && github.event.repository.private == false && (github.event_name == 'pull_request' || needs.check.result == 'success') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-26
+          - target: x86_64-apple-darwin
+            os: macos-26-intel
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use the preinstalled stable Rust
+        run: |
+          rustup default stable
+          rustc --version
+      - name: Build the release binary
+        run: cargo build --release --locked
+      - name: Start the binary
+        run: target/release/bradar --help
+      - name: Make the archive and third-party licences
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          version="$(cargo metadata --no-deps --format-version 1 --locked | python3 -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
+          folder="bradar-${version}-${TARGET}"
+          staging="dist/${folder}"
+          mkdir -p "$staging"
+          install -m 0755 target/release/bradar "$staging/bradar"
+          cp LICENSE README.md "$staging/"
+          python3 tools/third-party-licenses.py "$TARGET" "$staging/THIRD-PARTY-LICENSES"
+          tar -czf "dist/${folder}.tar.gz" -C dist "$folder"
+      - name: Keep the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist/bradar-*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Attest and draft the release
+    needs: [check, build]
+    if: github.event.repository.private == false && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Check the release and make checksums
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/master" ]; then
+            echo "::error::the release workflow runs only from master (got $GITHUB_REF)"
+            exit 1
+          fi
+          expected="$(cargo metadata --no-deps --format-version 1 --locked | python3 -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
+          if [ "$RELEASE_VERSION" != "$expected" ]; then
+            echo "::error::version $RELEASE_VERSION does not match Cargo.toml version $expected"
+            exit 1
+          fi
+          tag="v$RELEASE_VERSION"
+          tags="$(git ls-remote --tags origin "refs/tags/$tag")"
+          if [ -n "$tags" ]; then
+            echo "::error::tag $tag already exists"
+            exit 1
+          fi
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
+          if grep -Fx "$tag" <<<"$releases" >/dev/null; then
+            echo "::error::release $tag already exists"
+            exit 1
+          fi
+          cd dist
+          for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            file="bradar-${RELEASE_VERSION}-${target}.tar.gz"
+            if [ ! -f "$file" ]; then
+              echo "::error::missing archive $file"
+              exit 1
+            fi
+          done
+          count="$(find . -maxdepth 1 -type f -name 'bradar-*.tar.gz' | wc -l | tr -d ' ')"
+          if [ "$count" -ne 4 ]; then
+            echo "::error::expected 4 archives, found $count"
+            exit 1
+          fi
+          rm -f SHA256SUMS
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum bradar-*.tar.gz > SHA256SUMS
+          else
+            shasum -a 256 bradar-*.tar.gz > SHA256SUMS
+          fi
+      - name: Write the release notes
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'EOF'
+          ## Downloads
+
+          These files were built by GitHub Actions on hosted runners from this release's commit:
+
+          - `bradar-__VERSION__-aarch64-apple-darwin.tar.gz` — macOS, Apple chip
+          - `bradar-__VERSION__-x86_64-apple-darwin.tar.gz` — macOS, Intel chip
+          - `bradar-__VERSION__-x86_64-unknown-linux-gnu.tar.gz` — Linux, x86-64
+          - `bradar-__VERSION__-aarch64-unknown-linux-gnu.tar.gz` — Linux, ARM64
+          - `SHA256SUMS`
+
+          ## Check the files
+
+          In the folder where you saved the downloads, check the SHA-256 checksums:
+
+          ```sh
+          shasum -a 256 -c --ignore-missing SHA256SUMS   # macOS
+          sha256sum -c --ignore-missing SHA256SUMS       # Linux
+          ```
+
+          The commands check the files you downloaded and skip the others.
+
+          The archives have GitHub's signed build provenance. Check that GitHub built a file in this repository:
+
+          ```sh
+          gh attestation verify bradar-__VERSION__-aarch64-apple-darwin.tar.gz -R __REPOSITORY__
+          ```
+
+          Use the name of the file you downloaded.
+          EOF
+          sed -i.bak "s/__VERSION__/${RELEASE_VERSION}/g; s|__REPOSITORY__|${GITHUB_REPOSITORY}|g" release-notes.md
+          rm -f release-notes.md.bak
+      - name: Attest the archives
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+          create-storage-record: false
+      - name: Create the draft release
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "v${RELEASE_VERSION}" \
+            dist/bradar-*.tar.gz \
+            dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "B-Radar v${RELEASE_VERSION}" \
+            --notes-file release-notes.md \
+            --draft
