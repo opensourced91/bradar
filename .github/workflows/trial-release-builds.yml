@@ -1,0 +1,67 @@
+# A trial, not to be merged: can the hosted runners build and start a release binary for each
+# platform? It publishes nothing: the files are kept as run artifacts for one day.
+name: Trial release builds
+
+on:
+  push:
+    branches: [tools/trial-release-builds]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  MACOSX_DEPLOYMENT_TARGET: "13.0"
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, os: macos-26, target: aarch64-apple-darwin, run: true }
+          - { name: macos-arm64-cross, os: macos-26-intel, target: aarch64-apple-darwin, run: false }
+          - { name: macos-x86_64, os: macos-26-intel, target: x86_64-apple-darwin, run: true }
+          - { name: linux-x86_64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, run: true }
+          - { name: linux-arm64, os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, run: true }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+          rustc -vV
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Describe the file
+        run: |
+          f=target/${{ matrix.target }}/release/bradar
+          ls -l "$f"
+          file "$f"
+          if [ "$RUNNER_OS" = macOS ]; then
+            otool -L "$f"
+            otool -l "$f" | grep --after-context=3 LC_BUILD_VERSION
+            codesign -dv "$f" 2>&1 || true
+            shasum -a 256 "$f"
+          else
+            ldd "$f"
+            objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+            sha256sum "$f"
+          fi
+      - name: Start it
+        if: matrix.run
+        run: target/${{ matrix.target }}/release/bradar --help
+      - name: Keep the file for a day
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bradar-${{ matrix.name }}
+          path: target/${{ matrix.target }}/release/bradar
+          retention-days: 1
+          if-no-files-found: error
