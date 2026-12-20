@@ -92,3 +92,13 @@ machine: another account could impersonate the Tor proxy or the dashboard's port
 - **2026-12-18 — the minimum Rust is 1.95.** `AtomicUsize::try_update` (`take_one`) is stable
   since 1.95, and `fetch_update` is deprecated since 1.99; the single-instance lock's
   `File::try_lock` still needs only 1.89. `rust-version` is 1.95.
+- **2026-12-20 — the lock file holds the running instance's port.** `lock_data_dir` empties
+  `<data-dir>/.lock` as soon as it takes the lock, so a port from an earlier run never survives
+  and a second start while the first is still starting sees an empty file. After the listener
+  is bound, `paths::write_lock_port` writes the port there as plain decimal text — the port
+  only, no path, key or token. With `--open`, a second start that gets `LockError::Held` reads
+  it (`paths::read_lock_port`, bounded to six bytes: a port is at most five digits, and the
+  sixth refuses longer text; digits for 1–65535 by `util::parse_port_text`) and opens
+  `http://127.0.0.1:<port>` with exit 0. Empty or malformed keeps today's "already running"
+  message and exit code; without `--open` a second start is unchanged. The lock is still taken
+  before the vault or DB is touched and held for the process's life.

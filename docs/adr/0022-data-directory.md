@@ -46,7 +46,17 @@ moved into the fixed directory (D38; see Amendments): it stays where it is.
   stray copy; that path is no longer run. D38 removed the move as an upgrade path for data no
   longer present, and older data is refused unchanged instead. The fixed 0700 data directory,
   `--data-dir` and `--port` stand.
-- **2026-12-20 — `--version`/`-V`.** `--version` and `-V` print `bradar <version>` (the crate's
-  `CARGO_PKG_VERSION` at compile time) and exit successfully. Like `--help`, the parser returns
-  at once and `main` returns before the data directory is prepared or touched; an unknown
-  argument before the flag is still refused, an argument after it is not read.
+- **2026-12-20 — `--version`/`-V` and `--open`.** `--version` and `-V` print
+  `bradar <version>` (the crate's `CARGO_PKG_VERSION` at compile time) and exit successfully.
+  Like `--help`, the parser returns at once and `main` returns before the data directory is
+  prepared or touched; an unknown argument before the flag is still refused, an argument after
+  it is not read. `--open` opens the dashboard in the browser only after the listener is bound:
+  `open` on macOS and `xdg-open` on Linux, started directly (never a shell) with the loopback
+  URL as its only argument, in its own process group with stdin, stdout and stderr on
+  `/dev/null`, reaped in the background — Ctrl-C stops B-Radar, not the browser. It is off by
+  default; if the opener cannot start, the first start keeps serving and prints the address (a
+  second start reports it and exits non-zero). With
+  `--open` and a held lock, a second start reads the running instance's port from the lock
+  file (D44) and opens that dashboard with success; an empty or malformed port (still starting,
+  or an older version) keeps the "already running" error and exit code. Without `--open` a
+  second start is unchanged; the URL carries nothing but the loopback address.

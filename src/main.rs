@@ -5,10 +5,13 @@
 //!
 //! This file is startup only: it reads the command line, prepares the data directory, builds
 //! the router ([`server`]) and binds it to `127.0.0.1:<port>` (loopback only, D14; port 3000
-//! unless `--port` says otherwise). The session state and every route live in `server/`. See
+//! unless `--port` says otherwise). With `--open` it opens the dashboard in the browser once
+//! the port is bound, or the already-running instance on the same data folder (D22). The
+//! session state and every route live in `server/`. See
 //! `docs/code-map.md` for where each thing is, `docs/architecture.md` and its parts for the
 //! routes and the data flow, and `docs/user-guide.md` and its parts for how to use the app.
 
+mod browser;
 mod chain;
 mod cli;
 mod labels;
@@ -29,7 +32,7 @@ use crate::server::events::SSE_TIMING;
 use crate::server::gate::{Loopback, cookie_name};
 use crate::server::session::auto_lock_task;
 use crate::server::{AppState, router, serve};
-use crate::storage::paths::{DirMove, Paths};
+use crate::storage::paths::{DirMove, LockError, Paths};
 use crate::wallet::config::Config;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
@@ -43,7 +46,11 @@ const BIND_IP: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
 #[tokio::main]
 async fn main() {
-    let Options { data_dir, port } = match cli::parse_args(std::env::args_os().skip(1)) {
+    let Options {
+        data_dir,
+        port,
+        open,
+    } = match cli::parse_args(std::env::args_os().skip(1)) {
         Ok(Cli::Run(options)) => options,
         Ok(Cli::Help) => {
             println!("{}", cli::USAGE);
@@ -66,9 +73,30 @@ async fn main() {
         }
     };
     // D44: one instance per data folder — taken before the vault or the DB is touched, and
-    // held (the guard is never dropped) until the process exits.
-    let _instance_lock = match storage::paths::lock_data_dir(&paths.dir) {
+    // held (the guard is never dropped) until the process exits. With --open, a second start
+    // opens the running instance's dashboard (its port is in the lock file, D22) and exits 0.
+    let mut instance_lock = match storage::paths::lock_data_dir(&paths.dir) {
         Ok(lock) => lock,
+        Err(LockError::Held) if open => match storage::paths::read_lock_port(&paths.dir) {
+            Ok(Some(running_port)) => {
+                let running = Loopback::new(running_port);
+                if !open_dashboard(running.url()) {
+                    std::process::exit(1);
+                }
+                return;
+            }
+            Ok(None) => {
+                eprintln!("bradar: {} ({})", LockError::Held, paths.dir.display());
+                std::process::exit(1);
+            }
+            Err(e) => {
+                eprintln!(
+                    "bradar: could not read the running instance's port: {e} ({})",
+                    paths.dir.display()
+                );
+                std::process::exit(1);
+            }
+        },
         Err(e) => {
             eprintln!("bradar: {e} ({})", paths.dir.display());
             std::process::exit(1);
@@ -108,10 +136,29 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    if let Err(e) = storage::paths::write_lock_port(&mut instance_lock, port) {
+        eprintln!("warning: could not record the port in the lock file: {e}");
+    }
     println!("Dashboard: {}  (Ctrl-C to stop)", loopback.url());
+    if open {
+        let _ = open_dashboard(loopback.url());
+    }
     if let Err(e) = serve(listener, app).await {
         eprintln!("server error: {e}");
         std::process::exit(1);
+    }
+}
+
+/// Open `url` in the browser (`--open`, D22); on failure print the address to open by hand.
+/// Returns whether the opener started: the first start keeps serving either way, while a
+/// second start has no other job and exits non-zero.
+fn open_dashboard(url: &str) -> bool {
+    match browser::open(url) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("could not open the browser: {e}; open {url} yourself");
+            false
+        }
     }
 }
 

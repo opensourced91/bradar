@@ -1,9 +1,16 @@
-//! Start-up tests against the built binary: `--version` touches no data folder.
+//! Start-up tests against the built binary: `--version` touches no data folder, `--open`
+//! starts the system's browser opener only when asked (or opens the running instance's port
+//! from the lock file), and a missing opener leaves the app running.
 
+use std::ffi::OsString;
 use std::fs;
+use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// A scratch directory under the test temp folder, removed when dropped (even on a panic).
 struct Scratch(PathBuf);
@@ -49,4 +56,266 @@ fn version_prints_the_crate_version_and_touches_no_data_folder() {
         );
         assert!(!data.exists(), "{flag} must not prepare the data folder");
     }
+}
+
+/// A running `bradar` child, killed and waited for on drop (even on a panic), with its two
+/// output streams read on background threads so a test can wait for a line without blocking.
+struct App {
+    child: Child,
+    stdout: Receiver<String>,
+    stderr: Receiver<String>,
+}
+
+impl App {
+    fn start(data_dir: &Path, port: u16, open: bool, path_env: OsString) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bradar"));
+        command
+            .arg("--data-dir")
+            .arg(data_dir)
+            .arg("--port")
+            .arg(port.to_string())
+            .env("PATH", path_env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if open {
+            command.arg("--open");
+        }
+        let mut child = command.spawn().expect("spawn bradar");
+        let stdout = lines(child.stdout.take().expect("piped stdout"));
+        let stderr = lines(child.stderr.take().expect("piped stderr"));
+        App {
+            child,
+            stdout,
+            stderr,
+        }
+    }
+
+    fn wait_stdout(&self, needle: &str) -> String {
+        wait_for_line(&self.stdout, needle, "stdout")
+    }
+
+    fn wait_stderr(&self, needle: &str) -> String {
+        wait_for_line(&self.stderr, needle, "stderr")
+    }
+
+    fn is_running(&mut self) -> bool {
+        self.child.try_wait().expect("try_wait").is_none()
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn lines(pipe: impl std::io::Read + Send + 'static) -> Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(pipe).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+fn wait_for_line(lines: &Receiver<String>, needle: &str, stream: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut seen = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match lines.recv_timeout(left) {
+            Ok(line) => {
+                let found = line.contains(needle);
+                seen.push(line.clone());
+                if found {
+                    return line;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("timed out waiting for {stream} to contain {needle:?}; saw {seen:?}");
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("{stream} ended before containing {needle:?}; saw {seen:?}");
+            }
+        }
+    }
+}
+
+/// A free loopback port for a test server, never 3000.
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
+    let port = listener.local_addr().expect("local address").port();
+    assert_ne!(port, 3000);
+    port
+}
+
+#[cfg(unix)]
+fn fake_opener(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let path = dir.join(program);
+    let script = "#!/bin/sh\nprintf '%s' \"$1\" > \"$BRADAR_TEST_OPENED\"\n";
+    fs::write(&path, script).expect("write fake opener");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod fake opener");
+}
+
+/// Wait for the fake opener's capture file; it runs after a second start has already exited.
+fn wait_for_capture(path: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(text) = fs::read_to_string(path)
+            && !text.is_empty()
+        {
+            return text;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {}",
+            path.display()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Empty the lock file and write `content` through the test's own held handle.
+fn rewrite_lock(lock: &mut fs::File, content: &[u8]) {
+    lock.set_len(0).expect("empty lock file");
+    lock.seek(SeekFrom::Start(0)).expect("seek lock file");
+    lock.write_all(content).expect("write lock file");
+}
+
+/// Hold the data folder's lock as a running instance would, with `content` in the lock file.
+fn hold_lock(data_dir: &Path, content: &[u8]) -> fs::File {
+    fs::create_dir_all(data_dir).expect("create data dir");
+    let mut lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data_dir.join(".lock"))
+        .expect("open lock file");
+    lock.try_lock().expect("take the lock");
+    rewrite_lock(&mut lock, content);
+    lock
+}
+
+#[cfg(unix)]
+#[test]
+fn without_a_browser_opener_the_app_keeps_running_and_prints_the_address() {
+    let scratch = Scratch::new("no_opener");
+    let data = scratch.path().join("data");
+    let empty_bin = scratch.path().join("bin");
+    fs::create_dir(&empty_bin).expect("create empty bin dir");
+    let port = free_port();
+    let mut app = App::start(&data, port, true, empty_bin.into_os_string());
+    let url = format!("http://127.0.0.1:{port}");
+    let dashboard = app.wait_stdout(&format!("Dashboard: {url}"));
+    assert!(dashboard.contains("(Ctrl-C to stop)"), "{dashboard}");
+    let error = app.wait_stderr("could not open the browser");
+    assert!(error.contains(&url), "{error}");
+    assert_eq!(
+        fs::read_to_string(data.join(".lock")).expect("read lock file"),
+        port.to_string(),
+        "the running instance records its bound port in the lock file"
+    );
+    assert!(
+        app.is_running(),
+        "the server must keep running when no browser can be opened"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn open_while_running_opens_the_running_port_and_exits_successfully() {
+    let scratch = Scratch::new("second_open");
+    let data = scratch.path().join("data");
+    let bin = scratch.path().join("bin");
+    fs::create_dir(&bin).expect("create bin dir");
+    fake_opener(&bin);
+    let capture = scratch.path().join("opened");
+    let _lock = hold_lock(&data, b"39123");
+    let out = Command::new(env!("CARGO_BIN_EXE_bradar"))
+        .arg("--data-dir")
+        .arg(&data)
+        .arg("--open")
+        .env("PATH", &bin)
+        .env("BRADAR_TEST_OPENED", &capture)
+        .output()
+        .expect("run bradar --open");
+    assert!(
+        out.status.success(),
+        "status {:?}, stderr {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        wait_for_capture(&capture),
+        "http://127.0.0.1:39123",
+        "the second start opens the running instance's port, not 3000 or --port"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn open_while_running_with_an_empty_or_malformed_port_keeps_the_already_running_error() {
+    let scratch = Scratch::new("second_open_bad_port");
+    let data = scratch.path().join("data");
+    let bin = scratch.path().join("bin");
+    fs::create_dir(&bin).expect("create bin dir");
+    fake_opener(&bin);
+    let capture = scratch.path().join("opened");
+    let mut lock = hold_lock(&data, b"");
+    for (iteration, content) in [b"".as_slice(), b"not-a-port", b"0", b"65536", b"80\n"]
+        .into_iter()
+        .enumerate()
+    {
+        rewrite_lock(&mut lock, content);
+        let out = Command::new(env!("CARGO_BIN_EXE_bradar"))
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--open")
+            .env("PATH", &bin)
+            .env("BRADAR_TEST_OPENED", &capture)
+            .output()
+            .expect("run bradar --open");
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{content:?} iteration {iteration}"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("bradar is already running with this data folder"),
+            "{content:?} iteration {iteration}: {stderr}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn without_open_a_second_start_keeps_the_already_running_error() {
+    let scratch = Scratch::new("second_no_open");
+    let data = scratch.path().join("data");
+    let _lock = hold_lock(&data, b"39123");
+    let out = Command::new(env!("CARGO_BIN_EXE_bradar"))
+        .arg("--data-dir")
+        .arg(&data)
+        .output()
+        .expect("run bradar");
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("bradar is already running with this data folder"),
+        "{stderr}"
+    );
 }

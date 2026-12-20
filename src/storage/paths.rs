@@ -12,7 +12,7 @@
 //! which would look like a first run.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 /// The app's folder name inside the OS per-user data directory.
@@ -23,8 +23,13 @@ const LEGACY_APP_DIR: &str = "btc_tracker";
 const VAULT_FILE: &str = "vault.age";
 /// The encrypted history database's file name (D16). SQLite sidecars are `history.db-*`.
 const DB_FILE: &str = "history.db";
-/// The single-instance lock file (D44): held locked for the whole life of the process.
+/// The single-instance lock file (D44): held locked for the whole life of the process. Emptied
+/// when the lock is taken, then holds the bound port for a second `--open` (D22).
 const LOCK_FILE: &str = ".lock";
+/// Read bound for the port in [`LOCK_FILE`] (D22, D44): a decimal port is 1–5 digits; a sixth
+/// byte means the text is longer than any port, so it is refused rather than cut down to a
+/// valid-looking prefix. The file is written by this app only.
+const MAX_LOCK_PORT_BYTES: u64 = 6;
 
 /// Every file location the app uses, all inside one data directory. Built once at startup and
 /// handed to the handlers through `AppState` — no path is a global constant any more.
@@ -211,7 +216,9 @@ impl std::fmt::Display for LockError {
 /// [`fs::File`] — an RAII guard: keep it alive for the whole process, and the OS releases it
 /// when the process ends, however it ends (crash and `kill -9` included), so no stale lock
 /// survives. Two instances on one folder would each run an engine writing the same
-/// `history.db` and overwrite each other's vault saves.
+/// `history.db` and overwrite each other's vault saves. The file is emptied as soon as the
+/// lock is taken, so a port written by an earlier run never survives; the running instance
+/// writes its bound port later with [`write_lock_port`] (D22).
 pub fn lock_data_dir(dir: &Path) -> Result<fs::File, LockError> {
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
@@ -222,10 +229,42 @@ pub fn lock_data_dir(dir: &Path) -> Result<fs::File, LockError> {
     }
     let file = options.open(dir.join(LOCK_FILE)).map_err(LockError::Io)?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => {
+            file.set_len(0).map_err(LockError::Io)?;
+            Ok(file)
+        }
         Err(fs::TryLockError::WouldBlock) => Err(LockError::Held),
         Err(fs::TryLockError::Error(e)) => Err(LockError::Io(e)),
     }
+}
+
+/// Write the bound `port` into the lock file this process holds (D22, D44), as plain decimal
+/// text — the port only (no newline, path, key or token) — so a second start with `--open`
+/// can find the running dashboard. Called once, after the listener is bound; until then the
+/// file is empty (a start still in progress looks malformed to a second start), and on a new
+/// lock [`lock_data_dir`] has already emptied any old value.
+pub fn write_lock_port(file: &mut fs::File, port: u16) -> io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
+    file.set_len(0)?;
+    file.write_all(port.to_string().as_bytes())
+}
+
+/// Read the port the running instance wrote into `<dir>/.lock` (D44), for a second start
+/// with `--open` (D22). At most [`MAX_LOCK_PORT_BYTES`] bytes are read; the text must be
+/// decimal digits for a port in `1..=65535` ([`crate::util::parse_port_text`], the `--port`
+/// rule). `Ok(None)` when the file is empty or malformed (still starting, or an older version
+/// wrote no port); an I/O error (such as a missing file) is returned.
+pub fn read_lock_port(dir: &Path) -> io::Result<Option<u16>> {
+    let file = fs::File::open(dir.join(LOCK_FILE))?;
+    let mut bytes = Vec::with_capacity(MAX_LOCK_PORT_BYTES as usize);
+    file.take(MAX_LOCK_PORT_BYTES).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 == MAX_LOCK_PORT_BYTES {
+        return Ok(None);
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return Ok(None);
+    };
+    Ok(crate::util::parse_port_text(text))
 }
 
 #[cfg(test)]

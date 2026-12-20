@@ -12,10 +12,11 @@ Both files live in one **data directory**, resolved once at startup and carried 
 - **Default:** `dirs::data_dir()` + `bradar` — macOS
   `~/Library/Application Support/bradar`, Linux `$XDG_DATA_HOME/bradar` or
   `~/.local/share/bradar`. `--data-dir <path>` overrides it (made absolute). Arg parsing is
-  a few dozen lines (`cli::parse_args`, `OsString`-based): `--data-dir`, `--port`, `-h`/`--help`
-  and `-V`/`--version`; unknown args or bad values → usage + exit 2, before anything touches the
-  disk. `--version` prints `bradar <version>` (`CARGO_PKG_VERSION`) and returns, like `--help`,
-  before the data directory is prepared.
+  a few dozen lines (`cli::parse_args`, `OsString`-based): `--data-dir`, `--port`, `--open`,
+  `-h`/`--help` and `-V`/`--version`; unknown args or bad values → usage + exit 2, before
+  anything touches the disk. `--version` prints `bradar <version>` (`CARGO_PKG_VERSION`) and
+  returns, like `--help`, before the data directory is prepared. `--open` opens the dashboard
+  in the browser after the listener is bound, or the running instance on this folder (below).
 - **Private:** `ensure_private_dir` creates it `0700` (`DirBuilderExt::mode`) or tightens a
   looser existing one to `0700` with a warning. Both files are `0600` on Unix. Startup prints
   the data dir path — paths only.
@@ -26,6 +27,19 @@ Both files live in one **data directory**, resolved once at startup and carried 
   startup: the app never starts on an empty new folder, which would look like a first run.
   `--data-dir` never triggers the move. The move is temporary: it goes once every
   existing folder has had a release to pass through it (D38).
+- **The lock and `--open` (D22, D44):** `<data-dir>/.lock` is the single-instance lock
+  (`paths::lock_data_dir`, `0600`). Taking it empties the file, so a port from an earlier run
+  never survives; after the listener is bound the running instance writes its port there
+  (`paths::write_lock_port`, decimal text only — no path, key or token). `--open` starts the
+  browser only after bind (`browser::open`: `open` on macOS, `xdg-open` on Linux, the loopback
+  URL as its only argument, never through a shell, in its own process group with null stdio,
+  reaped in the background — a terminal Ctrl-C stops B-Radar, not the browser; if the opener
+  cannot start, the first start keeps serving and prints the address, and a second start
+  reports it and exits non-zero). A second start with `--open`
+  that gets `LockError::Held` reads the port (`paths::read_lock_port`, bounded to 6 bytes,
+  validated by `util::parse_port_text`), opens `http://127.0.0.1:<port>` and exits 0; an empty
+  or malformed port (still starting, or an older version) keeps the "already running" error
+  and exit code. Without `--open`, a second start is unchanged.
 
 ### `vault.age` — config + DB key (D15, D23)
 
