@@ -104,6 +104,28 @@ pub async fn counts(
     Ok(Json(read_db(db, labels::store::counts).await?))
 }
 
+/// `GET /api/labels/sources` answer: the KYC source names already used in your labels.
+#[derive(Serialize)]
+pub struct Sources {
+    sources: Vec<String>,
+}
+
+/// `GET /api/labels/sources`: the distinct valid `#kyc:<name>` source names in your shown
+/// labels, lower-cased and sorted — for the label editor's suggestions. Read-only, through
+/// `read_db`; stores nothing and has no cap (D59).
+pub async fn sources(
+    State(state): State<Arc<AppState>>,
+    creds: Creds,
+) -> Result<Json<Sources>, AppError> {
+    let (_, db) = session_full(&state, &creds).ok_or_else(AppError::locked)?;
+    let list = read_db(db, |conn| {
+        let ix = labels::store::index(conn)?;
+        Ok(labels::source_names(&ix))
+    })
+    .await?;
+    Ok(Json(Sources { sources: list }))
+}
+
 /// `POST /api/labels` body.
 #[derive(Deserialize)]
 pub struct SaveBody {

@@ -29,7 +29,7 @@ use bitcoin::address::NetworkUnchecked;
 use bitcoin::bip32::Xpub;
 use bitcoin::{Address, Network, NetworkKind};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::str::FromStr;
 
@@ -406,11 +406,18 @@ impl LabelIndex {
 // ---------- origin tags (D40) ----------
 
 /// The tag that marks a coin's origin as **KYC**: bought or withdrawn where you proved who you
-/// are (an exchange, a broker), so someone can tie it to your name.
+/// are (an exchange, a broker), so someone can tie it to your name. A `#kyc:<name>` word names
+/// its source too (D67, [`origin_tags`]).
 pub const KYC_TAG: &str = "#kyc";
 
-/// The tag that marks a coin's origin as **non-KYC**: obtained without identity checks.
+/// The tag that marks a coin's origin as **non-KYC**: obtained without identity checks. It takes
+/// no source name.
 pub const NON_KYC_TAG: &str = "#nokyc";
+
+/// The longest KYC source name in a `#kyc:<name>` tag, in characters (names are ASCII): 32
+/// (D67 §1). A name is 1 to 32 ASCII letters, digits, `-` or `_` — long enough for a source's
+/// name, and short enough to keep the tag a small word inside the 255-character label.
+pub const MAX_SOURCE_NAME_CHARS: usize = 32;
 
 /// Whose label's tag decided a coin's origin (D40 order: the coin's own, its address's, its
 /// transaction's). Serialized `"coin"`, `"address"`, `"transaction"`.
@@ -431,7 +438,7 @@ pub enum OriginFrom {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
-    /// Tagged [`KYC_TAG`].
+    /// Tagged [`KYC_TAG`], plain or with a `#kyc:<name>` source (D67).
     Kyc,
     /// Tagged [`NON_KYC_TAG`].
     NonKyc,
@@ -439,22 +446,97 @@ pub enum Origin {
     Unknown,
 }
 
-/// The origin tag one label carries: a **whole word** (separated by spaces) equal to
-/// [`KYC_TAG`] or [`NON_KYC_TAG`], ignoring ASCII upper/lower case — `#KYC` counts, `#kycx` and
-/// `x#kyc` don't. `None` = neither tag; both = [`Origin::Unknown`] (the label contradicts
-/// itself, so it decides nothing — and stops inheritance, see [`LabelIndex::tagged_origin_from`]).
-pub fn origin_tag(label: &str) -> Option<Origin> {
-    let (mut kyc, mut non_kyc) = (false, false);
-    for word in label.split_whitespace() {
-        kyc |= word.eq_ignore_ascii_case(KYC_TAG);
-        non_kyc |= word.eq_ignore_ascii_case(NON_KYC_TAG);
+/// What one label's origin tags say (D40, D67): the origin they decide and the valid KYC source
+/// names, lower-cased and without duplicates.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct OriginTags {
+    /// The origin the tags decide; `None` = neither `#kyc` nor `#nokyc`.
+    pub origin: Option<Origin>,
+    /// The valid names of its `#kyc:<name>` words, lower-cased, in label order, without
+    /// duplicates. Empty for plain tags and invalid names.
+    pub sources: Vec<String>,
+}
+
+/// Validate a `#kyc:<name>` source name (D67 §1): 1 to [`MAX_SOURCE_NAME_CHARS`] ASCII letters,
+/// digits, `-` or `_`, lower-cased. `None` for anything else (an empty or over-long name,
+/// another character).
+pub fn source_name(raw: &str) -> Option<String> {
+    if raw.is_empty()
+        || raw.len() > MAX_SOURCE_NAME_CHARS
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
     }
-    match (kyc, non_kyc) {
+    Some(raw.to_ascii_lowercase())
+}
+
+/// Parse one label's origin tags (D40, D67) — the one rule. A whole word equal to `#kyc` or
+/// `#nokyc`, in any ASCII case, is that tag; a word that starts with `#kyc:` in any ASCII case
+/// is a KYC tag whose name counts only if it is valid ([`source_name`]): `#kyc:` alone, an
+/// over-long name or another character counts as plain `#kyc`. `#kycx` and `#nokyc:x` are not
+/// tags. Both kinds in one label give [`Origin::Unknown`], as before.
+pub fn origin_tags(label: &str) -> OriginTags {
+    let mut kyc = false;
+    let mut non_kyc = false;
+    let mut sources: Vec<String> = Vec::new();
+    for word in label.split_whitespace() {
+        if word.eq_ignore_ascii_case(NON_KYC_TAG) {
+            non_kyc = true;
+        } else if word.eq_ignore_ascii_case(KYC_TAG) {
+            kyc = true;
+        } else if let Some(raw) = kyc_name_raw(word) {
+            kyc = true;
+            if let Some(name) = source_name(raw)
+                && !sources.contains(&name)
+            {
+                sources.push(name);
+            }
+        }
+    }
+    let origin = match (kyc, non_kyc) {
         (true, false) => Some(Origin::Kyc),
         (false, true) => Some(Origin::NonKyc),
         (true, true) => Some(Origin::Unknown),
         (false, false) => None,
+    };
+    OriginTags { origin, sources }
+}
+
+/// The raw name after a word's `#kyc:` prefix (any ASCII case); `None` when the word doesn't
+/// start with it.
+fn kyc_name_raw(word: &str) -> Option<&str> {
+    let head = word.as_bytes().get(..5)?;
+    if !head.get(..4)?.eq_ignore_ascii_case(b"#kyc") || head.get(4) != Some(&b':') {
+        return None;
     }
+    word.get(5..)
+}
+
+/// The origin tag one label carries (D40, D67) — [`origin_tags`]'s origin: a **whole word**
+/// equal to [`KYC_TAG`] or [`NON_KYC_TAG`], or starting with `#kyc:` (a named KYC tag; an
+/// invalid name counts as plain `#kyc`), ignoring ASCII upper/lower case — `#KYC` counts,
+/// `#kycx` and `x#kyc` don't, and `#nokyc:x` is not a tag. `None` = no tag at all; both kinds =
+/// [`Origin::Unknown`] (the label contradicts itself, so it decides nothing — and stops
+/// inheritance, see [`LabelIndex::tagged_origin_from`]).
+pub fn origin_tag(label: &str) -> Option<Origin> {
+    origin_tags(label).origin
+}
+
+/// Every valid KYC source name in the shown labels of `ix` (transactions, addresses and
+/// coins), lower-cased, sorted and without duplicates — the label editor's suggestions.
+pub fn source_names(ix: &LabelIndex) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    for label in ix
+        .tx
+        .values()
+        .chain(ix.addr.values())
+        .chain(ix.output.values())
+    {
+        names.extend(origin_tags(label).sources);
+    }
+    names.into_iter().collect()
 }
 
 impl LabelIndex {

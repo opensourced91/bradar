@@ -276,7 +276,12 @@ hidden") and hides every editor. Every editor — Activity details, Coins, Recei
 counter, **Save label**, **Cancel**, and **Remove label** when a label exists; a button says
 **Add label** when the thing has no own label (an inherited one doesn't count), else **Edit
 label**. Receive never shows the saved text outside the opened editor (that screen faces the
-payer).
+payer). The editors also share the origin rules (D40, D67): **Origin** sets the label's tag;
+with KYC chosen an optional **Source** field edits one `#kyc:<name>` source name, suggests the
+names `GET /api/labels/sources` returns, follows a tag typed in the label, and is read-only
+listing them when the label names two or more (with a note to edit the label text). A refused
+name or a tag that doesn't fit shows a message by the field and is not written; the label's
+other words keep their order and spelling (`originOf`, `withOrigin`, `withSource`).
 
 **Search** (`q`): `labels::fold` = Unicode lowercase. Activity: `matching_txids` builds the
 candidate set from the matching labels (tx labels; output labels → their txid; address labels →
@@ -296,6 +301,7 @@ All session-gated; POSTs behind the Origin guard; `DefaultBodyLimit` 16 KiB exce
 | `GET /api/labels` | `{ total, transactions, coins, addresses }` (rows with a label). |
 | `POST /api/labels` `{type, ref, label}` | Set/remove one label; **400** type not `tx`/`output`/`addr` or bad ref; **404** not yours; one transaction; counts as activity; no passphrase. Answers `{ label }` (`null` = removed). |
 | `GET /api/labels/coins?q=` | `{ matches: ["txid:vout", …] }` — stored coins, and pending ones while Live. |
+| `GET /api/labels/sources` | `{ sources: ["…", …] }` — the distinct valid `#kyc:<name>` source names in your shown labels, lower-cased and sorted, for the label editor's suggestions. Read-only through `read_db`; stores nothing; no cap (D59). |
 | `GET /api/labels/forget-preview?wallet=<id>` | `{ transactions, labels }` that removing that wallet would delete (dry run). **400** no or unknown wallet. |
 | `POST /api/labels/export` `{passphrase, format: age\|jsonl}` | **400** for any other format. KDF slot: the passphrase must open the vault (**403**, throttled 1 s; **429** busy) → every row as BIP329 JSONL with the optional fields we know (`tx`: `height` only with ≥ 6 confirmations and only while Live, `time`, `fee`, `value` = net; `addr`: `keypath`, `heights`; `output`/`input`: `value`, `height`, `time`, `keypath`; `origin` = the stored one, else the owning wallet's abbreviated descriptor) → for `age`, encrypted to the same passphrase with age's scrypt recipient at 2^18. Built in a `Zeroizing` buffer, sent as the body: `Content-Type: application/octet-stream` (age) or `application/jsonl; charset=utf-8`, `Content-Disposition: attachment; filename="bradar-labels-YYYY-MM-DD.jsonl[.age]"`, `Cache-Control: no-store`. Nothing on disk. **409** if there are no labels. |
 | `POST /api/labels/import` (body = the file, ≤ 10 MiB → **413**) | Plain or age (by its header; passphrase in `x-labels-passphrase`, percent-encoded UTF-8; **400** if missing). Age: KDF slot, scrypt work factor capped at 2^18 (`set_max_work_factor`, checked before any scrypt work → **400**), wrong passphrase **403** (throttled), plaintext ≤ 10 MiB. Then `bip329::parse` (**400** with the line), `plan_import` (tie + compare: new / replace (old → new, first 50) / details (spendable or origin) / unchanged / ignored / shortened) and the rows to write go into the session as the one `PendingImport` (a fresh 64-hex token, 10 min). Nothing is written. |

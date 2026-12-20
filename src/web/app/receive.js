@@ -37,6 +37,8 @@
     $("recv-lbl-add").hidden = open;
     $("recv-lbl-add").textContent = d && d.label ? "Edit label" : "Add label";
     $("recv-lbl-edit").hidden = !open;
+    const list = $("recv-lbl-source-list");
+    if (list) list.innerHTML = sourceOptionsHTML(S.labelSources.names);
     // Like every label editor: a counter, and Remove only when there is a label — the button
     // never shows its text (this screen faces the payer).
     $("recv-lbl-remove").hidden = !(open && d.label);
@@ -112,6 +114,7 @@
     countReceiveLabel();
     showError("recv-lbl-error", "");
     renderReceive();
+    syncSource($("recv-lbl-input").value, "recv-lbl");
     $("recv-lbl-input").focus();
   }
   async function saveReceiveLabel(remove = false) {

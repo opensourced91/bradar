@@ -125,6 +125,8 @@
           dataHTML.indexOf('id="lbl-choose"') < dataHTML.indexOf('id="rescan-ask"'), "…holding the labels (export, import) and Rescan from scratch");
     eq($("lbl-stats").textContent, "142 labels on this device · 96 transactions · 31 coins · 15 addresses", "the counts line");
     check($("lbl-plain-warn").hidden && $("lbl-export").textContent === "Export labels…", "encrypted export by default, no warning");
+    check(dataHTML.includes("names of your sources") && dataHTML.indexOf("names of your sources") < dataHTML.indexOf('id="lbl-export"'),
+          "the plain-text export warning says the file contains the names of your sources");
     $("lbl-fmt-plain").dispatch("change"); await settle();
     check(!$("lbl-plain-warn").hidden && $("lbl-export").textContent === "Export plain-text labels…" && $("lbl-fmt-plain-l").className === "on",
           "plain text: the warning and the button say so");

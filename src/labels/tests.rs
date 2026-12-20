@@ -262,3 +262,134 @@ fn a_tagged_origin_follows_coin_then_address_then_transaction() {
     assert_eq!(back, [Origin::Kyc, Origin::NonKyc, Origin::Unknown]);
     assert!(serde_json::from_value::<Origin>(serde_json::json!("KYC")).is_err());
 }
+
+#[test]
+fn a_named_kyc_tag_counts_as_kyc_and_inherits() {
+    assert_eq!(origin_tag("Bitstamp #kyc:exchange-a"), Some(Origin::Kyc));
+    assert_eq!(origin_tag("#KYC:Exchange-A"), Some(Origin::Kyc));
+    let (tx, other) = ("aa".repeat(32), "dd".repeat(32));
+    let mut ix = LabelIndex::default();
+    ix.insert(
+        LabelType::Tx,
+        tx.clone(),
+        "Exchange withdrawal #kyc:exchange-a".into(),
+    );
+    // The transaction's named tag is inherited by every coin, unless a tagged label decides.
+    assert_eq!(ix.tagged_origin(&tx, 0, Some(RECV_0)), Some(Origin::Kyc));
+    ix.insert(LabelType::Addr, RECV_0.into(), "Savings".into());
+    assert_eq!(ix.tagged_origin(&tx, 0, Some(RECV_0)), Some(Origin::Kyc));
+    ix.insert(LabelType::Addr, RECV_0.into(), "Savings #nokyc".into());
+    assert_eq!(ix.tagged_origin(&tx, 0, Some(RECV_0)), Some(Origin::NonKyc));
+    ix.insert(LabelType::Output, outpoint_ref(&tx, 0), "#KYC:Own".into());
+    assert_eq!(ix.tagged_origin(&tx, 0, Some(RECV_0)), Some(Origin::Kyc));
+    assert_eq!(ix.tagged_origin(&tx, 1, Some(RECV_1)), Some(Origin::Kyc));
+    assert_eq!(ix.tagged_origin(&other, 0, None), None);
+}
+
+#[test]
+fn origin_tags_gives_the_origin_and_lower_cased_distinct_sources() {
+    let tags = origin_tags("Bitstamp #kyc:exchange-a");
+    assert_eq!(
+        (tags.origin, tags.sources),
+        (Some(Origin::Kyc), vec!["exchange-a".to_string()])
+    );
+    // Case doesn't matter; the name is lower-cased.
+    let tags = origin_tags("#KYC:Exchange-A");
+    assert_eq!(tags.origin, Some(Origin::Kyc));
+    assert_eq!(tags.sources, vec!["exchange-a".to_string()]);
+    // Two names, no duplicates; plain #kyc next to a named one adds nothing.
+    let tags = origin_tags("#kyc #kyc:alpha #KYC:Beta #kyc:ALPHA");
+    assert_eq!(tags.origin, Some(Origin::Kyc));
+    assert_eq!(tags.sources, vec!["alpha".to_string(), "beta".to_string()]);
+    let tags = origin_tags("#kyc:alpha #kyc");
+    assert_eq!(
+        (tags.origin, tags.sources),
+        (Some(Origin::Kyc), vec!["alpha".to_string()])
+    );
+    // Alongside #nokyc: unknown, with the name still parsed.
+    let tags = origin_tags("#kyc:exchange-a #nokyc");
+    assert_eq!(tags.origin, Some(Origin::Unknown));
+    assert_eq!(tags.sources, vec!["exchange-a".to_string()]);
+}
+
+#[test]
+fn an_invalid_source_name_counts_as_plain_kyc() {
+    assert_eq!(source_name("Exchange_A-1"), Some("exchange_a-1".into()));
+    assert_eq!(
+        source_name(&"a".repeat(MAX_SOURCE_NAME_CHARS)),
+        Some("a".repeat(MAX_SOURCE_NAME_CHARS))
+    );
+    let too_long_name = "a".repeat(MAX_SOURCE_NAME_CHARS + 1);
+    for bad in [
+        "",
+        too_long_name.as_str(),
+        "bad!",
+        "bad/name",
+        "échange",
+        "two words",
+    ] {
+        assert_eq!(source_name(bad), None, "{bad:?}");
+    }
+    let too_long = format!("#kyc:{too_long_name}");
+    let just_right = format!("#kyc:{}", "a".repeat(MAX_SOURCE_NAME_CHARS));
+    assert_eq!(
+        origin_tags(&just_right).sources,
+        vec!["a".repeat(MAX_SOURCE_NAME_CHARS)]
+    );
+    // An invalid name counts as plain #kyc, so a typo never hides a link.
+    for text in [
+        "#kyc:",
+        too_long.as_str(),
+        "#kyc:bad!",
+        "#kyc:bad/name",
+        "#kyc:échange",
+        "#kyc:a#kyc",
+        "#kyc:a#kyc-b",
+    ] {
+        let tags = origin_tags(text);
+        assert_eq!(tags.origin, Some(Origin::Kyc), "{text:?}");
+        assert!(tags.sources.is_empty(), "{text:?}: {:?}", tags.sources);
+    }
+    assert_eq!(origin_tag("#kyc #kyc:exchange-a"), Some(Origin::Kyc));
+    assert_eq!(origin_tag("#kyc:exchange-a #kyc"), Some(Origin::Kyc));
+    // Not tags: #kycx, #nokyc:x, a word inside another, a bare word.
+    for text in ["#kycx", "x#kyc:exchange-a", "#nokyc:x", "kyc:a"] {
+        assert_eq!(origin_tag(text), None, "{text:?}");
+    }
+    assert_eq!(
+        origin_tag("#kyc:exchange-a #nokyc"),
+        Some(Origin::Unknown),
+        "a named tag with #nokyc contradicts itself"
+    );
+}
+
+#[test]
+fn source_names_are_distinct_sorted_and_ignore_untagged_labels() {
+    let mut ix = LabelIndex::default();
+    ix.insert(
+        LabelType::Tx,
+        "aa".repeat(32),
+        "Rent #kyc:Exchange-B".into(),
+    );
+    ix.insert(
+        LabelType::Tx,
+        "bb".repeat(32),
+        "Salary #kyc:alpha #kyc:exchange-b".into(),
+    );
+    ix.insert(LabelType::Addr, RECV_0.into(), "Savings".into());
+    ix.insert(LabelType::Addr, RECV_1.into(), "Meetup #nokyc".into());
+    ix.insert(
+        LabelType::Output,
+        format!("{}:0", "cc".repeat(32)),
+        "#kyc:alpha".into(),
+    );
+    ix.insert(
+        LabelType::Output,
+        format!("{}:1", "cc".repeat(32)),
+        "#kyc:bad!".into(),
+    );
+    assert_eq!(
+        source_names(&ix),
+        vec!["alpha".to_string(), "exchange-b".to_string()]
+    );
+}

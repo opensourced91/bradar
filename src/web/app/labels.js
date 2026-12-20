@@ -24,6 +24,7 @@
   }
   // Labels changed: fresh details for what is open, row titles, coins, recent.
   async function afterLabelsChanged() {
+    S.labelSources = { names: null, loading: false }; // suggestions may name a new source
     const tx = S.tx;
     const ids = new Set(tx.open);
     if (tx.focus?.txid) ids.add(tx.focus.txid);
@@ -38,12 +39,42 @@
     await loadPortfolio();
   }
   function rerenderLabels() { refresh("activity", "coins"); }
+  // The KYC source names already used in your labels (/api/labels/sources), for the Source
+  // field's suggestions: asked once per label change, when KYC is shown; a failure leaves the
+  // field working without suggestions.
+  async function loadLabelSources() {
+    const L = S.labelSources;
+    if (L.names !== null || L.loading) return;
+    L.loading = true;
+    let names = [];
+    try {
+      const r = await api("/api/labels/sources");
+      if (r.status === 401) { goHome(); return; }
+      if (r.ok) {
+        const j = await r.json();
+        names = Array.isArray(j && j.sources) ? j.sources.filter(s => typeof s === "string") : [];
+      }
+    } catch (_) { /* the field works without suggestions */ }
+    finally { L.loading = false; }
+    if (L === S.labelSources) {
+      L.names = names;
+      fillSourceLists();
+    }
+  }
+  function fillSourceLists() {
+    const html = sourceOptionsHTML(S.labelSources.names);
+    for (const id of ["lbl-edit-source-list", "recv-lbl-source-list"]) {
+      const el = $(id);
+      if (el) el.innerHTML = html;
+    }
+  }
   // "Set origin: KYC" on a coin's note: the label editor of its transaction, in Activity, with
   // Origin preset to KYC — the normal editor, so nothing is saved until Save (and Cancel or
   // Escape drops it).
   function setOriginKyc(txid) {
     if (S.hide || !TXID.test(String(txid))) return;
     S.edit = { kind: "tx", ref: txid, preset: "kyc" };
+    loadLabelSources();
     const target = `#activity?tx=${txid}`;
     if (location.hash === target) { showTab("activity", false); showTxFocus(txid); } else location.hash = target;
   }
@@ -53,6 +84,7 @@
       S.edit = { kind: btn.dataset.kind, ref: btn.dataset.ref };
       rerenderLabels();
       $("lbl-edit-origin").value = originOf($("lbl-edit-input").value);
+      syncSource($("lbl-edit-input").value, "lbl-edit");
       $("lbl-edit-input").focus();
     } else if (act === "cancel") {
       S.edit = null;
@@ -64,23 +96,31 @@
     }
   }
   function onLabelInput(e) {
-    if (e.target && e.target.id === "lbl-edit-input") {
-      clampLabel(e.target);
-      $("lbl-edit-count").textContent = `${charCount(e.target.value)} / ${MAX_LABEL}`;
-      $("lbl-edit-origin").value = originOf(e.target.value); // a typed tag shows in the selector
+    const t = e.target;
+    if (!t) return;
+    if (t.id === "lbl-edit-input") {
+      clampLabel(t);
+      $("lbl-edit-count").textContent = `${charCount(t.value)} / ${MAX_LABEL}`;
+      $("lbl-edit-origin").value = originOf(t.value); // a typed tag shows in the selector
+      syncSource(t.value, "lbl-edit");
+    } else if (t.id === "lbl-edit-source") {
+      onSourceInput(t, "lbl-edit");
     }
   }
   // The Origin selector rewrites the tag in the label field (`input`), or says why it can't.
   function applyOrigin(select, input, count, errorId) {
+    const prefix = select.id.replace(/-origin$/, "");
     const next = withOrigin(input.value, select.value);
     if (charCount(next) > MAX_LABEL) {
       showError(errorId, `No room for the tag: shorten the label first (${MAX_LABEL} characters at most).`);
       select.value = originOf(input.value);
+      syncSource(input.value, prefix);
       return;
     }
     showError(errorId, "");
     input.value = next;
     count.textContent = `${charCount(next)} / ${MAX_LABEL}`;
+    syncSource(next, prefix);
   }
   function onOriginChange(e) {
     if (e.target && e.target.id === "lbl-edit-origin") {

@@ -42,7 +42,7 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `receive.rs` — `receive_address`, `receive_qr`.
 - `privacy.rs` — `privacy_report`, `coin_history`.
 - `lightning.rs` — `lightning_status`, `lightning_accounts` (payments: the Activity feed).
-- `labels.rs` — `save`, `search_coins`, `export`, `import_preview`, `import_confirm`;
+- `labels.rs` — `save`, `search_coins`, `sources`, `export`, `import_preview`, `import_confirm`;
   `PendingImport`. Tests: `labels/tests.rs`.
 
 ## `src/storage/` — data at rest
@@ -99,7 +99,7 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 ## `src/labels/` — your labels (D34)
 
 - `mod.rs` — the pure part: `LabelType`, `sanitize`, `normalize_ref`, `LabelIndex`, `Origin`,
-  `fold`.
+  `OriginTags`, `origin_tag`, `origin_tags`, `source_name`, `source_names`, `fold`.
 - `store.rs` — the `labels` table: `save`, `import`, `export`, `index`, `LabelPurge`.
 - `bip329.rs` — the file format: `parse`, `ExportRecord`, `MAX_IMPORT_LINES`.
 - Tests: `labels/tests.rs`, `store/tests.rs`, `bip329/tests.rs`.

@@ -194,6 +194,7 @@ const GATED_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/labels"),
     ("POST", "/api/labels"),
     ("GET", "/api/labels/coins"),
+    ("GET", "/api/labels/sources"),
     ("GET", "/api/labels/forget-preview"),
     ("POST", "/api/labels/export"),
     ("POST", "/api/labels/import"),
@@ -410,6 +411,7 @@ pub(super) fn router(state: Arc<AppState>, loopback: Arc<Loopback>) -> Router {
             "/api/labels/coins",
             get(server::routes::labels::search_coins),
         )
+        .route("/api/labels/sources", get(server::routes::labels::sources))
         .route(
             "/api/labels/forget-preview",
             get(server::routes::labels::forget_preview),

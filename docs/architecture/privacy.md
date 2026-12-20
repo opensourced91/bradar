@@ -181,10 +181,15 @@ KYC coin (this one included) — the page's *Linked to KYC* filter; `key_visible
 `spent_from` · `revealed_by_next_spend` · `null` (D66) — a fact about the coin, not part of
 `level`.
 
-**Origin tags.** `labels::origin_tag`: the words `#kyc` / `#nokyc` (split on whitespace, ASCII
-case-insensitive; both = unknown). `LabelIndex::tagged_origin`: the coin's own label, then its
-address's, then its tx's — the first label carrying a tag decides (`tagged_origin_from` also says
-which, `OriginFrom`). `HistoryIndex::coin_origin`
+**Origin tags.** `labels::origin_tags`: the one parser for a label's origin tags (D40, D67) —
+whole words `#kyc` / `#nokyc` and `#kyc:<name>` (split on whitespace, ASCII case-insensitive;
+both kinds = unknown). A `#kyc:<name>` word names a KYC source: 1 to `MAX_SOURCE_NAME_CHARS`
+ASCII letters, digits, `-` or `_`, lower-cased and without duplicates; an invalid name counts as
+plain `#kyc`. `origin_tag` reads only the origin; `source_names` collects the distinct valid
+names in a label index, sorted, for `GET /api/labels/sources`.
+`LabelIndex::tagged_origin`: the coin's own label, then its address's, then its tx's — the first
+label carrying a tag decides (`tagged_origin_from` also says which, `OriginFrom`).
+`HistoryIndex::coin_origin`
 adds the last step: no tag → the owning wallet's default (`Wallet.origin`, Settings → Wallets) →
 else unknown; a tag always wins, a both-tags label (unknown) included. Every user of an origin
 goes through it: the KYC link note, `kyc_linked`, and the detail's `history::load_index`, which reads

@@ -322,8 +322,8 @@ The date is today's in UTC. The app writes nothing to disk: the download is the 
 
 > [!WARNING]
 > **Anyone who gets a plain-text export can read it.** It lists your transactions, addresses and
-> amounts with your labels — enough to link them to you. Delete it once you've imported it
-> elsewhere.
+> amounts with your labels, including the names of your sources — enough to link them to you.
+> Delete it once you've imported it elsewhere.
 
 **Import** reads a BIP329 file from this app, Sparrow or another wallet, plain or encrypted
 (`.age`, with any passphrase — the page asks for it, then **Open file**). Click **Import
