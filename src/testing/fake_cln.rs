@@ -881,12 +881,12 @@ impl Ledger {
                 120_000_000,
                 100,
             ),
-            // Local force close: the close debit on the channel. The commitment transaction d9
-            // creates our delayed main output (d9:0) and our HTLC-timeout output (d9:1). The
-            // main output is swept by da; the HTLC-timeout transaction dc creates a time-locked
-            // output (dc:0) swept by a third transaction dd. Each spent output's credit is
-            // written when it is spent, right before its debit, with the creating
-            // transaction's height.
+            // Local force close: the close debits the whole 120,000-sat balance on the channel.
+            // The commitment transaction d9 creates our 100,000-sat delayed main output (d9:0)
+            // and our 20,000-sat HTLC-timeout output (d9:1). The main output is swept by da; the
+            // HTLC-timeout transaction dc creates a time-locked output (dc:0) swept by a third
+            // transaction dd. Each spent output's credit is written when it is spent, right
+            // before its debit, with the creating transaction's height.
             chain_move_json(
                 5,
                 &channel_id(0xd8, 0),
@@ -903,24 +903,24 @@ impl Ledger {
                 6,
                 "wallet",
                 "deposit",
-                120_000_000,
+                100_000_000,
                 0,
                 now.saturating_sub(9 * d),
                 &outpoint(0xda, 0),
                 None,
-                120_000_000,
+                100_000_000,
                 113,
             ),
             chain_move_json(
                 7,
                 &channel_id(0xd8, 0),
                 "delayed_to_us",
-                120_000_000,
+                100_000_000,
                 0,
                 now.saturating_sub(9 * d).saturating_add(1),
                 &outpoint(0xd9, 0),
                 None,
-                120_000_000,
+                100_000_000,
                 110,
             ),
             chain_move_json(
@@ -928,11 +928,11 @@ impl Ledger {
                 &channel_id(0xd8, 0),
                 "to_wallet",
                 0,
-                120_000_000,
+                100_000_000,
                 now.saturating_sub(9 * d).saturating_add(2),
                 &outpoint(0xd9, 0),
                 Some(&txid(0xda)),
-                120_000_000,
+                100_000_000,
                 113,
             ),
             // First stage of the HTLC timeout: dc spends the commitment's HTLC output (d9:1).
@@ -997,9 +997,23 @@ impl Ledger {
                 20_000_000,
                 118,
             ),
-            // Cooperative close: close and the peer's output (a gap at 18 comes later).
+            // Cooperative close: our 400,000-sat output of the close transaction goes to the
+            // wallet as a deposit (listed just before channel_close, as the release test shows),
+            // then the close debit, then the peer's output.
             chain_move_json(
                 14,
+                "wallet",
+                "deposit",
+                400_000_000,
+                0,
+                now.saturating_sub(8 * d).saturating_sub(60),
+                &outpoint(0xa8, 0),
+                None,
+                400_000_000,
+                120,
+            ),
+            chain_move_json(
+                15,
                 &channel_id(0xa7, 1),
                 "channel_close",
                 0,
@@ -1011,7 +1025,7 @@ impl Ledger {
                 120,
             ),
             chain_move_json(
-                15,
+                16,
                 "external",
                 "to_them",
                 100_000_000,
@@ -1022,9 +1036,10 @@ impl Ledger {
                 100_000_000,
                 120,
             ),
-            // Pending force close: close and the unspent delayed output.
+            // Pending force close: the channel_close only. Core Lightning writes delayed_to_us
+            // only once the output is spent, so an outstanding one never exists.
             chain_move_json(
-                16,
+                17,
                 &channel_id(0xe5, 0),
                 "channel_close",
                 0,
@@ -1033,18 +1048,6 @@ impl Ledger {
                 &outpoint(0xe5, 0),
                 Some(&txid(0xe6)),
                 300_000_000,
-                130,
-            ),
-            chain_move_json(
-                17,
-                &channel_id(0xe5, 0),
-                "delayed_to_us",
-                120_000_000,
-                0,
-                now.saturating_sub(2 * d).saturating_add(60),
-                &outpoint(0xe6, 0),
-                None,
-                120_000_000,
                 130,
             ),
             // A wallet spend of the original deposit (a gap at 18).
@@ -2152,14 +2155,33 @@ mod tests {
             })
         );
         let e5 = channel_id(0xe5, 0);
-        let delayed = moves
+        assert!(
+            moves
+                .iter()
+                .any(|m| m["account_id"].as_str() == Some(e5.as_str())
+                    && m["primary_tag"] == "channel_close"),
+            "the pending force close's channel_close"
+        );
+        assert!(
+            moves
+                .iter()
+                .filter(|m| m["account_id"].as_str() == Some(e5.as_str()))
+                .all(|m| m["primary_tag"] != "delayed_to_us"),
+            "no outstanding delayed_to_us"
+        );
+        let delayed: Vec<&Value> = moves
             .iter()
-            .find(|m| {
-                m["primary_tag"] == "delayed_to_us" && m["account_id"].as_str() == Some(e5.as_str())
-            })
-            .expect("delayed output");
-        assert_eq!(delayed["account_id"], e5);
-        assert!(delayed.get("spending_txid").is_none(), "still unspent");
+            .filter(|m| m["primary_tag"] == "delayed_to_us")
+            .collect();
+        assert!(!delayed.is_empty(), "a delayed_to_us credit");
+        for credit in delayed {
+            assert!(
+                moves.iter().any(|s| s["account_id"] == credit["account_id"]
+                    && s["utxo"] == credit["utxo"]
+                    && s.get("spending_txid").is_some()),
+                "unspent delayed_to_us: {credit}"
+            );
+        }
         assert!(moves.iter().all(|m| m["extra_tags"].is_array()));
 
         // Sweeps: each is a channel-account debit of the spent output, after the credit of
@@ -2248,6 +2270,67 @@ mod tests {
     }
 
     #[test]
+    fn cooperative_close_pays_the_wallet() {
+        let l = Ledger::demo_at(DEMO_NOW);
+        let mut saw = false;
+        for c in l
+            .closed_channels
+            .iter()
+            .filter(|c| c["close_cause"] == "user")
+        {
+            saw = true;
+            let close = l
+                .chain_moves
+                .iter()
+                .find(|m| m["account_id"] == c["channel_id"] && m["primary_tag"] == "channel_close")
+                .expect("close");
+            let close_tx = close["spending_txid"].as_str().expect("close tx");
+            assert!(
+                l.chain_moves.iter().any(|m| {
+                    m["account_id"] == "wallet"
+                        && m["primary_tag"] == "deposit"
+                        && m["utxo"].as_str().is_some_and(|u| u.starts_with(close_tx))
+                }),
+                "{close}"
+            );
+        }
+        assert!(saw, "a cooperative close");
+    }
+
+    #[test]
+    fn force_close_pays_back_no_more_than_the_close() {
+        let l = Ledger::demo_at(DEMO_NOW);
+        let mut saw = false;
+        for c in &l.closed_channels {
+            let moves: Vec<&Value> = l
+                .chain_moves
+                .iter()
+                .filter(|m| m["account_id"] == c["channel_id"])
+                .collect();
+            let close = moves
+                .iter()
+                .find(|m| m["primary_tag"] == "channel_close")
+                .expect("close");
+            saw = true;
+            // `htlc_tx` is left out: it is the same money as `htlc_timeout`, one transaction
+            // later.
+            let back: u64 = moves
+                .iter()
+                .filter(|m| {
+                    m["primary_tag"] == "delayed_to_us"
+                        || (m["primary_tag"] == "htlc_timeout" && m.get("spending_txid").is_none())
+                })
+                .filter_map(|m| m["credit_msat"].as_u64())
+                .sum();
+            assert!(
+                back <= close["debit_msat"].as_u64().expect("debit"),
+                "{back}: {close}"
+            );
+        }
+        assert!(saw, "a closed channel");
+    }
+
+    #[test]
     fn htlc_timeout_output_is_swept_by_a_second_transaction() {
         let l = Ledger::demo_at(DEMO_NOW);
         let mut saw = false;
@@ -2285,6 +2368,37 @@ mod tests {
             assert_eq!(l.chain_moves[i - 1]["utxo"], debit["utxo"], "{debit}");
         }
         assert!(saw, "a sweep debit");
+    }
+
+    #[test]
+    fn delayed_credit_is_always_spent() {
+        let l = Ledger::demo_at(DEMO_NOW);
+        let mut saw = false;
+        for m in l
+            .chain_moves
+            .iter()
+            .filter(|m| m["primary_tag"] == "delayed_to_us")
+        {
+            saw = true;
+            assert!(
+                l.chain_moves.iter().any(|s| {
+                    s["account_id"] == m["account_id"]
+                        && s["utxo"] == m["utxo"]
+                        && s.get("spending_txid").is_some()
+                }),
+                "{m}"
+            );
+        }
+        assert!(saw, "a delayed_to_us credit");
+        // The pending force close has not spent its output yet, so it has no delayed_to_us.
+        let pending = channel_id(0xe5, 0);
+        assert!(
+            l.chain_moves
+                .iter()
+                .filter(|m| m["account_id"].as_str() == Some(pending.as_str()))
+                .all(|m| m["primary_tag"] != "delayed_to_us"),
+            "a pending force close has no delayed_to_us"
+        );
     }
 
     #[test]
