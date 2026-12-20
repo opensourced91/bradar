@@ -73,6 +73,18 @@ Dashboard: http://127.0.0.1:3000  (Ctrl-C to stop)
 Open **http://127.0.0.1:3000** in your browser. Only this machine can reach it. Press
 **Ctrl-C** to stop the app.
 
+To open the dashboard in your browser once the server is listening, start with `--open`:
+
+```sh
+cargo run --release -- --open
+```
+
+Without `--open` no browser is opened. With B-Radar already running on the same data folder,
+`--open` (and the same `--data-dir`, if you use one) prints the running dashboard's address —
+whatever port it uses — opens it in the browser, and exits successfully. If no browser can be
+opened, the app keeps running and the terminal prints its address
+(`Dashboard: http://127.0.0.1:<port>`) to open yourself.
+
 > [!TIP]
 > Keep the terminal visible if you like: background sync prints short lines such as
 > `live: caught up — …`, `live: 2 address(es) changed`, `live: offline — retrying in …`.
@@ -98,7 +110,8 @@ its persistent data:
 
 The app creates the folder on first start, readable by your user only (`0700`; the files are
 `0600`). If the folder was ever opened up to others, the app tightens it and prints a warning.
-The folder also holds a `.lock` file (the single-instance lock; leave it in place). While the
+The folder also holds a `.lock` file: while the app runs it holds the single-instance lock and
+the dashboard's port (so `--open` can find the running one); leave it in place. While the
 app runs, SQLite's `history.db-*` sidecars can appear next to the database, and, for the moment
 of a vault save, a `vault.age.tmp`. Don't treat these as separate backups: the
 [backup checklist](maintenance.md#backup-and-restore) names the files to keep, and a full backup is the whole
@@ -117,6 +130,9 @@ there, shows the Setup page.
 cargo run --release -- --data-dir /path/to/folder
 ```
 
+To see which version you have, run `cargo run --release -- --version` (`-V`): it prints
+`bradar <version>` and doesn't read or create the data directory.
+
 ### Choosing the port
 
 The dashboard listens on port **3000**. Pick another with `--port` (1 to 65535; `0` is
@@ -128,17 +144,21 @@ cargo run --release -- --data-dir /path/to/test-folder --port 3999
 
 Only the port changes: the app always listens on `127.0.0.1`. Open it with that port —
 `http://localhost:3999` works too. Any other host name or port is refused (HTTP 403).
+`--open` opens the chosen port's address (`http://127.0.0.1:<port>`).
 
 <details>
 <summary><b>All command-line options</b> (<code>--help</code>)</summary>
 
 ```
-usage: bradar [--data-dir <path>] [--port <n>]
+usage: bradar [--data-dir <path>] [--port <n>] [--open]
 
   --data-dir <path>  keep vault.age and history.db in <path> instead of the default
                      per-user data directory
   --port <n>         serve the dashboard on http://127.0.0.1:<n> (1-65535, default 3000);
                      the address is always 127.0.0.1 (this machine only)
+  --open             open the dashboard in the browser once it is ready (with B-Radar
+                     already running on this data folder, open that one)
+  -V, --version      show the version
   -h, --help         show this help
 ```
 

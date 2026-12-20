@@ -21,6 +21,19 @@ pub fn is_txid(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// A port as decimal text: digits only (no sign, spaces or other bytes), in `1..=65535`. The
+/// one rule for `--port` (`cli::parse_port`) and for the port the running instance writes in
+/// its lock file (`storage::paths::read_lock_port`, D22, D44).
+pub fn parse_port_text(text: &str) -> Option<u16> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match text.parse::<u16>() {
+        Ok(0) | Err(_) => None, // 0, or above 65535
+        Ok(port) => Some(port),
+    }
+}
+
 /// Test support: a uniquely named scratch path under the OS temp dir, deleted when the guard is
 /// **dropped** — so a test that fails half-way (an `assert!` or `unwrap` panics, unwinding the
 /// stack) still cleans up, which a `remove_file` on the test's last line never did.

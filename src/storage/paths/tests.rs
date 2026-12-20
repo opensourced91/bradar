@@ -125,3 +125,56 @@ fn one_lock_per_data_folder() {
     assert_eq!(mode(&a.join(LOCK_FILE)), 0o600);
     drop((again, other));
 }
+
+// D22/D44: the running instance's port lives in the lock file for a second `--open`.
+#[test]
+fn lock_file_records_the_port_and_a_new_lock_empties_it() {
+    let dir = scratch("port_write");
+    let mut lock = lock_data_dir(&dir).unwrap();
+    assert_eq!(read_lock_port(&dir).unwrap(), None); // empty right after taking the lock
+    write_lock_port(&mut lock, 3999).unwrap();
+    assert_eq!(read_lock_port(&dir).unwrap(), Some(3999));
+    write_lock_port(&mut lock, 65535).unwrap(); // replaces the whole text: no leftover digits
+    assert_eq!(read_lock_port(&dir).unwrap(), Some(65535));
+    drop(lock);
+    // A new lock starts empty: the old port never survives.
+    let _new_lock = lock_data_dir(&dir).unwrap();
+    assert_eq!(read_lock_port(&dir).unwrap(), None);
+    assert_eq!(fs::read(dir.join(LOCK_FILE)).unwrap(), b"");
+}
+
+#[test]
+fn lock_port_rejects_empty_malformed_zero_and_out_of_range() {
+    let dir = scratch("port_bad");
+    let _lock = lock_data_dir(&dir).unwrap();
+    for bad in [
+        "",
+        "abc",
+        "-1",
+        "+80",
+        " 80",
+        "80 ",
+        "80\n",
+        "0",
+        "00",
+        "65536",
+        "99999",
+        "123456",
+        "00000080",
+        &"9".repeat(1024),
+    ] {
+        fs::write(dir.join(LOCK_FILE), bad).unwrap();
+        assert_eq!(read_lock_port(&dir).unwrap(), None, "{bad:?}");
+    }
+    for good in ["1", "80", "3000", "65535", "080"] {
+        fs::write(dir.join(LOCK_FILE), good).unwrap();
+        let expected = good.parse::<u16>().unwrap();
+        assert_eq!(read_lock_port(&dir).unwrap(), Some(expected), "{good:?}");
+    }
+}
+
+#[test]
+fn reading_a_missing_lock_file_is_an_io_error() {
+    let dir = scratch("port_missing");
+    assert!(read_lock_port(&dir).is_err());
+}

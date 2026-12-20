@@ -7,10 +7,11 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 
 ## `src/` (the root)
 
-- `main.rs` — startup only: command line → data directory → `server::router` → `server::serve` on loopback.
-- `cli.rs` — `parse_args` → `Cli`, `Options`; `DEFAULT_PORT`, `USAGE`.
-- `util.rs` — `locked` (poison-tolerant `Mutex` lock), `is_txid`; test-only `TempPath`.
-- Tests: `cli/tests.rs`, `util/tests.rs`.
+- `main.rs` — startup only: command line → data directory → lock → `server::router` → `server::serve` on loopback; `--open` after bind or for a running instance.
+- `cli.rs` — `parse_args` → `Cli`, `Options`; `DEFAULT_PORT`, `USAGE`, `VERSION`.
+- `browser.rs` — `open` (the `--open` browser opener: `open`/`xdg-open`, own process group, reaped off the server path), `opener_command`.
+- `util.rs` — `locked` (poison-tolerant `Mutex` lock), `is_txid`, `parse_port_text`; test-only `TempPath`.
+- Tests: `cli/tests.rs`, `browser/tests.rs`, `util/tests.rs`.
 
 ## `src/server/` — the HTTP layer
 
@@ -56,7 +57,8 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `access.rs` — passphrase → data: `create`, `open`, `save_config`, `change_passphrase`,
   `AccessError`.
 - `paths.rs` — `Paths`, `default_base`, `move_legacy_dir` (`DirMove`, `MoveError`),
-  `ensure_private_dir`, `lock_data_dir`.
+  `ensure_private_dir`, `lock_data_dir`, `write_lock_port`, `read_lock_port`,
+  `MAX_LOCK_PORT_BYTES`.
 - `ownership.rs` — `forgotten_ids`, `reconcile`, `align_chains`.
 - Tests: `<file>/tests.rs` beside each; `store/fixture_tests.rs` opens
   `tests/vectors/history_v9_sqlcipher.db` and `vault/tests.rs` opens
@@ -185,6 +187,10 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 
 - `tests/page/page_test.js` — the page harness (one command); `harness.js` the DOM stand-in
   and `boot`; `fixtures/` the captured answers.
+- `tests/cli.rs` — start-up tests against the built binary: `--version` touches no data folder;
+  `--open` with a missing opener, a second start printing and opening the lock file's port (even
+  when the opener exits with an error), no browser on a start without `--open`, and today's
+  already-running error without `--open` or with an empty/malformed port.
 - `tests/page/sections/` — the checks by area: `01-tabs.js`, `02-settings-and-inputs.js`,
   `03-labels.js`, `04-audit-fixes.js`, `05-privacy-findings.js`, `06-coin-privacy.js`,
   `07-privacy-tab.js`, `08-coin-history.js`, `09-fingerprint.js`, `10-lightning.js`,

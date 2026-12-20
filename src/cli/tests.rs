@@ -5,9 +5,14 @@ fn args(list: &[&str]) -> Vec<OsString> {
 }
 
 fn run(data_dir: Option<&str>, port: u16) -> Result<Cli, String> {
+    run_open(data_dir, port, false)
+}
+
+fn run_open(data_dir: Option<&str>, port: u16, open: bool) -> Result<Cli, String> {
     Ok(Cli::Run(Options {
         data_dir: data_dir.map(PathBuf::from),
         port,
+        open,
     }))
 }
 
@@ -37,6 +42,43 @@ fn parse_args_reads_the_port_alone_or_with_data_dir() {
         parse_args(args(&["--data-dir", "/d", "--port", "65535"])),
         run(Some("/d"), 65535)
     );
+}
+
+#[test]
+fn parse_args_reads_version() {
+    assert_eq!(parse_args(args(&["--version"])), Ok(Cli::Version));
+    assert_eq!(parse_args(args(&["-V"])), Ok(Cli::Version));
+    assert_eq!(
+        parse_args(args(&["--data-dir", "/d", "--port", "3999", "--version"])),
+        Ok(Cli::Version)
+    );
+    // Like --help, it answers at once: later arguments are not read.
+    assert_eq!(
+        parse_args(args(&["--version", "--bogus"])),
+        Ok(Cli::Version)
+    );
+    assert_eq!(
+        parse_args(args(&["--version", "--version"])),
+        Ok(Cli::Version)
+    );
+    assert!(parse_args(args(&["--bogus", "--version"])).is_err());
+}
+
+#[test]
+fn parse_args_reads_open_and_rejects_it_twice() {
+    assert_eq!(
+        parse_args(args(&["--open"])),
+        run_open(None, DEFAULT_PORT, true)
+    );
+    assert_eq!(
+        parse_args(args(&["--port", "1", "--open", "--data-dir", "/d"])),
+        run_open(Some("/d"), 1, true)
+    );
+    assert_eq!(parse_args(args(&["--open", "--version"])), Ok(Cli::Version));
+    assert_eq!(parse_args(args(&["--version", "--open"])), Ok(Cli::Version));
+    let err = parse_args(args(&["--open", "--open"])).unwrap_err();
+    assert!(err.contains("--open"), "{err}");
+    assert!(parse_args(args(&["--open", "--open", "--port", "1"])).is_err());
 }
 
 #[test]
