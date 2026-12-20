@@ -1,5 +1,5 @@
 # D40 — Per-coin privacy: notes, links an observer would make, origin tags in labels, an endpoint of its own
-Status: Accepted · Date: 2026-11-11 · Revised by D41, D52 · Supersedes —
+Status: Accepted · Date: 2026-11-11 · Revised by D41, D52, D67 · Supersedes —
 
 ## Context
 
@@ -97,3 +97,9 @@ group names, diagram and advice are out of scope for this decision.
   when **every** payment of the chain paid a whole-number fee rate — *a sign of software paying
   automatically*, worded without names (an unknown rate is not whole). The Caution still starts at
   3 payments.
+- **2026-12-19 — D67 adds named sources.** A tag can name its source (`#kyc:<name>`). A tagged
+  transaction that spends your coins **and has an output that isn't yours** is a deposit, unless it
+  is a coinjoin: it links the coins spent, and its change inherits the transaction's tag only when
+  the transaction has exactly two outputs. This holds for plain `#kyc` and existing labels too. A
+  tag on the coin or its address still decides, and a transaction that pays only yourself keeps the
+  inheritance above.

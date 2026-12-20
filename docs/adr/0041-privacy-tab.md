@@ -1,5 +1,5 @@
 # D41 — Privacy tab: groups named by their oldest coin, why coins are linked, advice as data, one endpoint
-Status: Accepted · Date: 2026-11-11 · Revised by D52 · Supersedes —
+Status: Accepted · Date: 2026-11-11 · Revised by D52, D67 · Supersedes —
 
 ## Context
 
@@ -90,3 +90,9 @@ page's job (D37), so `src/privacy` is unchanged for this. And a card tagged *KYC
 show no KYC coin — it was spent: each group gains `kyc_spent_only` / `non_kyc_spent_only` (pure,
 in `groups::build`), and the card says *Linked to a coin you marked KYC and already spent.*; the
 summary's Exposed line says which side is spent.
+
+**2026-12-19 — D67 adds KYC sources.** The tab gets a section, *Who knows what*, after *What you
+can do*: one row for all sources together, then one per source. A source is linked to every coin
+of a group in which it directly knows at least one coin, so the groups and the links that explain
+them stay the ones decided here. The advice gets one new item, *Keep each source's coins apart*
+(Caution).
