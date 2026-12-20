@@ -91,10 +91,6 @@ impl App {
         }
     }
 
-    fn wait_stdout(&self, needle: &str) -> String {
-        wait_for_line(&self.stdout, needle, "stdout")
-    }
-
     fn wait_stderr(&self, needle: &str) -> String {
         wait_for_line(&self.stderr, needle, "stderr")
     }
@@ -147,12 +143,78 @@ fn wait_for_line(lines: &Receiver<String>, needle: &str, stream: &str) -> String
     }
 }
 
+/// All lines on a stream once it ends, bounded by the same 20-second limit as `wait_for_line`.
+fn lines_until_end(lines: &Receiver<String>) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut seen = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match lines.recv_timeout(left) {
+            Ok(line) => seen.push(line),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return seen,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("timed out waiting for a stream to end; saw {seen:?}");
+            }
+        }
+    }
+}
+
 /// A free loopback port for a test server, never 3000.
 fn free_port() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
     let port = listener.local_addr().expect("local address").port();
     assert_ne!(port, 3000);
     port
+}
+
+/// Start a `bradar` server on a free port. Another socket can take the port between `free_port`
+/// closing its listener and the app binding it; when the app ends with "could not bind", try
+/// again on another free port, a bounded number of times, and fail at once on any other error.
+/// Returns the app, the port it bound and its `Dashboard:` line.
+fn start_on_free_port(data_dir: &Path, open: bool, path_env: OsString) -> (App, u16, String) {
+    const ATTEMPTS: u32 = 10;
+    let mut last_stderr = Vec::new();
+    for _ in 0..ATTEMPTS {
+        let port = free_port();
+        let app = App::start(data_dir, port, open, path_env.clone());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut stdout = Vec::new();
+        let mut dashboard = None;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match app.stdout.recv_timeout(left) {
+                Ok(line) => {
+                    let found = line.contains("Dashboard: ");
+                    stdout.push(line.clone());
+                    if found {
+                        dashboard = Some(line);
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!(
+                        "timed out waiting for stdout to contain \"Dashboard: \"; saw {stdout:?}"
+                    );
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        if let Some(line) = dashboard {
+            return (app, port, line);
+        }
+        // The app ended before serving; stderr says why.
+        last_stderr = lines_until_end(&app.stderr);
+        if !last_stderr
+            .iter()
+            .any(|line| line.contains("could not bind"))
+        {
+            panic!(
+                "bradar exited before serving on port {port}: stderr {last_stderr:?}, stdout \
+                 {stdout:?}"
+            );
+        }
+    }
+    panic!("no free port after {ATTEMPTS} tries; last stderr: {last_stderr:?}");
 }
 
 #[cfg(unix)]
@@ -222,10 +284,12 @@ fn without_a_browser_opener_the_app_keeps_running_and_prints_the_address() {
     let data = scratch.path().join("data");
     let empty_bin = scratch.path().join("bin");
     fs::create_dir(&empty_bin).expect("create empty bin dir");
-    let port = free_port();
-    let mut app = App::start(&data, port, true, empty_bin.into_os_string());
+    let (mut app, port, dashboard) = start_on_free_port(&data, true, empty_bin.into_os_string());
     let url = format!("http://127.0.0.1:{port}");
-    let dashboard = app.wait_stdout(&format!("Dashboard: {url}"));
+    assert!(
+        dashboard.contains(&format!("Dashboard: {url}")),
+        "{dashboard}"
+    );
     assert!(dashboard.contains("(Ctrl-C to stop)"), "{dashboard}");
     let error = app.wait_stderr("could not open the browser");
     assert!(error.contains(&url), "{error}");
@@ -389,9 +453,7 @@ fn without_open_the_first_start_never_tries_a_browser() {
     // No opener on PATH: an attempt would print "could not open the browser" before serving.
     let empty_bin = scratch.path().join("bin");
     fs::create_dir(&empty_bin).expect("create empty bin dir");
-    let port = free_port();
-    let mut app = App::start(&data, port, false, empty_bin.into_os_string());
-    app.wait_stdout("Dashboard: ");
+    let (mut app, port, _) = start_on_free_port(&data, false, empty_bin.into_os_string());
     // An answered request means start-up is past the point where --open acts.
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
     stream
