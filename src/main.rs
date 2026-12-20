@@ -49,6 +49,10 @@ async fn main() {
             println!("{}", cli::USAGE);
             return;
         }
+        Ok(Cli::Version) => {
+            println!("bradar {}", cli::VERSION);
+            return;
+        }
         Err(e) => {
             eprintln!("bradar: {e}\n\n{}", cli::USAGE);
             std::process::exit(2);

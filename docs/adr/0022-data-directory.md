@@ -46,3 +46,7 @@ moved into the fixed directory (D38; see Amendments): it stays where it is.
   stray copy; that path is no longer run. D38 removed the move as an upgrade path for data no
   longer present, and older data is refused unchanged instead. The fixed 0700 data directory,
   `--data-dir` and `--port` stand.
+- **2026-12-20 — `--version`/`-V`.** `--version` and `-V` print `bradar <version>` (the crate's
+  `CARGO_PKG_VERSION` at compile time) and exit successfully. Like `--help`, the parser returns
+  at once and `main` returns before the data directory is prepared or touched; an unknown
+  argument before the flag is still refused, an argument after it is not read.

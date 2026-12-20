@@ -40,6 +40,26 @@ fn parse_args_reads_the_port_alone_or_with_data_dir() {
 }
 
 #[test]
+fn parse_args_reads_version() {
+    assert_eq!(parse_args(args(&["--version"])), Ok(Cli::Version));
+    assert_eq!(parse_args(args(&["-V"])), Ok(Cli::Version));
+    assert_eq!(
+        parse_args(args(&["--data-dir", "/d", "--port", "3999", "--version"])),
+        Ok(Cli::Version)
+    );
+    // Like --help, it answers at once: later arguments are not read.
+    assert_eq!(
+        parse_args(args(&["--version", "--bogus"])),
+        Ok(Cli::Version)
+    );
+    assert_eq!(
+        parse_args(args(&["--version", "--version"])),
+        Ok(Cli::Version)
+    );
+    assert!(parse_args(args(&["--bogus", "--version"])).is_err());
+}
+
+#[test]
 fn parse_args_rejects_bad_ports() {
     for bad in [
         &["--port"][..], // missing value

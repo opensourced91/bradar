@@ -12,8 +12,10 @@ Both files live in one **data directory**, resolved once at startup and carried 
 - **Default:** `dirs::data_dir()` + `bradar` — macOS
   `~/Library/Application Support/bradar`, Linux `$XDG_DATA_HOME/bradar` or
   `~/.local/share/bradar`. `--data-dir <path>` overrides it (made absolute). Arg parsing is
-  a few dozen lines (`cli::parse_args`, `OsString`-based); unknown args or bad values → usage +
-  exit 2, before anything touches the disk.
+  a few dozen lines (`cli::parse_args`, `OsString`-based): `--data-dir`, `--port`, `-h`/`--help`
+  and `-V`/`--version`; unknown args or bad values → usage + exit 2, before anything touches the
+  disk. `--version` prints `bradar <version>` (`CARGO_PKG_VERSION`) and returns, like `--help`,
+  before the data directory is prepared.
 - **Private:** `ensure_private_dir` creates it `0700` (`DirBuilderExt::mode`) or tightens a
   looser existing one to `0700` with a warning. Both files are `0600` on Unix. Startup prints
   the data dir path — paths only.

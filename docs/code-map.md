@@ -8,7 +8,7 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 ## `src/` (the root)
 
 - `main.rs` — startup only: command line → data directory → `server::router` → `server::serve` on loopback.
-- `cli.rs` — `parse_args` → `Cli`, `Options`; `DEFAULT_PORT`, `USAGE`.
+- `cli.rs` — `parse_args` → `Cli`, `Options`; `DEFAULT_PORT`, `USAGE`, `VERSION`.
 - `util.rs` — `locked` (poison-tolerant `Mutex` lock), `is_txid`; test-only `TempPath`.
 - Tests: `cli/tests.rs`, `util/tests.rs`.
 
@@ -185,6 +185,7 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 
 - `tests/page/page_test.js` — the page harness (one command); `harness.js` the DOM stand-in
   and `boot`; `fixtures/` the captured answers.
+- `tests/cli.rs` — start-up tests against the built binary: `--version` touches no data folder.
 - `tests/page/sections/` — the checks by area: `01-tabs.js`, `02-settings-and-inputs.js`,
   `03-labels.js`, `04-audit-fixes.js`, `05-privacy-findings.js`, `06-coin-privacy.js`,
   `07-privacy-tab.js`, `08-coin-history.js`, `09-fingerprint.js`, `10-lightning.js`,

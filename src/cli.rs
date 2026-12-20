@@ -1,4 +1,4 @@
-//! The command line: `bradar [--data-dir <path>] [--port <n>]`.
+//! The command line: `bradar [--data-dir <path>] [--port <n>]`, `--version`.
 //!
 //! Deliberately tiny and hand-written (no `clap` for two flags — YAGNI, D22). The address is
 //! fixed to loopback (D14): only the *port* can be chosen, never the IP.
@@ -9,12 +9,16 @@ use std::path::PathBuf;
 /// The port the dashboard listens on when `--port` isn't given.
 pub const DEFAULT_PORT: u16 = 3000;
 
+/// The version `--version` prints, from `Cargo.toml` at compile time.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Printed for `--help` and for any argument we don't understand.
 pub const USAGE: &str = "usage: bradar [--data-dir <path>] [--port <n>]\n\n  \
      --data-dir <path>  keep vault.age and history.db in <path> instead of the default\n                     \
      per-user data directory\n  \
      --port <n>         serve the dashboard on http://127.0.0.1:<n> (1-65535, default 3000);\n                     \
      the address is always 127.0.0.1 (this machine only)\n  \
+     -V, --version      show the version\n  \
      -h, --help         show this help";
 
 /// What the command line asks for.
@@ -24,6 +28,8 @@ pub enum Cli {
     Run(Options),
     /// Print [`USAGE`] and exit successfully.
     Help,
+    /// Print `bradar <version>` (see [`VERSION`]) and exit successfully.
+    Version,
 }
 
 /// The server's options, defaults filled in.
@@ -36,9 +42,10 @@ pub struct Options {
 }
 
 /// Parse the command-line arguments (without the program name): `--data-dir <path>`,
-/// `--port <n>`, `-h`/`--help`, each option at most once. Anything else is an error carrying the
-/// reason; the caller prints it with [`USAGE`] and exits non-zero. `OsString`, so non-UTF-8
-/// paths work.
+/// `--port <n>`, `-h`/`--help`, `-V`/`--version`, each option at most once. Anything else is an
+/// error carrying the reason; the caller prints it with [`USAGE`] and exits non-zero. `OsString`,
+/// so non-UTF-8 paths work. `--help` and `--version` answer at once, before any later argument
+/// is read.
 pub fn parse_args<I: IntoIterator<Item = OsString>>(args: I) -> Result<Cli, String> {
     let mut data_dir = None;
     let mut port = None;
@@ -46,6 +53,8 @@ pub fn parse_args<I: IntoIterator<Item = OsString>>(args: I) -> Result<Cli, Stri
     while let Some(arg) = args.next() {
         if arg == "-h" || arg == "--help" {
             return Ok(Cli::Help);
+        } else if arg == "-V" || arg == "--version" {
+            return Ok(Cli::Version);
         } else if arg == "--data-dir" {
             let value = args.next().filter(|v| !v.is_empty());
             let value = value.ok_or("--data-dir needs a path")?;

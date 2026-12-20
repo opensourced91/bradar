@@ -117,6 +117,9 @@ there, shows the Setup page.
 cargo run --release -- --data-dir /path/to/folder
 ```
 
+To see which version you have, run `cargo run --release -- --version` (`-V`): it prints
+`bradar <version>` and doesn't read or create the data directory.
+
 ### Choosing the port
 
 The dashboard listens on port **3000**. Pick another with `--port` (1 to 65535; `0` is
@@ -139,6 +142,7 @@ usage: bradar [--data-dir <path>] [--port <n>]
                      per-user data directory
   --port <n>         serve the dashboard on http://127.0.0.1:<n> (1-65535, default 3000);
                      the address is always 127.0.0.1 (this machine only)
+  -V, --version      show the version
   -h, --help         show this help
 ```
 
