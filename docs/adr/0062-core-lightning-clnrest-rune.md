@@ -511,3 +511,10 @@ as pending-open in the balance, and a missing amount adds nothing there rather t
 balance. Only `htlc_timeout` and `htlc_fulfill` transactions have their output followed one more
 step as a sweep (the 2026-12-20 amendment's "HTLC transaction"); a `to_wallet` or `penalty`
 sweep's output is not followed.
+
+**2026-12-21 — a channel awaiting splice is an open channel.** In §3, `CHANNELD_AWAITING_SPLICE`
+is read as an open channel like `CHANNELD_NORMAL`, not as `opening`. Core Lightning's
+[`channel_state_can_add_htlc`](https://github.com/ElementsProject/lightning/blob/v26.06.10/lightningd/channel.h#L523-L544)
+returns true for it: the channel still sends and receives HTLCs while the splice confirms. It
+stays in Channels and its spendable / receivable balances stay in the balance totals; it is not
+listed under Pending channels.

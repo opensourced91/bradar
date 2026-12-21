@@ -28,9 +28,10 @@
 //!   refuses the whole list; an optional txid that isn't 64 hex is simply unknown (no closing
 //!   txid, sweep or locked money), never a guess. Amounts are converted from msat to whole sats
 //!   (`/ 1000`).
-//! - **The mapping is D62 §3.** Open channels: `CHANNELD_NORMAL` only, `active =
-//!   peer_connected`, `spendable_msat` / `receivable_msat` as local / remote; no peer alias is
-//!   fetched (empty), and `taproot` is `None` (clnrest has no Taproot marker). Pending states
+//! - **The mapping is D62 §3.** Open channels: `CHANNELD_NORMAL` and `CHANNELD_AWAITING_SPLICE`
+//!   (a channel still sends and receives while a splice confirms), `active = peer_connected`,
+//!   `spendable_msat` / `receivable_msat` as local / remote; no peer alias is fetched (empty),
+//!   and `taproot` is `None` (clnrest has no Taproot marker). Pending states
 //!   map as D62 §3 lists; an opening entry without a funding point yet (`OPENINGD`, an unsaved
 //!   `DUALOPEND_OPEN_*`) is skipped in the pending list until its point is known, and a state
 //!   this version doesn't know is a pending channel of kind `unknown` with its state name
@@ -673,25 +674,25 @@ fn channel_point(txid: &str, outnum: u32, what: &str) -> Result<String, NodeErro
 }
 
 /// The pending kind of a `listpeerchannels` state (D62 §3), `None` for an open channel
-/// (`CHANNELD_NORMAL`); a state this version doesn't know is `Some("unknown")` (D62 §5),
+/// (`CHANNELD_NORMAL`, or `CHANNELD_AWAITING_SPLICE`: a channel still sends and receives while
+/// a splice confirms); a state this version doesn't know is `Some("unknown")` (D62 §5),
 /// never a refusal.
 fn channel_kind(state: &str) -> Option<&'static str> {
     match state {
-        "CHANNELD_NORMAL" => None,
+        "CHANNELD_NORMAL" | "CHANNELD_AWAITING_SPLICE" => None,
         "OPENINGD"
         | "DUALOPEND_OPEN_INIT"
         | "DUALOPEND_OPEN_COMMIT_READY"
         | "DUALOPEND_OPEN_COMMITTED"
         | "CHANNELD_AWAITING_LOCKIN"
-        | "DUALOPEND_AWAITING_LOCKIN"
-        | "CHANNELD_AWAITING_SPLICE" => Some("opening"),
+        | "DUALOPEND_AWAITING_LOCKIN" => Some("opening"),
         "CHANNELD_SHUTTING_DOWN" | "CLOSINGD_SIGEXCHANGE" | "CLOSINGD_COMPLETE" => Some("closing"),
         "AWAITING_UNILATERAL" | "FUNDING_SPEND_SEEN" | "ONCHAIN" => Some("force_closing"),
         _ => Some("unknown"),
     }
 }
 
-/// One open channel (`CHANNELD_NORMAL`) as the app's [`Channel`].
+/// One open channel (`CHANNELD_NORMAL` or `CHANNELD_AWAITING_SPLICE`) as the app's [`Channel`].
 fn open_channel(c: &RawPeerChannel) -> Result<Channel, NodeError> {
     let what = "channel list";
     let remote_pubkey = checked(what, history::check_pubkey(&c.peer_id))?;

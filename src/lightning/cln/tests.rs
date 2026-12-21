@@ -643,6 +643,47 @@ async fn opening_entries_without_a_funding_point_do_not_refuse_the_snapshot() {
     );
 }
 
+/// A channel awaiting a splice is still an open channel: same fields as CHANNELD_NORMAL in
+/// Channels, out of Opening and closing, and its balances stay in the totals (D62's amendment).
+#[tokio::test]
+async fn a_channel_awaiting_splice_is_an_open_channel() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    fake.ledger().peer_channels[0]["state"] = json!("CHANNELD_AWAITING_SPLICE");
+    let node = cln(&fake, None);
+    let peer = format!("02{}", "a1".repeat(32));
+    let channels = node.channels().await.unwrap();
+    assert_eq!(channels.len(), 3, "the splice channel is still open");
+    let spliced = channels
+        .iter()
+        .find(|c| c.remote_pubkey == peer)
+        .expect("the channel awaiting splice is an open channel");
+    assert_eq!(spliced.channel_point, format!("{}:0", "a1".repeat(32)));
+    assert_eq!(
+        (spliced.capacity, spliced.local, spliced.remote),
+        (2_000_000, 1_250_000, 730_000)
+    );
+    assert!(spliced.active && !spliced.private);
+    let pending = node.pending_channels().await.unwrap();
+    assert!(
+        pending.channels.iter().all(|c| c.remote_pubkey != peer),
+        "not listed under Opening and closing"
+    );
+    assert_eq!(pending.total_limbo, 240_000);
+    let balance = node.balance().await.unwrap();
+    assert_eq!(
+        balance,
+        ChannelBalance {
+            local: 1_880_000,
+            remote: 1_560_000,
+            unsettled_local: 4_000,
+            unsettled_remote: 2_000,
+            pending_open_local: 1_240_000,
+            pending_open_remote: 10_000,
+        },
+        "its sendable/receivable stays in the open-channel totals"
+    );
+}
+
 /// An unknown channel state is a pending channel of kind "unknown" with its state name,
 /// stays out of the open channels and the balance sums, and never hides the rest.
 #[tokio::test]

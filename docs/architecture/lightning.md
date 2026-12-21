@@ -154,8 +154,8 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
 - **The snapshot.** `info` requires `getinfo.network = "bitcoin"` (anything else is `Invalid`
   before any other call); `synced_to_chain` is true only when both `warning_bitcoind_sync` and
   `warning_lightningd_sync` are absent, `synced_to_graph` is `None`, and the announced addresses
-  are counted by kind and dropped. `channels` reads `listpeerchannels`' `CHANNELD_NORMAL`
-  channels (`active = peer_connected`); `pending_channels` maps the opening, cooperative-closing,
+  are counted by kind and dropped. `channels` reads `listpeerchannels`' `CHANNELD_NORMAL` and
+  `CHANNELD_AWAITING_SPLICE` channels (`active = peer_connected`); `pending_channels` maps the opening, cooperative-closing,
   force-closing and unknown states (`unknown` keeps the node's state name, outside the open
   channels and balance sums); `balance` sums open spendable / receivable, the HTLCs by direction
   and opening channels' two sides when their amounts are present — a missing amount adds nothing
