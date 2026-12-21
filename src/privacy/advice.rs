@@ -169,7 +169,7 @@ pub fn advice(
         }
     }
 
-    // Keep apart: a named group tied to a KYC coin, or holding an Exposed coin.
+    // Keep apart: a named group tied to a coin known to a KYC source, or holding an Exposed coin.
     for (g, group) in groups.iter().enumerate() {
         let exposed = || {
             group
