@@ -103,6 +103,30 @@ fn tagged_origin(
     Some((origin, from))
 }
 
+/// The deposit facts of one tx (D67 §2), or `None` when it isn't a deposit: the outpoints of your
+/// coins it spends, and whether its transaction tag no longer passes to its owned outputs (a
+/// deposit with three or more outputs; with two, the change still inherits it). The one place
+/// the rule is applied for the three loading paths ([`deposits`], [`coins_index_with_sides`],
+/// [`lightning_facts`]).
+fn deposit_facts(
+    txid: &str,
+    view: &TxView<'_>,
+    labels: &LabelIndex,
+    fundings: &HashSet<String>,
+) -> Option<(Vec<String>, bool)> {
+    if !is_deposit(txid, view, tx_tag(labels, txid), fundings) {
+        return None;
+    }
+    let spent = view
+        .owned_inputs()
+        .filter_map(|(coin, _)| {
+            let (prev_txid, prev_vout) = coin.spends?;
+            Some(outpoint_ref(prev_txid, prev_vout))
+        })
+        .collect();
+    Some((spent, view.outputs.len() >= 3))
+}
+
 /// The deposit facts over `txs` in one pass (D67 §2): the outpoints of your coins spent in a
 /// deposit, and the txids whose transaction tag no longer passes to their owned outputs (a
 /// deposit with three or more outputs; with two, the change still inherits it).
@@ -114,16 +138,11 @@ fn deposits<'a>(
     let mut deposit_inputs = HashSet::new();
     let mut narrowed = HashSet::new();
     for tx in txs {
-        if !is_deposit(&tx.view, tx_tag(labels, tx.txid), fundings) {
-            continue;
-        }
-        for (coin, _) in tx.view.owned_inputs() {
-            if let Some((prev_txid, prev_vout)) = coin.spends {
-                deposit_inputs.insert(outpoint_ref(prev_txid, prev_vout));
+        if let Some((spent, narrows)) = deposit_facts(tx.txid, &tx.view, labels, fundings) {
+            deposit_inputs.extend(spent);
+            if narrows {
+                narrowed.insert(tx.txid);
             }
-        }
-        if tx.view.outputs.len() >= 3 {
-            narrowed.insert(tx.txid);
         }
     }
     (deposit_inputs, narrowed)
@@ -457,13 +476,9 @@ pub fn coins_index_with_sides(
     let mut deposit_inputs: HashSet<String> = HashSet::new();
     let mut narrowed: HashSet<&str> = HashSet::new();
     for tx in txs {
-        if is_deposit(&tx.view, tx_tag(labels, tx.txid), fundings) {
-            for (coin, _) in tx.view.owned_inputs() {
-                if let Some((prev_txid, prev_vout)) = coin.spends {
-                    deposit_inputs.insert(outpoint_ref(prev_txid, prev_vout));
-                }
-            }
-            if tx.view.outputs.len() >= 3 {
+        if let Some((spent, narrows)) = deposit_facts(tx.txid, &tx.view, labels, fundings) {
+            deposit_inputs.extend(spent);
+            if narrows {
                 narrowed.insert(tx.txid);
             }
         }
@@ -574,7 +589,8 @@ fn stored_tx_view(conn: &Connection, txid: &str) -> Result<Option<StoredViews>, 
 /// invoices' route hints, and each channel your node funded with the origins of your coins its
 /// funding tx spent — the same origin rule as everywhere (a label tag, else the wallet's
 /// default: [`HistoryIndex::coin_origin`]). Bounded: one pass over the node's invoices, one
-/// indexed query per funding tx (a few per channel).
+/// indexed query per funding tx (its owned inputs), and three indexed lookups (existence, inputs,
+/// outputs) per distinct creating tx of a funding input (a few per channel).
 ///
 /// Borrowing: everything comes in as `&` — the facts are new owned values, so the caller can
 /// release the DB lock and the session's view as soon as this returns.
@@ -614,8 +630,8 @@ pub fn lightning_facts(
         let Some((ins, outs)) = stored_tx_view(conn, prev_txid)? else {
             continue;
         };
-        let view = TxView::new(&ins, &outs).with_txid(prev_txid);
-        if is_deposit(&view, tx_tag(labels, prev_txid), &fundings) && view.outputs.len() >= 3 {
+        let view = TxView::new(&ins, &outs);
+        if deposit_facts(prev_txid, &view, labels, &fundings).is_some_and(|(_, narrows)| narrows) {
             narrowed.insert(prev_txid.as_str());
         }
     }
@@ -623,11 +639,8 @@ pub fn lightning_facts(
         .values()
         .flatten()
         .filter_map(|(txid, vout, address, _)| {
-            let (origin, from) = labels.tagged_origin_from(txid, *vout, address.as_deref())?;
-            if from == OriginFrom::Transaction && narrowed.contains(txid.as_str()) {
-                return None;
-            }
-            Some((outpoint_ref(txid, *vout), (origin, from)))
+            let tagged = tagged_origin(labels, &narrowed, txid, *vout, address.as_deref())?;
+            Some((outpoint_ref(txid, *vout), tagged))
         })
         .collect();
     let index = HistoryIndex::default()

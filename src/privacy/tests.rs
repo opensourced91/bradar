@@ -204,14 +204,14 @@ fn is_deposit_needs_a_kyc_tag_a_spend_and_an_external_output() {
     let fundings = HashSet::new();
     let tx = simple_spend();
     let view = tx.view();
-    assert!(is_deposit(&view, Some(Origin::Kyc), &fundings));
-    assert!(!is_deposit(&view, None, &fundings), "no tag");
+    assert!(is_deposit("tx", &view, Some(Origin::Kyc), &fundings));
+    assert!(!is_deposit("tx", &view, None, &fundings), "no tag");
     assert!(
-        !is_deposit(&view, Some(Origin::NonKyc), &fundings),
+        !is_deposit("tx", &view, Some(Origin::NonKyc), &fundings),
         "non-KYC tag"
     );
     assert!(
-        !is_deposit(&view, Some(Origin::Unknown), &fundings),
+        !is_deposit("tx", &view, Some(Origin::Unknown), &fundings),
         "KYC contradicted by #nokyc"
     );
     // A payment to yourself: every output is yours.
@@ -219,12 +219,17 @@ fn is_deposit_needs_a_kyc_tag_a_spend_and_an_external_output() {
         .input(Some(50_000), Some(addr('w', 1)), MINE)
         .output(20_000, Some(addr('w', 2)), MY_CHANGE)
         .output(29_000, Some(addr('w', 3)), MINE);
-    assert!(!is_deposit(&own.view(), Some(Origin::Kyc), &fundings));
+    assert!(!is_deposit("tx", &own.view(), Some(Origin::Kyc), &fundings));
     // A withdrawal: none of your coins is spent.
     let received = Tx::default()
         .input(Some(50_000), Some(addr('w', 0xa0)), EXT)
         .output(49_000, Some(addr('w', 4)), MINE);
-    assert!(!is_deposit(&received.view(), Some(Origin::Kyc), &fundings));
+    assert!(!is_deposit(
+        "tx",
+        &received.view(),
+        Some(Origin::Kyc),
+        &fundings
+    ));
     // A coinjoin is never a deposit.
     let mut pool = Tx::default();
     for n in 0..5u8 {
@@ -242,12 +247,22 @@ fn is_deposit_needs_a_kyc_tag_a_spend_and_an_external_output() {
         );
     }
     assert!(detect_coinjoin(&pool.view()).is_some());
-    assert!(!is_deposit(&pool.view(), Some(Origin::Kyc), &fundings));
+    assert!(!is_deposit(
+        "tx",
+        &pool.view(),
+        Some(Origin::Kyc),
+        &fundings
+    ));
     // A channel opening of your own node is never a deposit.
     let funding = simple_spend();
-    let view = funding.view().with_txid("channel-open");
+    let view = funding.view();
     let fundings = HashSet::from(["channel-open".to_string()]);
-    assert!(!is_deposit(&view, Some(Origin::Kyc), &fundings));
+    assert!(!is_deposit(
+        "channel-open",
+        &view,
+        Some(Origin::Kyc),
+        &fundings
+    ));
 }
 
 #[test]

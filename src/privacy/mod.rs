@@ -431,18 +431,24 @@ impl<'a> TxView<'a> {
     }
 }
 
-/// Is `tx` a **deposit** to a KYC source (D67 §2)? A payment you made to a source: it spends
-/// at least one coin of yours, pays at least one output that isn't yours, carries a KYC tag on
-/// its transaction label that `#nokyc` doesn't contradict ([`crate::labels::origin_tag`] =
-/// `Some(Origin::Kyc)`), is not a coinjoin, and does not fund a channel of your own node
-/// (`fundings` = [`crate::lightning::channels::ChannelIndex::fundings`], as txids). A tagged
-/// payment to yourself, a coinjoin and a channel opening keep D40's inheritance.
-pub fn is_deposit(tx: &TxView<'_>, tag: Option<Origin>, fundings: &HashSet<String>) -> bool {
+/// Is `tx` a **deposit** to a KYC source (D67 §2)? A payment you made to a source: `txid` is
+/// its transaction id, `tx` spends at least one coin of yours, pays at least one output that
+/// isn't yours, carries a KYC tag on its transaction label that `#nokyc` doesn't contradict
+/// ([`crate::labels::origin_tag`] = `Some(Origin::Kyc)`), is not a coinjoin, and does not fund
+/// a channel of your own node (`fundings` = [`crate::lightning::channels::ChannelIndex::fundings`],
+/// as txids). A tagged payment to yourself, a coinjoin and a channel opening keep D40's
+/// inheritance.
+pub fn is_deposit(
+    txid: &str,
+    tx: &TxView<'_>,
+    tag: Option<Origin>,
+    fundings: &HashSet<String>,
+) -> bool {
     tag == Some(Origin::Kyc)
         && tx.owned_inputs().next().is_some()
         && tx.outputs.iter().any(|o| o.owned.is_none())
         && heuristics::detect_coinjoin(tx).is_none()
-        && !tx.txid.is_some_and(|txid| fundings.contains(txid))
+        && !fundings.contains(txid)
 }
 
 /// What the app knows beyond this one transaction, gathered **before** the heuristics run so

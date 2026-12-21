@@ -209,14 +209,15 @@ facts apart:
   A coin marked non-KYC and deposited stays non-KYC and is known. `Group.kyc`, `kyc_linked`, the
   KYC link note and *Linked to KYC* use this fact.
 
-`is_deposit(tx, tag, fundings)` is pure: a tx is a deposit when its transaction label's tag is
-`Some(Origin::Kyc)` (not contradicted by `#nokyc`), it has at least one input of yours and at
-least one output that isn't yours, is not a coinjoin (`detect_coinjoin`), and isn't a funding tx
-of your node's channels (`ChannelIndex::fundings`, passed in as data). The same narrowed origin
-inheritance is applied in the three places origins are loaded: `history::coins_index_with_sides`
-(the whole history), `index_from` (a coin's creating tx is in the rows already loaded, for the
-detail's `kyc_merge`) and `lightning_facts` (two indexed lookups per distinct creating tx of a
-funding input). The detail, Coins, Privacy and a coin's history agree on one coin. The default
+`is_deposit(txid, tx, tag, fundings)` is pure: a tx is a deposit when its transaction label's tag
+is `Some(Origin::Kyc)` (not contradicted by `#nokyc`), it has at least one input of yours and at
+least one output that isn't yours, is not a coinjoin (`detect_coinjoin`), and `txid` isn't a
+funding tx of your node's channels (`ChannelIndex::fundings`, passed in as data). The same
+narrowed origin inheritance is applied in the three places origins are loaded:
+`history::coins_index_with_sides` (the whole history), `index_from` (a coin's creating tx is in
+the rows already loaded, for the detail's `kyc_merge`) and `lightning_facts` (three indexed
+lookups per distinct creating tx of a funding input: existence, inputs and outputs). The detail,
+Coins, Privacy and a coin's history agree on one coin. The default
 lives in the vault's config, not in `labels`: BIP329 has no record type for a whole wallet
 (`xpub` names one key — not a multisig), so a labels export doesn't carry it; the `vault.age`
 backup does.
