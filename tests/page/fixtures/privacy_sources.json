@@ -1,0 +1,41 @@
+{
+ "47d916cdd2a5ce8feacc4baa7d147f234d879e7a49376606322893684b59027f:0": {
+  "sources": [
+   {
+    "source": "exchange-a",
+    "nearest": "a419074ae9f572b3d38ec03c244b0f6470e7db33ecae91da3d0fb8680fd12d6b:0",
+    "how": "paid_you",
+    "links": [
+     {
+      "kind": "spent_together",
+      "txid": "2c39c1ac9df3e02797ce9587841a737617aaed98872ceaea6bbd4a466971523e"
+     },
+     {
+      "kind": "change",
+      "txid": "a419074ae9f572b3d38ec03c244b0f6470e7db33ecae91da3d0fb8680fd12d6b"
+     }
+    ]
+   }
+  ]
+ },
+ "a419074ae9f572b3d38ec03c244b0f6470e7db33ecae91da3d0fb8680fd12d6b:0": {
+  "sources": [
+   {
+    "source": "exchange-a",
+    "nearest": "a419074ae9f572b3d38ec03c244b0f6470e7db33ecae91da3d0fb8680fd12d6b:0",
+    "how": "paid_you",
+    "links": []
+   }
+  ]
+ },
+ "3080eb65be51333885ca67f4f4b7b6fbcd2aa94cdc594d86b124043d04ffa879:0": {
+  "sources": [
+   {
+    "source": null,
+    "nearest": "3080eb65be51333885ca67f4f4b7b6fbcd2aa94cdc594d86b124043d04ffa879:0",
+    "how": "wallet_default",
+    "links": []
+   }
+  ]
+ }
+}

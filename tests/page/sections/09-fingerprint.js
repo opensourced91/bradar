@@ -148,7 +148,7 @@
       const pvCount = async v => { $("coins-pv").value = v; $("coins-pv").dispatch("change"); await settle();
         return ($("coins-table").innerHTML.match(/<tr data-coin="/g) || []).length; };
       eq(await pvCount("payout"), 2, "the Privacy filter finds the coins that look like an exchange payout");
-      check(readFile(`${root}/src/web/index.html`).includes('<option value="payout">Looks like an exchange payout</option>'), "…its option");
+      check($("coins-pv").innerHTML.includes('<option value="payout">Looks like an exchange payout</option>'), "…its option");
       await pvCount("");
       // Not offered when the origin is already set (a tag, or a wallet default).
       const known = BT.coinDetailHTML({ txid: pvBase.coins[0].txid, vout: 1, value: 19000, address: "x", chain: 1, index: 0 }, rep.coins[0]);

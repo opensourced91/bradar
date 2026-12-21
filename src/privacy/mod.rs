@@ -25,6 +25,7 @@
 //!   history in one pass, the Lightning facts.
 //! - [`graph`] — which of your addresses an observer links, and why; peel chains (D40, D52).
 //! - [`coins`] — each unspent coin's notes, level, linked coins and origin (D40).
+//! - [`sources`] — which KYC sources are linked to a coin, and why (D67).
 //! - [`groups`] and [`advice`] — the Privacy tab's groups `A`, `B`… and what you can do, as data
 //!   ([`report_with`], `GET /api/privacy`, D41).
 //! - [`fingerprint`] and [`selection`] — what the way your spends are built tells (D43, D52).
@@ -44,6 +45,7 @@ pub mod lightning;
 pub mod next_spend;
 pub mod provenance;
 pub mod selection;
+pub mod sources;
 
 use crate::labels::{Origin, OriginFrom, outpoint_ref};
 use crate::wallet::config;
@@ -470,6 +472,11 @@ pub struct HistoryIndex {
     /// whatever its own origin says (a coin marked non-KYC and deposited stays non-KYC and is
     /// known).
     deposit_inputs: HashSet<String>,
+    /// `txid:vout` → the KYC sources that directly know each coin of yours, and how each knows
+    /// it (D67 §2). Only directly known coins have an entry; the whole-history index fills it
+    /// with the names from labels and deposits. Small hand-built indexes fall back to the
+    /// origins, deposit facts and wallet defaults in [`HistoryIndex::coin_sources`].
+    direct_sources: HashMap<String, Vec<sources::KnownSource>>,
     /// Wallet id → its default origin (Settings → Wallets), for wallets that have one (never
     /// [`Origin::Unknown`]).
     wallet_origins: HashMap<String, Origin>,
@@ -503,6 +510,7 @@ impl HistoryIndex {
             wallet_scripts,
             origins: HashMap::new(),
             deposit_inputs: HashSet::new(),
+            direct_sources: HashMap::new(),
             wallet_origins: HashMap::new(),
             change_sides: HashMap::new(),
             next_spends: next_spend::NextSpendIndex::default(),
@@ -546,6 +554,17 @@ impl HistoryIndex {
     /// facts apart from their origin.
     pub fn with_deposit_inputs(mut self, deposit_inputs: HashSet<String>) -> Self {
         self.deposit_inputs = deposit_inputs;
+        self
+    }
+
+    /// The same index, with the KYC sources that directly know each coin of yours
+    /// (`txid:vout` → the sources and how each knows it, D67 §2). Only directly known coins
+    /// belong here.
+    pub fn with_direct_sources(
+        mut self,
+        direct_sources: HashMap<String, Vec<sources::KnownSource>>,
+    ) -> Self {
+        self.direct_sources = direct_sources;
         self
     }
 
@@ -595,15 +614,47 @@ impl HistoryIndex {
     }
 
     /// Is your coin `txid:vout` one spent in a deposit to a KYC source (D67 §2)?
+    #[cfg(test)]
     pub fn is_deposit_input(&self, txid: &str, vout: u32) -> bool {
         self.deposit_inputs.contains(&outpoint_ref(txid, vout))
     }
 
-    /// Is your coin `txid:vout` **known to a KYC source** (D67 §2)? A coin whose origin is KYC,
-    /// or one spent in a deposit — whatever its own origin says. `Group.kyc`, `kyc_linked`, the
-    /// KYC link note and *Linked to KYC* use this fact; `origin` stays what the labels say.
-    pub fn coin_known_kyc(&self, txid: &str, vout: u32, wallet: Option<&str>) -> bool {
-        self.origin(txid, vout, wallet) == Origin::Kyc || self.is_deposit_input(txid, vout)
+    /// The KYC sources that directly know your coin `txid:vout` (spent or not), and how each
+    /// knows it (D67 §2). `wallet` = its owning wallet's id (`None` = owner unknown). The
+    /// whole-history index carries the names from labels and deposits
+    /// ([`history::coins_index`]); a hand-built or one-transaction index falls back to its
+    /// origins, deposit facts and wallet defaults, where a label-derived source is unnamed.
+    pub fn coin_sources(
+        &self,
+        txid: &str,
+        vout: u32,
+        wallet: Option<&str>,
+    ) -> Vec<sources::KnownSource> {
+        let key = outpoint_ref(txid, vout);
+        if let Some(list) = self.direct_sources.get(&key) {
+            return list.clone();
+        }
+        let mut out = Vec::new();
+        if let Some(&(origin, _)) = self.origins.get(&key) {
+            if origin == Origin::Kyc {
+                out.push(sources::KnownSource {
+                    source: None,
+                    how: sources::Knows::PaidYou,
+                });
+            }
+        } else if wallet.and_then(|w| self.wallet_origins.get(w)) == Some(&Origin::Kyc) {
+            out.push(sources::KnownSource {
+                source: None,
+                how: sources::Knows::WalletDefault,
+            });
+        }
+        if self.deposit_inputs.contains(&key) {
+            out.push(sources::KnownSource {
+                source: None,
+                how: sources::Knows::Deposit,
+            });
+        }
+        out
     }
 
     /// How many coins `address` received; `None` = not counted (not one of yours).
@@ -692,14 +743,19 @@ fn is_false(value: &bool) -> bool {
 /// Everything the Privacy tab shows (and the Coins tab reads), from **one** computation over
 /// the history: each unspent coin's notes, the groups an observer could link, the advice, your
 /// wallets' fingerprints and — with a Lightning node — what the node shows. Serialized as
-/// `{"coins": […], "groups": […], "advice": […], "wallets": […], "lightning": {…},
-/// "next_spend": {"checking": …, "unchecked": …}}`
-/// (`GET /api/privacy`; `lightning` absent without a node; `next_spend` is D53's summary — the
-/// setting on, and how many of your payments can't be decided yet).
+/// `{"sources": […], "coins": […], "groups": […], "advice": […], "wallets": […],
+/// "lightning": {…}, "next_spend": {"checking": …, "unchecked": …}}`
+/// (`GET /api/privacy`; `sources` is the report's distinct KYC sources — a name, or `null` for
+/// *Source not named* — indexed by each coin's `sources`; `lightning` absent without a node;
+/// `next_spend` is D53's summary — the setting on, and how many of your payments can't be
+/// decided yet).
 /// `close_in_time_truncated: true` is
 /// present only when the close-in-time sweep reached a bound; its absence means it completed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Report {
+    /// The report's distinct KYC sources, named ones sorted then *Source not named* (`null`),
+    /// indexed by each coin's `sources` (D67 §3).
+    pub sources: Vec<Option<String>>,
     /// Every unspent coin's privacy ([`coins::CoinPrivacy`]).
     pub coins: Vec<coins::CoinPrivacy>,
     /// The groups of those coins, named ones first ([`groups::Group`]).
@@ -749,7 +805,7 @@ pub fn report_with(
 ) -> Report {
     let graph = graph::build(txs, index, settings);
     let unspent = coins::unspent(txs);
-    let mut coins = coins::analyze_with(txs, &graph, &unspent, index, settings);
+    let (mut coins, sources) = coins::analyze_with(txs, &graph, &unspent, index, settings);
     // One entry per unspent coin, in `unspent`'s order: zip pairs each with its tx. `iter_mut`
     // lends each coin mutably, one at a time — the notes are added in place.
     for (coin, &(t, _)) in coins.iter_mut().zip(&unspent) {
@@ -767,6 +823,7 @@ pub fn report_with(
     let lightning = node.map(|facts| lightning::report(facts, &coins));
     let (groups, close_in_time_truncated) = group_analysis.emit();
     Report {
+        sources,
         coins,
         groups,
         close_in_time_truncated,

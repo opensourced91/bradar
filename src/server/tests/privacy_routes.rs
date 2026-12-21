@@ -389,7 +389,7 @@ async fn coin_privacy_over_the_route() {
                "notes": [{"kind": "change_identifiable", "reasons": ["round_payment"],
                           "level": "caution"}],
                "linked": [], "origin": "unknown", "origin_default": false,
-               "kyc_linked": false, "key_visible": null})
+               "kyc_linked": false, "sources": [], "key_visible": null})
     );
     let plain = coin_entry(&report, &recv1_txid, recv1.vout).unwrap();
     assert_eq!(
@@ -750,6 +750,84 @@ async fn a_deposits_change_is_not_kyc_on_the_detail_route() {
         .await
         .unwrap();
     assert_eq!(history["coin"]["origin"], "unknown");
+    lock_session(&state).await;
+}
+
+// D67 §3 end to end: `GET /api/privacy/sources?coin=…` is gated and strict, and explains
+// each source with the nearest directly known coin, how it knows it, and the links to it.
+#[tokio::test]
+async fn coin_sources_route_is_gated_strict_and_explains_sources() {
+    let seg = fake::segwit_descriptor();
+    let (recv, chg) = (|i| fake::address(&seg, 0, i), |i| fake::address(&seg, 1, i));
+    let mut chain = fake::FakeChain::new(200);
+    let funding = chain.fund(&recv(0), 50_000, 100);
+    let spend_txid = chain.spend(
+        &[funding],
+        &[(&fake::foreign_address(0xa1), 20_000), (&chg(0), 29_000)],
+        110,
+    );
+    let node = FakeElectrum::start(chain).unwrap();
+    let path = TempPath::db("main_coin_sources_route");
+    let (state, jar) = unlocked(demo_config(node.proxy()), &path);
+    let gate = coin_sources(
+        State(Arc::clone(&state)),
+        Creds::default(),
+        Ok(Query(CoinSourcesParams {
+            coin: Some("nope".into()),
+        })),
+    )
+    .await;
+    assert_eq!(status(gate), StatusCode::UNAUTHORIZED);
+    wait_view(&state, "live", |v| v.phase == "live").await;
+    let funding_txid = funding.txid.to_string();
+    put_label(
+        &state,
+        &jar,
+        "tx",
+        &funding_txid,
+        "Exchange #kyc:exchange-a",
+    )
+    .await
+    .unwrap();
+    let spend_s = spend_txid.to_string();
+    let change_ref = format!("{spend_s}:1");
+    let (report, change) =
+        wait_coin(&state, &jar, (&spend_s, 1), |c| c["sources"] == json!([0])).await;
+    assert_eq!(report["sources"], json!(["exchange-a"]));
+    assert_eq!(change["kyc_linked"], true);
+    let sources = coin_sources_json(&state, &jar, &change_ref).await.unwrap();
+    assert_eq!(
+        sources,
+        json!({"sources": [{
+            "source": "exchange-a",
+            "nearest": format!("{funding_txid}:0"),
+            "how": "paid_you",
+            "links": [{"kind": "change", "txid": spend_s}],
+        }]})
+    );
+    for bad in [
+        None,
+        Some("nope".to_string()),
+        Some(format!("{spend_s}:01")),
+        Some(spend_s.clone()),
+    ] {
+        let r = coin_sources(
+            State(Arc::clone(&state)),
+            jar.clone(),
+            Ok(Query(CoinSourcesParams { coin: bad.clone() })),
+        )
+        .await;
+        assert_eq!(status(r), StatusCode::BAD_REQUEST, "{bad:?}");
+    }
+    let payee = format!("{spend_s}:0"); // the 20,000 payment: someone else's coin
+    let unknown = format!("{}:0", "ab".repeat(32));
+    for missing in [payee, unknown, format!("{spend_s}:7")] {
+        assert_eq!(
+            coin_sources_json(&state, &jar, &missing).await.unwrap_err(),
+            StatusCode::NOT_FOUND,
+            "{missing}"
+        );
+    }
     lock_session(&state).await;
 }
 

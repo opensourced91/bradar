@@ -241,7 +241,8 @@ pub fn build<'a>(
     index: &HistoryIndex,
 ) -> GroupAnalysis<'a> {
     // The facts in each graph group, over every coin of yours, spent or not: a coin known to a
-    // KYC source (D67 §2 — a KYC coin or one spent in a deposit), and a non-KYC origin.
+    // KYC source (D67 §2 — the one rule, [`super::HistoryIndex::coin_sources`]), and a non-KYC
+    // origin.
     let mut origins: HashMap<usize, (bool, bool)> = HashMap::new();
     for tx in txs {
         for out in tx.view.outputs.iter() {
@@ -250,7 +251,9 @@ pub fn build<'a>(
                 continue;
             };
             let origin = index.origin(tx.txid, out.n, Some(owned.wallet));
-            let known = origin == Origin::Kyc || index.is_deposit_input(tx.txid, out.n);
+            let known = !index
+                .coin_sources(tx.txid, out.n, Some(owned.wallet))
+                .is_empty();
             let seen = origins.entry(group).or_default();
             if known {
                 seen.0 = true;
@@ -273,7 +276,9 @@ pub fn build<'a>(
             node,
             age: age(tx, out.n),
             origin,
-            known: origin == Origin::Kyc || index.is_deposit_input(tx.txid, out.n),
+            known: !index
+                .coin_sources(tx.txid, out.n, out.owned.map(|w| w.wallet))
+                .is_empty(),
         });
     }
 

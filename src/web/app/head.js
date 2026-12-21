@@ -90,7 +90,8 @@
     // Your coins' privacy (/api/privacy), shared by Coins and Privacy: computed by the server
     // on request, fetched only while one of the two tabs is shown.
     privacy: {
-      coins: null,         // Map "txid:vout" → the coin's notes, level, origin, linked coins
+      sources: [],         // the report's KYC source names (null = Source not named), by index
+      coins: null,         // Map "txid:vout" → the coin's notes, level, origin, linked coins, sources
       groups: [],          // the groups an observer could link, named ones first
       advice: [],          // what you can do, most serious first
       wallets: [],         // each wallet's fingerprint across its spends
@@ -103,9 +104,10 @@
     },
     coins: {
       wallet: "", sort: "value", q: "", matches: null, error: "", gen: 0,
-      pvFilter: "",        // "" · "caution" · "exposed" · "kyc" · "payout"
+      pvFilter: "",        // "" · "caution" · "exposed" · "kyc" · "payout" · "source:<name>" / "source:*"
       group: null,         // { ref, refs: Set } — "Linked with N other coins" was clicked
       open: null,          // the coin whose privacy notes are open ("txid:vout")
+      reasons: { ref: null, data: null, error: "", gen: 0 }, // /api/privacy/sources for the open coin
     },
     // A coin's history (/api/privacy/history), opened from Coins or Privacy.
     hist: {

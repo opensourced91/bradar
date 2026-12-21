@@ -46,6 +46,8 @@
       if (so) { setOriginKyc(so.dataset.setOrigin); return; }
       const group = e.target.closest("[data-pv-group]");
       if (group) { showCoinGroup(group.dataset.pvGroup); return; }
+      const link = e.target.closest("[data-clk]");
+      if (link) { toggleCoinLinkList(link.dataset.clk); return; }
       const open = e.target.closest("[data-coin-open]");
       if (open) { toggleCoin(open.dataset.coinOpen); return; }
       // A click anywhere else on a coin's row opens it — but not on a link, a control, or text
@@ -253,7 +255,7 @@
                 dateTicks, ioLabel, feeText, walletCardsHTML, rowTitle, labelStats, previewHTML,
                 isAge, forgetLine, showSection, cleanLabel, renderLabelsSection, importedText,
                 walletLabel, failure, MASK, LABEL_MASK_TEXT, privacyHTML, findingPlaces,
-                originOf, withOrigin, sourceName, sourceNames, withSource, sourceFieldState, coinNotesHTML, pvKeeps, summaryText, linkStepsHTML, linkPlan,
+                originOf, withOrigin, sourceName, sourceNames, withSource, sourceFieldState, coinNotesHTML, pvKeeps, sourceText, coinSourcesHTML, summaryText, linkStepsHTML, linkPlan,
                 spentOriginText, mixSentence, savedText, coinRef, historyReach, historySummary,
                 parentsOf, forkColumns, branchName, fitZoom, historyHTML, renderHistory, stepAmounts,
                 adviceItemHTML, privacyTabHTML, levelBarHTML, fingerprintsHTML, traitsText, nextSpendLineHTML,

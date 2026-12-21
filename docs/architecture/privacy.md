@@ -101,12 +101,12 @@ flowchart LR
   db -- "labels::store::index" --> lab["LabelIndex"]
   pend["pending txs<br/>(engine snapshot)"] --> views
   rows -- "borrowed" --> views["views → Vec&lt;HistoryTx&lt;'a&gt;&gt;"]
-  views --> cix["coins_index: receives,<br/>origins (#kyc / #nokyc),<br/>deposit inputs (D67),<br/>wallet default origins, scripts"]
+  views --> cix["coins_index: receives,<br/>origins (#kyc / #nokyc),<br/>direct sources (D67),<br/>deposit inputs, wallet defaults, scripts"]
   lab --> cix
   cfg["config<br/>(Wallet.origin)"] --> cix
   views --> graph["graph::build<br/>union-find + peel chains<br/>+ why (links kept)"]
   cix --> graph
-  graph --> coins["coins::analyze_with<br/>notes · level · linked · origin<br/>· key_visible (D66)"]
+  graph --> coins["coins::analyze_with<br/>notes · level · linked · origin<br/>· kyc_linked · sources (D67) · key_visible (D66)"]
   cix --> coins
   graph --> groups["groups::build<br/>letters · order · links"]
   cix --> groups
@@ -134,8 +134,12 @@ flowchart LR
    labels give it (`LabelIndex::tagged_origin_from`, `None` without a tag; with D67 §2's narrowed
    inheritance: a deposit to a KYC source with three or more outputs doesn't pass its transaction
    tag on to its owned outputs), records the coins spent in a deposit to a KYC source (the pure
-   `is_deposit` over each tx, with the node's channel funding txids passed in as data), and takes
-   the wallets' default origins from the config (wallet id → origin). Its change habits come from
+   `is_deposit` over each tx, with the node's channel funding txids passed in as data), records
+   the KYC sources that directly know each coin (D67 §2–3: a withdrawal's or deposit's label
+   names, or *Source not named*; a deposit's spent coins; the change of a two-output deposit when
+   its transaction tag decides the change; a wallet's default origin), and takes the wallets'
+   default origins from the config (wallet id → origin).
+   Its change habits come from
    `fingerprint::change_sides`, a focused pass that counts only where each wallet's change sits.
    The full `fingerprint::profiles` runs **once** per report, for the `wallets` it shows; the
    change habits are read from those profiles (`change_sides_of`), not aggregated a second time.
@@ -169,12 +173,13 @@ flowchart LR
    (`HistoryIndex::receives` counts every received coin, spent or not, so it is not used there).
 
 ```json
-{"coins": [{"txid": "…", "vout": 1, "level": "caution",
+{"sources": ["exchange-a", null],
+ "coins": [{"txid": "…", "vout": 1, "level": "caution",
             "notes": [{"kind": "change_identifiable", "reasons": ["round_payment"], "level": "caution"},
                       {"kind": "peel_chain", "length": 3, "level": "caution"},
                       {"kind": "kyc_link", "kyc_coins": 2, "level": "caution"}],
             "linked": ["…:0", "…:0"], "origin": "unknown", "origin_default": false,
-            "kyc_linked": true, "key_visible": "taproot"}]}
+            "kyc_linked": true, "sources": [0], "key_visible": "taproot"}]}
 // a coin whose origin a label tag decided also has "origin_from": "coin" | "address" | "transaction"
 ```
 
@@ -184,6 +189,10 @@ it is the wallet's default (the page adds *(wallet default)*); `origin_from` = w
 decided it (absent when none did; D44 — the label editor shows *Effective origin: KYC — from its
 transaction's label*, since its Origin selector edits only the label being edited); `kyc_linked` = the group holds a
 coin known to a KYC source (this one included — D67 §2) — the page's *Linked to KYC* filter;
+`sources` = small indexes into the report's `sources` list (D67 §3: the distinct KYC sources
+linked to at least one coin in the report, named sources sorted, then `null` for *Source not
+named*, so a name is stored once; a coin's `sources` is the union of its group's direct
+sources, spent or not, and is non-empty exactly when `kyc_linked` is true);
 `key_visible` = `taproot` · `spent_from` · `revealed_by_next_spend` · `null` (D66) — a fact about
 the coin, not part of `level`.
 
@@ -204,10 +213,19 @@ else unknown; a tag always wins, a both-tags label (unknown) included. `HistoryI
 facts apart:
 - **origin** (`coin_origin`) — what its labels (and wallet default) say, used by `CoinPrivacy.origin`,
   `Group.non_kyc`, a coin's history and the `kyc_merge` finding;
-- **known to a KYC source** (`coin_known_kyc`) — a coin whose origin is KYC, or one spent in a
-  deposit (D67 §2: `HistoryIndex::is_deposit_input`, filled from `is_deposit` over the history).
-  A coin marked non-KYC and deposited stays non-KYC and is known. `Group.kyc`, `kyc_linked`, the
-  KYC link note and *Linked to KYC* use this fact.
+- **direct sources** (`HistoryIndex::coin_sources`) — the KYC sources that directly know a coin
+  and how (`sources::KnownSource { source, how }`, D67 §2): `paid_you` (a withdrawal, or a KYC
+  tag deciding the coin), `deposit` (a coin spent in a deposit), `deposit_change` (the change
+  of a two-output deposit whose transaction tag decides it) or `wallet_default`; `source` is the
+  lower-cased `#kyc:<name>` name,
+  or `None` for plain `#kyc` and a wallet default. A coin marked non-KYC and deposited stays
+  non-KYC and is known to that source. `HistoryIndex::with_direct_sources` carries the
+  whole-history map; a hand-built or one-transaction index falls back to its origins, deposit
+  facts and wallet defaults (unnamed). `coins::analyze_with` unions a group's direct sources
+  over all its coins, spent or not, and gives each unspent coin the indexes of that union in
+  the report's `sources` list (a coin without an address is alone in its set and carries its
+  own direct sources). `kyc_linked`, `Group.kyc`, the KYC link note and *Linked to KYC* all
+  say whether that union is non-empty; `origin` stays what the labels say.
 
 `is_deposit(txid, tx, tag, fundings)` is pure: a tx is a deposit when its transaction label's tag
 is `Some(Origin::Kyc)` (not contradicted by `#nokyc`), it has at least one input of yours and at
@@ -231,6 +249,27 @@ is one hash lookup; there is no cap. For a personal wallet (thousands of txs) th
 milliseconds; the DB lock is held only for the reads, so the live engine waits no longer than
 for any other read. No cap: the history is already bounded by what the store holds.
 
+**The sources of an opened coin.** `GET /api/privacy/sources?coin=<txid>:<vout>` gives the
+reason for each source linked to one coin (D67 §3), computed on request from the same rows as
+`GET /api/privacy` (`load_privacy_rows`, `full_index`, `graph::build`), nothing persisted, no
+network request; store reads stay in `history.rs`. `sources::reasons` is pure: for each source
+linked to the coin (its group's union, or its own when it has no address) it finds the nearest
+coin that source directly knows — breadth-first over the graph from the opened coin's address,
+including spent coins, never a search per pair — records `how` that source knows it, and takes
+the `links` on `Graph::path` from the opened coin to it (empty for the coin itself,
+`same_address` for another coin at its address). The report never carries a path per coin and
+source: in one large group that grows with the square of its coins. No cap (D59): one traversal
+of the group and one path per source. Handler `coin_sources` is session-gated (401), parses the
+reference strictly (400: 64 lowercase hex, `:`, a `u32`), and answers 404 for a coin that isn't
+yours or isn't in your history; the page asks it only when a coin is opened.
+
+```json
+{"sources": [{"source": "exchange-a", "nearest": "…:0",
+              "how": "paid_you",
+              "links": [{"kind": "change", "txid": "…"}]}]}
+```
+// `source`: a name or `null` (Source not named); `how`: `paid_you` | `deposit` | `deposit_change` | `wallet_default`
+
 **Frontend.** `loadPrivacy` runs when Coins (or Privacy) is shown and the data is stale (it
 goes stale on every portfolio load, i.e. every engine change and every label save); both tabs
 read the one result in `S.privacy`. The table has seven columns (Amount · Label · Wallet · Age ·
@@ -243,7 +282,10 @@ anywhere on it (not on a control or selected text), or its last cell's `<button 
 aria-controls>` (the keyboard's way in: Enter, Space), opens `coinDetailHTML` in a row below —
 the whole address, the path, the origin (with *Set origin: KYC* where it is offered), when it
 was received, *Group B · linked with N other coins* (the Privacy tab's letter, from the report's
-`groups`) → `S.coins.group` (a visible, clearable filter), the notes through the Activity
+`groups`) → `S.coins.group` (a visible, clearable filter), its **Linked to:** row when it has
+sources — each source (escaped user text; `null` is *Source not named*) with its reason, the
+path rendered by the Privacy tab's `linkStepsHTML` so it reads the same, sources folded with
+`foldMore` — the notes through the Activity
 renderer (`findingHTML(…, places = false)`; the coin's own value feeds the change sentence,
 through `amt()` so *Hide amounts* masks it; three shown, the rest folded), then when
 `key_visible` is set one *Public key* line with the reason and its explanation behind the
@@ -252,10 +294,16 @@ button) · *View transaction* · *Show history* (links). It opens before the pri
 arrives, with the facts it has. One coin is open at a time (`S.coins.open`); the focus stays on
 its button. Each coin is its own `<tbody>`, so the first 25 show and the rest fold together with
 their open rows (`foldMore`). `pvKeeps` applies the Privacy filter
-(`caution`, `exposed`, `kyc`; without data a filter keeps nothing). The panel is `position:
-sticky` so it stays in view in the horizontally scrolling table at phone width (`.cdetail`). The label
-editors carry an Origin `<select>`: `withOrigin` rewrites the tag word in the field, `originOf`
-follows typing — the same rule as the server.
+(`caution`, `exposed`, `kyc`, `source:<name>` and `source:*` for *Source not named*; without
+data a filter keeps nothing). `renderPvFilter` fills the empty `#coins-pv` select with the
+fixed choices and one `<option>` *Linked to <source>* per report source (escaped text and
+value), keeps a chosen source across a live update while it is still in the report, and sends
+the choice back to *All* when it disappears. Opening a coin asks
+`GET /api/privacy/sources` (`loadCoinReasons`, gated through `api`); a live privacy reload asks
+it again for the open coin. *Hide amounts* hides labels, not a source or its reason. The panel
+is `position: sticky` so it stays in view in the horizontally scrolling table at phone width
+(`.cdetail`). The label editors carry an Origin `<select>`: `withOrigin` rewrites the tag word
+in the field, `originOf` follows typing — the same rule as the server.
 
 ---
 
@@ -376,7 +424,8 @@ wallets it is about, `backLinksHTML` writes the links; the focus moves to the it
   when any tx isn't named, a `<button aria-expanded aria-controls>` *Show all N transactions*
   opens an `<ol>` with one line per tx. Every txid is checked against `TXID` and links to
   `#activity?tx=…`. Which lists are open is kept in `S.privacy.links` (by `clk-<letter>-<i>`),
-  so a re-render keeps them, and focus returns to the button.
+  so a re-render keeps them, and focus returns to the button. An opened coin's *Linked to* row
+  on Coins reuses the same `linkStepsHTML` for its source paths (route in [Coin privacy](#coin-privacy-privacy-d40)).
 - **What you can do** — `ADVICE` holds one entry per kind (title, text, an optional `detail`,
   the coins shown as chips, *Why?*, *What you can do*), numbered and ranked by level (the
   server's order), five shown and the rest folded. *group A* is a button that focuses its card,

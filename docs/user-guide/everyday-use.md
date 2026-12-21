@@ -374,6 +374,8 @@ again to close it. One coin is open at a time. It shows:
   (see [Coin privacy](#coin-privacy)) and **Received** (the date and, while Live, the block —
   *Not confirmed yet* for a pending coin);
 - its group, *Group B · linked with N other coins* (see below);
+- its **Linked to:** line when it is linked to a KYC source, naming each source and why (see
+  [Coin privacy](#coin-privacy));
 - its [privacy notes](#coin-privacy), the three most serious first (**Show N more notes** opens
   the others), or *No notes*;
 - its **Public key** line when the key is visible or will be shown by the next spend, with
@@ -395,7 +397,7 @@ What someone reading the blockchain could learn about **each coin you still hold
 on this device from your whole history — the same kind of notes as a transaction's
 [Privacy notes](#privacy-notes), seen from the coin.
 
-![Coins filtered to "Linked to KYC": a 0.00 347 000 change coin marked Caution, and a 0.00 060 000 coin labelled "Meetup again #nokyc" marked Exposed and opened: on the left its whole address, Path 0/14 · receive, Origin non-KYC, Received with its date and block, Linked "Group A · linked with 1 other coin"; on the right Exposed — "This address received 2 times…" with its Why? · What you can do opened, Exposed — "This coin, marked non-KYC, is linked to 1 coin known to a KYC source — an observer who knows those are yours can tie this one to you too.", and Public key: visible on the blockchain — a spend from this address has already shown it, with its Why?; under them Edit label, View transaction and Show history; below, a 0.00 001 500 coin of the Spending wallet with No notes](../images/coins-privacy.png)
+![Coins filtered to "Linked to KYC": a 0.00 347 000 change coin marked Caution, and a 0.00 060 000 coin labelled "Meetup again #nokyc" marked Exposed and opened: on the left its whole address, Path 0/14 · receive, Origin non-KYC, Received with its date and block, Linked "Group A · linked with 1 other coin", Linked to: "exchange-a — spent together (…) with a coin it paid you"; on the right Exposed — "This address received 2 times…" with its Why? · What you can do opened, Exposed — "This coin, marked non-KYC, is linked to 1 coin known to a KYC source — an observer who knows those are yours can tie this one to you too.", and Public key: visible on the blockchain — a spend from this address has already shown it, with its Why?; under them Edit label, View transaction and Show history; below, a 0.00 001 500 coin of the Spending wallet with No notes](../images/coins-privacy.png)
 
 **Known to a KYC source.** A coin is **known to a KYC source** when you marked it KYC (a tag,
 or its wallet's default) or when you spent it in a [deposit](#origin-kyc-or-non-kyc) to a KYC
@@ -403,6 +405,21 @@ source. A coin marked non-KYC that you deposited stays non-KYC and is known to t
 gets the Exposed note below. *Linked to KYC* and the KYC link note use this fact: a coin is
 linked to KYC when its group (see below) holds any coin known to a source, spent or not.
 Tagging a deposit can link more coins than tagging withdrawals alone.
+
+**Linked to a source.** A named KYC tag (`#kyc:exchange-a`) marks its source; plain `#kyc` and a
+wallet's default origin give *Source not named*. A source is linked to every coin of a group in
+which at least one coin is directly tied to it, spent or not — one level only. Each coin is
+linked to the sources of its group, and has at least one source exactly when it is *Linked to
+KYC*. Open a coin to see **Linked to:**, one entry per source: its name (or *Source not named*)
+and why. When the opened coin is directly tied to the source, the reason says *paid you this
+coin* (it paid you, or a tag on the coin, its address or its withdrawal says so), *you paid it
+with this coin* (you spent it in a deposit), *this coin is the change of a deposit you paid it*,
+or *your wallet's default*. When another coin of the group is directly tied to the source, the
+line gives the path in the same words as the Privacy tab (*spent together*, *change of a
+payment*, …) and how the nearest such coin is tied to it (*with a coin it paid you*, *with a
+coin you paid it*, …). A long list of sources folds with **Show N more sources**; a long path's
+transactions fold with **Show all N transactions**. With Hide amounts on, labels are hidden; a
+source and its reason stay.
 
 **Visible public keys.** Whether a coin's public key is visible on the blockchain is a fact
 about the coin, apart from its privacy notes and level. A small neutral marker on the coin's
@@ -478,8 +495,11 @@ has an origin (from a tag or its wallet's default), nor while **Hide amounts** i
   labels, else from its wallet's default origin, shown as *KYC (wallet default)*; see
   [Origin: KYC or non-KYC](#origin-kyc-or-non-kyc).
 - **The Privacy filter:** **All** · **Caution or worse** · **Exposed** · **Linked to KYC** (coins
-  known to a KYC source — marked KYC or spent in a deposit to one — and every coin linked to one) · **Looks like an exchange payout**. It combines with the search and the wallet
-  filter.
+  known to a KYC source — marked KYC or spent in a deposit to one — and every coin linked to
+  one) · **Linked to <source>** for each KYC source linked to a coin you hold (including
+  **Linked to Source not named**) · **Looks like an exchange payout**. The filter keeps its
+  choice when your coins or labels update; if a chosen source is not linked to a coin you hold,
+  it goes back to **All**. It combines with the search and the wallet filter.
 - The notes are worked out when you open Coins — and again when your coins or labels change —
   from your local history and the pending transactions; nothing is stored and no request goes
   anywhere. If they can't be worked out, the error shows above the table and the coins are still
@@ -624,10 +644,10 @@ obtained without identity checks (cash, a meetup, mining).
   still decides (Unknown).
 - **Tagging a payment you made (a deposit).** Put `#kyc` or `#kyc:<name>` on the **transaction's
   label** of a payment that spends your coins and pays someone else: the app counts the coins you
-  spent as known to that KYC source, and the coins linked to them show as *Linked to KYC*.
-  Tagging a deposit can therefore link more coins than tagging withdrawals alone — the source
-  saw the coins you spent. Its change counts through the transaction's tag only when the payment
-  has **exactly two
+  spent as known to that KYC source (and a named tag names the source on them and their group's
+  coins), and the coins linked to them show as *Linked to KYC*. Tagging a deposit can therefore
+  link more coins than tagging withdrawals alone — the source saw the coins you spent. Its
+  change counts through the transaction's tag only when the payment has **exactly two
   outputs** (the payment and the change). With **three or more outputs** the transaction's tag
   does not pass to your outputs; the change is linked only when the app's change detection
   identifies it. A tag on the change coin or its address still decides. A tagged payment that

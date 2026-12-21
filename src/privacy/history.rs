@@ -15,8 +15,11 @@
 
 use super::fingerprint::{self, TxMeta};
 use super::next_spend::{self, NextSpends};
+use super::sources::{KnownSource, Knows};
 use super::{HistoryIndex, HistoryTx, TxView, WalletScript, is_deposit, wallet_script};
-use crate::labels::{LabelIndex, Origin, OriginFrom, origin_tag, outpoint_ref};
+use crate::labels::{
+    LabelIndex, Origin, OriginFrom, OriginTags, origin_tag, origin_tags, outpoint_ref,
+};
 use crate::wallet::config::Config;
 use crate::wallet::pending_tx::PendingTx;
 use crate::wallet::transactions::{InputView, OutputView};
@@ -80,15 +83,25 @@ pub fn fundings(channels: &crate::lightning::channels::ChannelIndex) -> HashSet<
         .collect()
 }
 
-/// The tag of `txid`'s transaction label (D67 §2): `Some(Origin::Kyc)` for a KYC tag `#nokyc`
-/// doesn't contradict; `None` without a tag.
-fn tx_tag(labels: &LabelIndex, txid: &str) -> Option<Origin> {
-    labels.tx.get(txid).and_then(|label| origin_tag(label))
+/// A coin's origin tags from its labels, with D67 §2's narrowed inheritance: a deposit with
+/// three or more outputs doesn't pass its transaction tag on to its owned coins (`narrowed`
+/// holds those txids; a coin's own label or its address's still decides).
+fn tagged_origin_tags(
+    labels: &LabelIndex,
+    narrowed: &HashSet<&str>,
+    txid: &str,
+    vout: u32,
+    address: Option<&str>,
+) -> Option<(OriginTags, OriginFrom)> {
+    let (tags, from) = labels.tagged_origin_tags_from(txid, vout, address)?;
+    if from == OriginFrom::Transaction && narrowed.contains(txid) {
+        return None;
+    }
+    Some((tags, from))
 }
 
-/// A coin's origin from its labels, with D67 §2's narrowed inheritance: a deposit with three or
-/// more outputs doesn't pass its transaction tag on to its owned coins (`narrowed` holds those
-/// txids; a coin's own label or its address's still decides).
+/// A coin's origin from its labels, with D67 §2's narrowed inheritance (see
+/// [`tagged_origin_tags`]).
 fn tagged_origin(
     labels: &LabelIndex,
     narrowed: &HashSet<&str>,
@@ -104,19 +117,28 @@ fn tagged_origin(
 }
 
 /// The deposit facts of one tx (D67 §2), or `None` when it isn't a deposit: the outpoints of your
-/// coins it spends, and whether its transaction tag no longer passes to its owned outputs (a
-/// deposit with three or more outputs; with two, the change still inherits it). The one place
-/// the rule is applied for the three loading paths ([`deposits`], [`coins_index_with_sides`],
-/// [`lightning_facts`]).
+/// coins it spends, whether its transaction tag no longer passes to its owned outputs (a
+/// deposit with three or more outputs; with two, the change still inherits it), and the valid
+/// source names on its transaction label (or one unnamed source when the tag names none). The
+/// one place the rule is applied for the three loading paths ([`deposits`],
+/// [`coins_index_with_sides`], [`lightning_facts`]).
+struct DepositFacts {
+    spent: Vec<String>,
+    narrows: bool,
+    sources: Vec<Option<String>>,
+}
+
 fn deposit_facts(
     txid: &str,
     view: &TxView<'_>,
     labels: &LabelIndex,
     fundings: &HashSet<String>,
-) -> Option<(Vec<String>, bool)> {
-    if !is_deposit(txid, view, tx_tag(labels, txid), fundings) {
+) -> Option<DepositFacts> {
+    let label = labels.tx.get(txid)?;
+    if !is_deposit(txid, view, origin_tag(label), fundings) {
         return None;
     }
+    let tags = origin_tags(label);
     let spent = view
         .owned_inputs()
         .filter_map(|(coin, _)| {
@@ -124,7 +146,41 @@ fn deposit_facts(
             Some(outpoint_ref(prev_txid, prev_vout))
         })
         .collect();
-    Some((spent, view.outputs.len() >= 3))
+    Some(DepositFacts {
+        spent,
+        narrows: view.outputs.len() >= 3,
+        sources: label_sources(&tags),
+    })
+}
+
+/// The sources a KYC-tagged label names: its valid names, or one unnamed source when it has
+/// none (plain `#kyc` or an invalid name, D67 §1).
+fn label_sources(tags: &OriginTags) -> Vec<Option<String>> {
+    if tags.sources.is_empty() {
+        vec![None]
+    } else {
+        tags.sources.iter().cloned().map(Some).collect()
+    }
+}
+
+/// Add one label's or deposit's sources for `outpoint` to the direct-source map, without
+/// repeating the same source and reason.
+fn push_direct(
+    direct: &mut HashMap<String, Vec<KnownSource>>,
+    outpoint: &str,
+    sources: &[Option<String>],
+    how: Knows,
+) {
+    let list = direct.entry(outpoint.to_string()).or_default();
+    for source in sources {
+        let known = KnownSource {
+            source: source.clone(),
+            how,
+        };
+        if !list.contains(&known) {
+            list.push(known);
+        }
+    }
 }
 
 /// The deposit facts over `txs` in one pass (D67 §2): the outpoints of your coins spent in a
@@ -138,9 +194,9 @@ fn deposits<'a>(
     let mut deposit_inputs = HashSet::new();
     let mut narrowed = HashSet::new();
     for tx in txs {
-        if let Some((spent, narrows)) = deposit_facts(tx.txid, &tx.view, labels, fundings) {
-            deposit_inputs.extend(spent);
-            if narrows {
+        if let Some(facts) = deposit_facts(tx.txid, &tx.view, labels, fundings) {
+            deposit_inputs.extend(facts.spent);
+            if facts.narrows {
                 narrowed.insert(tx.txid);
             }
         }
@@ -474,28 +530,58 @@ pub fn coins_index_with_sides(
     let mut receives: HashMap<String, u32> = HashMap::new();
     let mut origins: HashMap<String, (Origin, OriginFrom)> = HashMap::new();
     let mut deposit_inputs: HashSet<String> = HashSet::new();
+    let mut deposit_entries: Vec<(String, Vec<Option<String>>)> = Vec::new();
+    let mut direct_sources: HashMap<String, Vec<KnownSource>> = HashMap::new();
     let mut narrowed: HashSet<&str> = HashSet::new();
+    let defaults = wallet_origins(config);
     for tx in txs {
-        if let Some((spent, narrows)) = deposit_facts(tx.txid, &tx.view, labels, fundings) {
-            deposit_inputs.extend(spent);
-            if narrows {
+        let deposit = deposit_facts(tx.txid, &tx.view, labels, fundings);
+        if let Some(facts) = &deposit {
+            for spent in &facts.spent {
+                deposit_inputs.insert(spent.clone());
+                deposit_entries.push((spent.clone(), facts.sources.clone()));
+            }
+            if facts.narrows {
                 narrowed.insert(tx.txid);
             }
         }
         for out in tx.view.outputs.iter().filter(|o| o.owned.is_some()) {
+            let key = outpoint_ref(tx.txid, out.n);
             if let Some(address) = out.address {
                 let n = receives.entry(address.to_string()).or_insert(0);
                 *n = n.saturating_add(1);
             }
-            if let Some(tagged) = tagged_origin(labels, &narrowed, tx.txid, out.n, out.address) {
-                origins.insert(outpoint_ref(tx.txid, out.n), tagged);
+            match tagged_origin_tags(labels, &narrowed, tx.txid, out.n, out.address) {
+                Some((tags, from)) => {
+                    if let Some(origin) = tags.origin {
+                        origins.insert(key.clone(), (origin, from));
+                    }
+                    if tags.origin == Some(Origin::Kyc) {
+                        let how = if from == OriginFrom::Transaction && deposit.is_some() {
+                            Knows::DepositChange
+                        } else {
+                            Knows::PaidYou
+                        };
+                        push_direct(&mut direct_sources, &key, &label_sources(&tags), how);
+                    }
+                }
+                None => {
+                    let wallet = out.owned.map(|o| o.wallet);
+                    if wallet.and_then(|w| defaults.get(w)) == Some(&Origin::Kyc) {
+                        push_direct(&mut direct_sources, &key, &[None], Knows::WalletDefault);
+                    }
+                }
             }
         }
+    }
+    for (outpoint, sources) in deposit_entries {
+        push_direct(&mut direct_sources, &outpoint, &sources, Knows::Deposit);
     }
     HistoryIndex::new(receives, wallet_scripts(config))
         .with_origins(origins)
         .with_deposit_inputs(deposit_inputs)
-        .with_wallet_origins(wallet_origins(config))
+        .with_direct_sources(direct_sources)
+        .with_wallet_origins(defaults)
         .with_change_sides(sides)
 }
 
@@ -631,7 +717,7 @@ pub fn lightning_facts(
             continue;
         };
         let view = TxView::new(&ins, &outs);
-        if deposit_facts(prev_txid, &view, labels, &fundings).is_some_and(|(_, narrows)| narrows) {
+        if deposit_facts(prev_txid, &view, labels, &fundings).is_some_and(|facts| facts.narrows) {
             narrowed.insert(prev_txid.as_str());
         }
     }

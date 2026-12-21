@@ -14,8 +14,9 @@
 //!   KYC itself — the origin from a label tag, else its wallet's default
 //!   ([`HistoryIndex::coin_origin`]);
 //! - its **level** (the most serious note; `None` without notes), the other unspent coins of
-//!   its group (`linked`), its effective origin, and whether its group holds a coin known to a
-//!   KYC source (a KYC coin or one spent in a deposit, D67 §2);
+//!   its group (`linked`), its effective origin, whether its group holds a coin known to a KYC
+//!   source (a KYC coin or one spent in a deposit, D67 §2), and the indexes in the report's
+//!   source list of the sources linked to it (D67 §3);
 //! - whether its **public key is visible on the blockchain** (D66) — a separate fact, not a
 //!   privacy note and never part of its level: a Taproot output key is always in the output; a
 //!   hashed address (`P2pkh`, `P2wpkh`, `P2sh`, `P2wsh`) shows its key or script if a spend from
@@ -23,6 +24,7 @@
 //!   more of your unspent coins sit at that never-spent address.
 
 use super::graph::Graph;
+use super::sources::SourceTable;
 use super::{Coin, FindingKind, HistoryIndex, HistoryTx, Level, ScriptType, Settings};
 use crate::labels::{Origin, OriginFrom, outpoint_ref};
 use serde::Serialize;
@@ -63,7 +65,7 @@ pub enum KeyVisible {
 /// The privacy of one unspent coin. Serialized e.g. `{"txid": "…", "vout": 1, "level":
 /// "caution", "notes": [{"kind": "peel_chain", "length": 3, "level": "caution"}], "linked":
 /// ["…:0"], "origin": "unknown", "origin_default": false, "kyc_linked": false,
-/// "key_visible": "taproot"}`.
+/// "sources": [0], "key_visible": "taproot"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoinPrivacy {
     /// The tx that created the coin.
@@ -86,6 +88,8 @@ pub struct CoinPrivacy {
     pub origin_from: Option<OriginFrom>,
     /// Its group holds a coin known to a KYC source (spent or not — this coin included).
     pub kyc_linked: bool,
+    /// The KYC sources linked to it (D67 §3), as indexes into the report's `sources` list.
+    pub sources: Vec<usize>,
     /// Whether its public key is visible on the blockchain, and why (D66); `None` when only its
     /// hash is on the chain, or its address type is unknown. A fact apart from `level`.
     pub key_visible: Option<KeyVisible>,
@@ -143,30 +147,37 @@ pub fn analyze(
     settings: &Settings,
 ) -> Vec<CoinPrivacy> {
     let graph = super::graph::build(txs, index, settings);
-    analyze_with(txs, &graph, &unspent(txs), index, settings)
+    analyze_with(txs, &graph, &unspent(txs), index, settings).0
 }
 
-/// The privacy of every unspent coin of yours in `txs` (in history order, then by output), with
-/// the graph and the unspent coins ([`unspent`]) already at hand — so the Privacy tab's report
-/// ([`super::report_with`]) builds them once for the coins, the groups and the advice. `graph` must
-/// be built from `txs`, `coins` must be `unspent(txs)`, `index` must cover the whole history
-/// ([`super::history::coins_index`]).
+/// The privacy of every unspent coin of yours in `txs` (in history order, then by output) and
+/// the report's source names, with the graph and the unspent coins ([`unspent`]) already at
+/// hand — so the Privacy tab's report ([`super::report_with`]) builds them once for the coins,
+/// the groups and the advice. `graph` must be built from `txs`, `coins` must be `unspent(txs)`,
+/// `index` must cover the whole history ([`super::history::coins_index`]).
 pub fn analyze_with(
     txs: &[HistoryTx<'_>],
     graph: &Graph<'_>,
     coins: &[(usize, usize)],
     index: &HistoryIndex,
     settings: &Settings,
-) -> Vec<CoinPrivacy> {
-    // Coins known to a KYC source per group, past or present (D67 §2).
+) -> (Vec<CoinPrivacy>, Vec<Option<String>>) {
+    // Coins known to a KYC source per group, past or present (D67 §2), and each group's linked
+    // sources (D67 §3): the union over all its coins, spent or not.
     let mut kyc_coins: HashMap<usize, u32> = HashMap::new();
+    let mut group_sources: HashMap<usize, HashSet<Option<String>>> = HashMap::new();
     for tx in txs {
         for out in tx.view.outputs.iter().filter(|o| o.owned.is_some()) {
-            let wallet = out.owned.map(|o| o.wallet);
-            if index.coin_known_kyc(tx.txid, out.n, wallet)
-                && let Some(group) = out.address.and_then(|a| graph.group(a))
-            {
+            let direct = index.coin_sources(tx.txid, out.n, out.owned.map(|o| o.wallet));
+            if direct.is_empty() {
+                continue;
+            }
+            if let Some(group) = out.address.and_then(|a| graph.group(a)) {
                 *kyc_coins.entry(group).or_insert(0) += 1;
+                let set = group_sources.entry(group).or_default();
+                for known in direct {
+                    set.insert(known.source);
+                }
             }
         }
     }
@@ -208,11 +219,47 @@ pub fn analyze_with(
         }
     }
 
+    // Each unspent coin's linked sources, as a set of source names; a coin without an address
+    // is alone in its set (D41), so only its own direct sources link to it.
+    let mut coin_source_sets: Vec<HashSet<Option<String>>> = Vec::with_capacity(coins.len());
+    for &(t, o) in coins {
+        let tx = &txs[t];
+        let out = &tx.view.outputs[o];
+        let set: HashSet<Option<String>> = match group_of(t, o) {
+            Some(group) => group_sources.get(&group).cloned().unwrap_or_default(),
+            None => index
+                .coin_sources(tx.txid, out.n, out.owned.map(|o| o.wallet))
+                .into_iter()
+                .map(|known| known.source)
+                .collect(),
+        };
+        coin_source_sets.push(set);
+    }
+    let table = SourceTable::from_sources(
+        coin_source_sets
+            .iter()
+            .flat_map(|set| set.iter().cloned())
+            .collect::<Vec<_>>(),
+    );
+    let sources: Vec<Vec<usize>> = coin_source_sets
+        .iter()
+        .map(|set| {
+            let mut indexes: Vec<usize> = set
+                .iter()
+                .filter_map(|source| table.index_of(source))
+                .collect();
+            indexes.sort_unstable();
+            indexes
+        })
+        .collect();
+    let source_names = table.into_names();
+
     // The creating txs' findings, once per tx.
     let mut findings: HashMap<usize, Vec<super::Finding>> = HashMap::new();
-    coins
+    let out = coins
         .iter()
-        .map(|&(t, o)| {
+        .enumerate()
+        .map(|(ci, &(t, o))| {
             let tx = &txs[t];
             let out = &tx.view.outputs[o];
             let own = outpoint_ref(tx.txid, out.n);
@@ -246,11 +293,13 @@ pub fn analyze_with(
                 origin: origin.origin,
                 origin_default: origin.wallet_default,
                 origin_from: origin.tag_from,
-                kyc_linked: kyc > 0,
+                kyc_linked: !sources[ci].is_empty(),
+                sources: sources[ci].clone(),
                 key_visible,
             }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    (out, source_names)
 }
 
 /// Whether an unspent coin's public key is visible on the blockchain, and why (D66): a Taproot

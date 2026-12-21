@@ -384,6 +384,8 @@ tr.coin-detail td { background: var(--panel); padding: .6rem .9rem .9rem; }
 .cd-facts b { font-weight: 500; }
 .cd-addr { word-break: break-all; }
 .cd-notes .note { margin: .4rem 0 0; }
+.cd-sources { margin: 0; padding: 0; list-style: none; }
+.cd-sources li { margin: 0; }
 .cd-notes .pv-list .pv-item:first-child { border-top: 0; }
 .cd-key { margin-top: .5rem; }
 .key-line { margin: 0 0 .1rem; color: var(--muted); }

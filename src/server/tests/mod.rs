@@ -238,6 +238,21 @@ async fn coin_history_json(
     }
 }
 
+/// `GET /api/privacy/sources?coin=<coin>` as JSON, or its error status (D67 §3).
+async fn coin_sources_json(
+    state: &Arc<AppState>,
+    jar: &Creds,
+    coin: &str,
+) -> Result<Value, StatusCode> {
+    let params = CoinSourcesParams {
+        coin: Some(coin.to_string()),
+    };
+    match coin_sources(State(Arc::clone(state)), jar.clone(), Ok(Query(params))).await {
+        Ok(Json(body)) => Ok(serde_json::to_value(&body).unwrap()),
+        Err(AppError(code, _)) => Err(code),
+    }
+}
+
 fn rparams(wallet: Option<&str>, index: Option<&str>) -> ReceiveParams {
     ReceiveParams {
         wallet: wallet.map(str::to_string),
