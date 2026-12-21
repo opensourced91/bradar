@@ -221,6 +221,17 @@
     BT = boot({ hash: "#activity" }); await settle();
     check($("act-source").hidden, "no Lightning node: no source filter");
 
+    // A Core Lightning invoice deleted on the node shows its unknown final state, never canceled.
+    const deletedInvoice = { source: "lightning", amount_msat: 15000000, cursor: "1763372800:i:5", destination: null,
+      fee_msat: null, keysend: false, kind: "invoice", memo: "Invoice 43 — design work", status: "deleted_unknown", time: 1763372800 };
+    BT = boot({ hash: "#overview", ln: lnFx }); await settle();
+    routes.unshift([/^\/api\/transactions\?source=lightning$/, [200, { items: [deletedInvoice], next_cursor: null }]]);
+    G.location.hash = "#activity?source=lightning"; fire("hashchange"); await settle();
+    const delHTML = $("tx-list").innerHTML;
+    check(delHTML.includes("Deleted on the node · final state unknown") && delHTML.includes("Invoice 43 — design work") &&
+          !delHTML.includes("canceled") && !delHTML.includes("+15,000") && /tx-amt self/.test(delHTML),
+      "a deleted invoice shows as deleted with an unknown final state, neutral and unsigned");
+
     // Hide amounts: every amount and fee, and the memos (like labels).
     const toLnActivity = async () => { G.location.hash = "#activity?source=lightning"; fire("hashchange"); await settle(); };
     BT = boot({ hash: "#overview", ln: lnFx }); await settle();

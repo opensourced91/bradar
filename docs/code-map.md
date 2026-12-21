@@ -117,9 +117,10 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
   the accounts read.
 - `lnd.rs` — `Lnd` (the real LND node over Tor), `Endpoint`, the LND arm of the seam (credential
   check and normalization, call names, accounts, poll construction).
-- `cln.rs` — `Cln` (the Core Lightning node over Tor, D62 §3), `Endpoint` (the four fixed
-  snapshot reads), `PIN_MISMATCH`, `CHAIN_MOVE_PAGES`; the Core Lightning snapshot mapping, the
-  forward chain-move cursor and the locked-money rule of D62's amendment.
+- `cln.rs` — `Cln` (the Core Lightning node over Tor, D62 §3), `Endpoint` (the seven fixed
+  reads: the four snapshot reads, `listsendpays`, `listinvoices`, `decode`), `PIN_MISMATCH`,
+  `CHAIN_MOVE_PAGES`, `MAX_INVOICE_TEXT_BYTES`; the Core Lightning snapshot, payment-part and
+  invoice mapping, the forward chain-move cursor and the locked-money rule of D62's amendment.
 - `transport.rs` — `Transport` (the Tor HTTPS client the node kinds share: SOCKS5 by name, TLS,
   one keep-alive HTTP/1.1 connection), `MAX_RESPONSE_BYTES`, `REQUEST_TIMEOUT`, `IDLE_REUSE`,
   `MAX_NODE_MESSAGE`.
@@ -132,8 +133,10 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `history.rs` — `Payment`, `Invoice`, `HistoryMode`, `HistoryDb`, `sync`, `check_page`,
   `CANCELED_TOP_PAGE`.
 - `store.rs` — payments and invoices in `history.db`: `store`, `stored_indexes`, `next_unfinished`,
-  `top_invoice_canceled`, `cancel_absent`, `list` (the feed's Lightning part), `waiting`, `LnCursor`,
-  `bind_node`, `invoice_hints`.
+  `top_invoice_canceled`, `cancel_absent`, `deleted_absent`, `store_cln_payments`,
+  `seal_cln_payments`, `next_unfinished_cln_payments`, `cln_payments_seen`, `ClnProgress`,
+  `CLN_PAYMENTS_SEEN_KEY`, `CLN_PARTS_PER_GROUP`, `CLN_MAX_PART_ROWS`, `list` (the feed's
+  Lightning part), `waiting`, `LnCursor`, `bind_node`, `invoice_hints`.
 - `channels.rs` — `ChannelTx`, `from_node`, `tag_of`, `ChannelIndex`.
 - `accounts.rs` — `NodeAccount`, `mainnet_xpub`, `propose` → `Proposal`.
 - Tests: `lightning/tests.rs` (`history_fixture`), `<file>/tests.rs` beside each.

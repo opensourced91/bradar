@@ -1,5 +1,6 @@
-//! Your node's payments and invoices (D46): what they are to this app, the rules every value
-//! from the node must pass, and the sync that copies them into `history.db` page by page.
+//! Your node's payments and invoices (D46; Core Lightning's grouping and deleted invoices,
+//! D62): what they are to this app, the rules every value from the node must pass, and the sync
+//! that copies them into `history.db` page by page.
 //!
 //! ```text
 //!   poll task, each round (after the channel reads):
@@ -13,8 +14,8 @@
 //!                  of ≤ CANCELED_TOP_PAGE entries ending there, when the backend's history
 //!                  treats absence as cancellation
 //!       ④ unfinished (in flight / open, any expiry): re-read from the lowest, ≤ REREAD_PAGES
-//!                    a checked page proves an open invoice absent → canceled (when its
-//!                    HistoryMode says absence cancels)
+//!                    a checked page proves an open invoice absent → canceled (LND) or
+//!                    deleted_unknown (Core Lightning, never canceled)
 //!     summary + the latest movements → the view
 //! ```
 //!
@@ -27,15 +28,32 @@
 //! — and refuses one that isn't ([`check_page`]): a node that pages otherwise can't be paged
 //! safely, so nothing of that page is stored.
 //!
+//! **Core Lightning's contract (D62).** A CLN payment is several `listsendpays` attempts / MPP
+//! parts grouped by `(payment_hash, groupid)` into one head row; its open parts live in
+//! `ln_payment_parts` (see `crate::lightning::store::store_cln_payments`). Pages are forward
+//! only from the persisted `ln_cln_payments_seen` cursor. A group compacts only once the newer
+//! pass reached a short page: a succeeded group sets `compacted = 1` and drops its parts, an
+//! all-failed group becomes `failed` with `sealed_upto` and ignores entries at or below it (a
+//! retry part above the watermark reopens it). An entry at or below the cursor whose group has
+//! no stored head is ignored, so a reread never resurrects an evicted payment. Invoices are
+//! read with `listinvoices` and each entry decoded in memory for its creation time and route
+//! hints; `cancel_absent` is never run for CLN — a checked reread proving an open invoice absent
+//! stores `deleted_unknown` (D62 choice 6), never `canceled`. LND's steps ② and ③ and
+//! cancellation stay exactly as they were.
+//!
 //! **Rereads can meet fresh entries.** An entry can be created between the newer and reread
 //! passes; a backend can also reuse its highest deleted index (LND's native-SQL invoice backend
 //! can). Fresh entries are stored while room remains. At [`MAX_ROWS`], known rows still update,
 //! but a fresh entry is ignored and logged as `history full` rather than replacing a stored row.
+//! For CLN, a new group beyond `MAX_ROWS` evicts the oldest succeeded or failed-sealed head and
+//! forward catch-up ends with the newest groups.
 //!
 //! **Bounded.** ≤ [`PAGE_MAX`] entries a page (halved, down to [`PAGE_MIN`], while an answer is
 //! larger than the 2 MiB cap), ≤ [`MAX_ROWS`] stored per kind (older ones are then not fetched
 //! and the oldest are dropped as new ones come), one canceled-top invoice page of at most
-//! [`CANCELED_TOP_PAGE`] entries a round, and a memo ≤ [`MAX_MEMO_BYTES`].
+//! [`CANCELED_TOP_PAGE`] entries a round, and a memo ≤ [`MAX_MEMO_BYTES`]. Core Lightning adds
+//! `store::CLN_PARTS_PER_GROUP` live parts per open group and `store::CLN_MAX_PART_ROWS` part
+//! rows in all; an invoice string sent to `decode` is ≤ `cln::MAX_INVOICE_TEXT_BYTES`.
 //!
 //! **Written only by the current task.** Every DB step runs through [`HistoryDb`], which checks
 //! the hub's generation *under the DB lock*: a task that a config save, a rescan or Lock
@@ -128,7 +146,7 @@ pub struct PageRequest {
 }
 
 /// How a node backend's history lists page and treat an invoice missing from a reread (D62).
-/// One node kind is configured at a time; each backend reports these two behaviours.
+/// One node kind is configured at a time; each backend reports these behaviours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HistoryMode {
     /// Older entries can be asked for backwards (`PageRequest::reversed`). When false the sync
@@ -137,6 +155,14 @@ pub struct HistoryMode {
     /// A checked reread page proving an open invoice absent marks it canceled (and a deleted
     /// canceled top's index may be reused). False: absence is never treated as cancellation.
     pub absence_is_canceled: bool,
+    /// A checked reread page proving an open invoice absent stores `deleted_unknown` (D62
+    /// choice 6): CLN's `delinvoice` can delete a paid, unpaid or expired invoice, so absence
+    /// never proves cancellation. False for LND.
+    pub absence_marks_deleted: bool,
+    /// Payments arrive as parts grouped by `(payment_hash, groupid)` into one head per payment,
+    /// with a persisted `ln_cln_payments_seen` cursor (D62 choice 5). LND's one-row-per-payment
+    /// path is unchanged when false.
+    pub grouped_payments: bool,
 }
 
 /// Where a payment is.
@@ -166,6 +192,10 @@ pub enum InvoiceStatus {
     Open,
     Settled,
     Canceled,
+    /// A stored Core Lightning invoice whose open row a checked reread proved absent from the
+    /// node (D62 choice 6): it was deleted on the node, and whether it was paid is unknown.
+    /// Never returned by a node; never treated as canceled.
+    DeletedUnknown,
 }
 
 impl InvoiceStatus {
@@ -174,12 +204,14 @@ impl InvoiceStatus {
             InvoiceStatus::Open => "open",
             InvoiceStatus::Settled => "settled",
             InvoiceStatus::Canceled => "canceled",
+            InvoiceStatus::DeletedUnknown => "deleted_unknown",
         }
     }
 }
 
 /// A payment you sent, as stored. Never its preimage, its payment request or its route — only
-/// the destination of the attempt that succeeded.
+/// the destination of the attempt that succeeded. For Core Lightning, one entry is a sendpay
+/// attempt / MPP part (D62 §3): `groupid` names the group it belongs to (`None` for LND).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Payment {
     /// The node's list index (1, 2, …).
@@ -196,6 +228,9 @@ pub struct Payment {
     pub settled: Option<i64>,
     /// The last hop of the succeeded attempt's route (66 hex); `None` otherwise.
     pub destination: Option<String>,
+    /// Core Lightning: the `groupid` this sendpay entry belongs to (`(payment_hash, groupid)`
+    /// names the payment); `None` for LND's one-row-per-payment entries.
+    pub groupid: Option<u64>,
 }
 
 /// An invoice you made, as stored. Never its preimage or its payment request.
@@ -512,6 +547,93 @@ impl From<DbStop> for Stop {
     }
 }
 
+/// One kind's round for Core Lightning payments (D62 choice 5): the forward newer pass from
+/// the persisted `ln_cln_payments_seen` cursor (a fresh node starts at 0), then the unfinished
+/// reread over open groups and their pending parts. Compaction and sealing happen only after
+/// the newer pass reached a forward page shorter than asked, which proves every part up to the
+/// end of the node's list has been seen. The cursor never moves backwards, and the pages are
+/// inclusive on CLN's side (`offset + 1`), never reversed.
+async fn sync_grouped_payments<N: LightningNode>(
+    node: &N,
+    db: &HistoryDb,
+    pubkey: &str,
+    state: &mut SyncState,
+) -> Result<bool, Stop> {
+    let slot = Kind::Payments.slot();
+    let key = pubkey.to_string();
+    let mut cursor = {
+        let key = key.clone();
+        db.run(move |c| store::cln_payments_seen(c, &key)).await?
+    };
+    let cap = state.max_rows;
+    let mut budget = CATCH_UP_PAGES;
+    let mut more = false;
+    let mut at_end = false;
+    while budget > 0 {
+        budget -= 1;
+        let (request, batch) = fetch_page(
+            node,
+            Kind::Payments,
+            cursor,
+            false,
+            &mut state.page_size[slot],
+        )
+        .await?;
+        let full = batch.indexes().len() == request.max as usize;
+        let parts = match batch {
+            Batch::Payments(parts) => parts,
+            Batch::Invoices(_) => Vec::new(),
+        };
+        let key = key.clone();
+        let end = !full;
+        let stored = db
+            .run(move |c| store::store_cln_payments(c, &key, &parts, store::Mark::Newer, cap, end))
+            .await?;
+        cursor = stored.seen;
+        if !full {
+            at_end = true;
+            break;
+        }
+        more = budget == 0;
+    }
+    if at_end {
+        let key = key.clone();
+        db.run(move |c| store::seal_cln_payments(c, &key)).await?;
+    }
+    for _ in 0..REREAD_PAGES {
+        let after = state.reread_after[slot];
+        let next = {
+            let key = key.clone();
+            db.run(move |c| store::next_unfinished_cln_payments(c, &key, after))
+                .await?
+        };
+        let Some(next) = next else {
+            state.reread_after[slot] = 0;
+            break;
+        };
+        let (_, batch) = fetch_page(
+            node,
+            Kind::Payments,
+            next - 1,
+            false,
+            &mut state.page_size[slot],
+        )
+        .await?;
+        let last = batch.indexes().iter().copied().max().unwrap_or(next);
+        let parts = match batch {
+            Batch::Payments(parts) => parts,
+            Batch::Invoices(_) => Vec::new(),
+        };
+        let key = key.clone();
+        db.run(move |c| {
+            store::store_cln_payments(c, &key, &parts, store::Mark::Reread, cap, at_end).map(|_| ())
+        })
+        .await?;
+        state.reread_after[slot] = last;
+    }
+    Ok(more)
+}
+
 /// One kind's round: newer entries, older ones, a canceled invoice top, then the unfinished.
 /// Returns whether more is left to fetch.
 async fn sync_kind<N: LightningNode>(
@@ -522,6 +644,9 @@ async fn sync_kind<N: LightningNode>(
     state: &mut SyncState,
 ) -> Result<bool, Stop> {
     let mode = node.history_mode();
+    if kind == Kind::Payments && mode.grouped_payments {
+        return sync_grouped_payments(node, db, pubkey, state).await;
+    }
     let slot = kind.slot();
     let key = pubkey.to_string();
     let progress = {
@@ -625,10 +750,15 @@ async fn sync_kind<N: LightningNode>(
         let upper = full.then_some(last);
         let key = key.clone();
         let absent_cancels = mode.absence_is_canceled;
+        let absent_deletes = mode.absence_marks_deleted;
         db.run(move |c| {
             let stored = store::store(c, &key, &batch, store::Mark::Reread, cap)?;
-            if kind == Kind::Invoices && absent_cancels {
-                store::cancel_absent(c, &key, next, upper, &indexes)?;
+            if kind == Kind::Invoices {
+                if absent_cancels {
+                    store::cancel_absent(c, &key, next, upper, &indexes)?;
+                } else if absent_deletes {
+                    store::deleted_absent(c, &key, next, upper, &indexes)?;
+                }
             }
             Ok(stored)
         })

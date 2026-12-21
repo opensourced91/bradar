@@ -84,7 +84,7 @@ connection only while unlocked. The **files** are useless without the passphrase
 sends is verified against its txid and every history against its status hash. **Your Lightning
 node** (LND or Core Lightning), if connected, is reached with a credential that can only make the
 app's reads — an LND macaroon (D45, D46, D48; eight reads) or a Core Lightning rune with the seven
-reads (D62); its channel snapshot stays in memory, and LND's payments, invoices and channel
+reads (D62); its channel snapshot stays in memory, and its payments, invoices and channel
 transactions are stored encrypted.
 
 <details>

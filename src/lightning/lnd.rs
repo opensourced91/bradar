@@ -655,6 +655,7 @@ fn payment(raw: RawPayment, now: i64) -> Result<Payment, String> {
         created: history::check_time(created, now)?,
         settled,
         destination,
+        groupid: None,
     })
 }
 
@@ -831,6 +832,8 @@ impl LightningNode for Lnd {
         HistoryMode {
             backwards: true,
             absence_is_canceled: true,
+            absence_marks_deleted: false,
+            grouped_payments: false,
         }
     }
 

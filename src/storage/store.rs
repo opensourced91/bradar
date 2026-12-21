@@ -57,8 +57,8 @@ mod migrations;
 use migrations::MIGRATIONS;
 
 /// The oldest schema an existing `history.db` may have to be opened (D38): v8, which this
-/// version migrates to v9 (D43), v10 (D46), v11 (D47), v12 (D48), v13 (D50), v14 (D53) and
-/// v15 (D59). Older DBs are refused, not upgraded — see [`SchemaRefusal`].
+/// version migrates to v9 (D43), v10 (D46), v11 (D47), v12 (D48), v13 (D50), v14 (D53),
+/// v15 (D59) and v16 (D62). Older DBs are refused, not upgraded — see [`SchemaRefusal`].
 pub const BASELINE_VERSION: i64 = 8;
 
 /// The schema this version creates and migrates to: one per [`MIGRATIONS`] entry.

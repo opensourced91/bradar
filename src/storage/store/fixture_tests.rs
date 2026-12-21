@@ -1,8 +1,8 @@
 //! The on-disk compatibility check: `tests/vectors/history_v9_sqlcipher.db` is a schema-v9
 //! history DB **written by an older build** (rusqlite 0.40.2, SQLCipher 4.x) — test data only:
 //! a made-up wallet id, the public BIP84 test addresses, invented txids. Every build must open
-//! it with the normal [`open`] path — which migrates a copy of it to the latest schema (v15,
-//! D59) — and read back every row unchanged. A dependency upgrade
+//! it with the normal [`open`] path — which migrates a copy of it to the latest schema (v16,
+//! D62) — and read back every row unchanged. A dependency upgrade
 //! that changes SQLCipher's file format (or how a raw key is applied) fails here, before it
 //! can lock anyone out of their real `history.db`.
 //!
@@ -183,11 +183,43 @@ fn the_v9_fixture_written_by_an_older_build_opens_and_reads_back() {
         .unwrap();
     assert!(cipher.starts_with("4."), "SQLCipher {cipher}");
     // Written at v9; this build migrates the copy to v10 (D46), v11 (D47), v12 (D48), v13
-    // (D50), v14 (D53) and v15 (D59) on open.
+    // (D50), v14 (D53), v15 (D59) and v16 (D62) on open.
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 15);
+    assert_eq!(version, 16);
+    // v16's Core Lightning payment parts and the widened head lookup: there, and empty.
+    assert!(
+        dump(
+            &conn,
+            "ln_payment_parts",
+            "node_pubkey, payment_hash, groupid, idx"
+        )
+        .is_empty()
+    );
+    let head_lookup: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_ln_payments_hash'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        head_lookup
+            .replace(char::is_whitespace, "")
+            .contains("(node_pubkey,payment_hash,groupid)"),
+        "{head_lookup}"
+    );
+    for column in ["groupid", "compacted", "sealed_upto"] {
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('ln_payments') WHERE name = ?1",
+                [column],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "ln_payments.{column}");
+    }
     // v14's next-spend results (D53): there, and empty.
     assert!(dump(&conn, "next_spends", "txid, vout").is_empty());
     let memo_index: i64 = conn

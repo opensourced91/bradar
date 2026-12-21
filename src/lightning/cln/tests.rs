@@ -1,12 +1,14 @@
 use super::*;
-use crate::lightning::history::{HistoryDb, PAGE_MAX};
-use crate::lightning::{Hub, NodeKind, Poll, State, Timing};
-use crate::testing::fake_cln::{self, FakeCln, Mode};
+use crate::lightning::history::{self, HistoryDb, Kind, PAGE_MAX, SyncState};
+use crate::lightning::{Allowed, Hub, NodeKind, Poll, State, Timing, store};
+use crate::testing::fake_cln::{self, FakeCln, Mode, hash_hex, invoice_json, payment_json};
 use crate::testing::fake_electrum::FAKE_ONION;
 use crate::testing::fake_lnd::TestCert;
+use crate::util::TempPath;
 use bitcoin::hex::DisplayHex;
+use rusqlite::Connection;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;
 
 fn config(fake: &FakeCln, pin: Option<&TestCert>) -> LightningConfig {
@@ -1019,10 +1021,10 @@ fn new_checks_the_rune_and_refuses_a_macaroon() {
     );
 }
 
-/// The history lists are CLN's unavailable calls for now: no request is made, and the mode is
-/// forward-only without absence-as-cancellation (D62 §4).
+/// The history mode is forward-only, never treats absence as cancellation, marks a deleted
+/// invoice unknown and groups payments from sendpay parts (D62).
 #[tokio::test]
-async fn the_history_lists_are_unavailable_and_the_mode_is_forward_only() {
+async fn the_history_lists_page_forward_and_group_parts() {
     let fake = FakeCln::start(Mode::Normal).await;
     let node = cln(&fake, None);
     assert_eq!(
@@ -1030,19 +1032,866 @@ async fn the_history_lists_are_unavailable_and_the_mode_is_forward_only() {
         HistoryMode {
             backwards: false,
             absence_is_canceled: false,
+            absence_marks_deleted: true,
+            grouped_payments: true,
         }
     );
-    let err = node.payments(page(0, PAGE_MAX, false)).await.unwrap_err();
+    // Reversed paging is refused by the client itself, with no request.
+    let err = node.payments(page(0, PAGE_MAX, true)).await.unwrap_err();
     assert!(
-        matches!(&err, NodeError::Denied(m) if m.contains("Core Lightning")),
+        matches!(err, NodeError::Invalid(ref m) if m.contains("backwards")),
         "{err:?}"
     );
-    let err = node.invoices(page(0, PAGE_MAX, false)).await.unwrap_err();
+    let err = node.invoices(page(0, PAGE_MAX, true)).await.unwrap_err();
     assert!(
-        matches!(&err, NodeError::Denied(m) if m.contains("Core Lightning")),
+        matches!(err, NodeError::Invalid(ref m) if m.contains("backwards")),
         "{err:?}"
     );
-    assert!(fake.requests().is_empty(), "no request was made");
+    assert!(fake.requests().is_empty());
+}
+
+/// `listsendpays` and `listinvoices` map D62 §3/§5: every sendpay part carries its group id,
+/// exact amount and fee, status, created/settled time and succeeded destination; invoices are
+/// decoded in memory for their creation time and route-hint count, never retaining the text or
+/// preimage, and statuses map paid → settled, unpaid → open, expired → canceled.
+#[tokio::test]
+async fn reads_payments_and_invoices_forward_with_inclusive_starts_and_gaps() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let node = cln(&fake, None);
+
+    let first = node.payments(page(0, 2, false)).await.unwrap();
+    assert_eq!(first.iter().map(|p| p.index).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(
+        first[0].groupid,
+        Some(0),
+        "legacy sendpay's small group id is kept"
+    );
+    assert_eq!(
+        (first[0].status, first[0].amount_msat, first[0].fee_msat),
+        (PaymentStatus::Succeeded, 25_000_000, 3_000)
+    );
+    let dest = format!("02{}", "a1".repeat(32));
+    assert_eq!(first[0].destination.as_deref(), Some(dest.as_str()));
+    assert_eq!(first[1].status, PaymentStatus::Failed);
+    assert_eq!(
+        first[1].destination, None,
+        "failed parts carry no destination"
+    );
+    // Inclusive start = offset + 1: offset 2 asks start=3 and sees 3, 4, 6 (a gap at 5).
+    let second = node.payments(page(2, 3, false)).await.unwrap();
+    assert_eq!(
+        second.iter().map(|p| p.index).collect::<Vec<_>>(),
+        [3, 4, 6]
+    );
+    assert_eq!(
+        (second[0].groupid, second[2].groupid),
+        (Some(0x77), Some(0x77)),
+        "the two MPP parts share (payment_hash, groupid)"
+    );
+    let after_gap = node.payments(page(6, 5, false)).await.unwrap();
+    assert_eq!(
+        after_gap.iter().map(|p| p.index).collect::<Vec<_>>(),
+        [7, 9],
+        "after 6 comes 7 and 9: the short page ends the list"
+    );
+    assert_eq!(after_gap[1].status, PaymentStatus::InFlight);
+    assert_eq!(after_gap[1].amount_msat, 8_000_000);
+
+    let invoices = node.invoices(page(0, 10, false)).await.unwrap();
+    assert_eq!(
+        invoices.iter().map(|i| i.index).collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5, 7]
+    );
+    assert_eq!(
+        invoices[0].status,
+        InvoiceStatus::Canceled,
+        "expired → canceled"
+    );
+    assert_eq!(invoices[1].status, InvoiceStatus::Settled);
+    assert_eq!(invoices[1].amount_msat, 100_000_000);
+    assert_eq!(invoices[1].memo.as_deref(), Some("Coffee beans — November"));
+    assert_eq!(invoices[1].route_hints, 1);
+    assert!(invoices[1].settled.is_some());
+    assert!(!invoices[1].keysend);
+    assert_eq!(invoices[2].hash, hash_hex(0x44));
+    assert_eq!(
+        invoices[3].route_hints, 2,
+        "BOLT12 invoice_paths are counted"
+    );
+    assert_eq!(invoices[3].memo.as_deref(), Some("Podcast donation"));
+    assert_eq!(invoices[4].status, InvoiceStatus::Open);
+    assert_eq!(invoices[4].route_hints, 2);
+    assert_eq!(invoices[4].amount_msat, 15_000_000);
+    assert_eq!(
+        invoices[5].amount_msat, 0,
+        "an any-amount invoice has no amount"
+    );
+    assert_eq!(invoices[5].memo.as_deref(), Some("Any amount"));
+    assert!(
+        invoices[0].created > 0 && invoices[4].expires > invoices[4].created,
+        "creation comes from decode and expires_at from the list"
+    );
+
+    let requests = fake.requests();
+    let sendpay_bodies: Vec<&str> = requests
+        .iter()
+        .filter(|r| r.path == "/v1/listsendpays")
+        .map(|r| r.body.as_str())
+        .collect();
+    assert!(
+        sendpay_bodies.contains(&r#"{"index":"created","start":3,"limit":3}"#),
+        "inclusive start=offset+1, created index only: {sendpay_bodies:?}"
+    );
+    assert!(
+        sendpay_bodies
+            .iter()
+            .all(|b| !b.contains("reversed") && !b.contains("updated")),
+        "never reversed or updated: {sendpay_bodies:?}"
+    );
+    let decoded = requests.iter().filter(|r| r.path == "/v1/decode").count();
+    assert_eq!(
+        decoded,
+        invoices.len(),
+        "each invoice decoded once in memory"
+    );
+}
+
+/// A raw sendonion entry without an exact amount or fee is reported unavailable, never stored
+/// as zero; an unknown future status stays conservative (in flight / open).
+#[tokio::test]
+async fn a_missing_exact_amount_is_unavailable_and_unknown_statuses_stay_unfinished() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let node = cln(&fake, None);
+    {
+        let mut ledger = fake.ledger();
+        let mut raw = payment_json(
+            31,
+            "pending",
+            0x61,
+            0,
+            0,
+            5_000_000,
+            10,
+            1_700_000_000,
+            &format!("02{}", "11".repeat(32)),
+        );
+        raw.as_object_mut().unwrap().remove("amount_msat");
+        ledger.payments.push(raw);
+    }
+    let err = node.payments(page(30, 5, false)).await.unwrap_err();
+    let message = err.to_string();
+    assert!(
+        message.contains("exact amount") && message.contains("sendonion"),
+        "{message}"
+    );
+
+    let fake = FakeCln::start(Mode::Normal).await;
+    let node = cln(&fake, None);
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments.push(payment_json(
+            31,
+            "future-status",
+            0x61,
+            0,
+            0,
+            5_000_000,
+            10,
+            1_700_000_000,
+            &format!("02{}", "11".repeat(32)),
+        ));
+        let mut inv = invoice_json(
+            31,
+            "future-status",
+            Some(1_000),
+            "future",
+            1_700_000_000,
+            60,
+            0x62,
+            false,
+            0,
+        );
+        inv["bolt11"] = json!("lnbc1fake62t1700000000e60h0");
+        ledger.invoices.push(inv);
+    }
+    let payments = node.payments(page(30, 5, false)).await.unwrap();
+    assert_eq!(payments[0].status, PaymentStatus::InFlight);
+    let invoices = node.invoices(page(30, 5, false)).await.unwrap();
+    assert_eq!(invoices[0].status, InvoiceStatus::Open);
+}
+
+fn history_setup(tag: &str) -> (TempPath, Arc<Mutex<Connection>>, HistoryDb) {
+    let path = TempPath::db(&format!("cln_history_{tag}"));
+    let conn = crate::storage::store::open(&path, &crate::storage::db_key::DbKey::test()).unwrap();
+    let db = Arc::new(Mutex::new(conn));
+    let hub = Arc::new(Hub::new());
+    let generation = hub.reset(State::Connecting);
+    let writer = HistoryDb::new(Arc::clone(&db), Arc::clone(&hub), generation);
+    (path, db, writer)
+}
+
+fn demo_pubkey() -> String {
+    format!("02{}", "11".repeat(32))
+}
+
+async fn sync_cln(fake: &FakeCln, writer: &HistoryDb, state: &mut SyncState) -> history::Synced {
+    let node = cln(fake, None);
+    history::sync(&node, Allowed::all(), writer, &demo_pubkey(), state)
+        .await
+        .unwrap()
+}
+
+fn pstate(db: &Arc<Mutex<Connection>>, idx: u64) -> (String, i64, i64, Option<i64>) {
+    db.lock()
+        .unwrap()
+        .query_row(
+            "SELECT status, amount_msat, fee_msat, sealed_upto FROM ln_payments WHERE idx = ?1",
+            [idx],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap()
+}
+
+fn pcount(db: &Arc<Mutex<Connection>>, table: &str) -> i64 {
+    db.lock()
+        .unwrap()
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+fn inv_status(db: &Arc<Mutex<Connection>>, idx: u64) -> String {
+    db.lock()
+        .unwrap()
+        .query_row(
+            "SELECT status FROM ln_invoices WHERE idx = ?1",
+            [idx],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// A CLN payment split into MPP parts or retried after a failed attempt is one head with the
+/// complete status, summed amount and fee; a re-seen pending part is re-read until it resolves,
+/// then the succeeded group compacts and later re-seen indexes change nothing.
+#[tokio::test]
+async fn a_split_and_retried_group_is_one_payment_and_resolves_its_pending_part() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let (path, db, writer) = history_setup("split_retry");
+    let mut state = SyncState::small(2, 1_000);
+    // The demo ledger: two MPP parts of one group at indexes 3 and 6 (separated by other
+    // entries), a failed attempt at 4 followed by its success at 7, and a pending group at 9.
+    let mut synced = sync_cln(&fake, &writer, &mut state).await;
+    while synced.more {
+        synced = sync_cln(&fake, &writer, &mut state).await;
+    }
+    let hash33 = hash_hex(0x33);
+    let (idx33, status33, amount33, fee33, compacted33): (u64, String, i64, i64, i64) = db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT idx, status, amount_msat, fee_msat, compacted FROM ln_payments \
+             WHERE payment_hash = ?1 AND groupid = '119'",
+            [&hash33],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (idx33, status33.as_str(), amount33, fee33, compacted33),
+        (3, "succeeded", 120_500_000, 15_400, 1),
+        "one head: both parts summed, folded and compacted"
+    );
+    assert_eq!(
+        pcount(&db, "ln_payments"),
+        5,
+        "5 payment groups, not 7 part rows"
+    );
+    assert_eq!(
+        pcount(&db, "ln_payment_parts"),
+        1,
+        "only the pending group keeps a part"
+    );
+    let hash44 = hash_hex(0x44);
+    let (status44, amount44, fee44): (String, i64, i64) = db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT status, amount_msat, fee_msat FROM ln_payments \
+             WHERE payment_hash = ?1 AND groupid = '0'",
+            [&hash44],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (status44.as_str(), amount44, fee44),
+        ("succeeded", 30_000_000, 12_000),
+        "the failed attempt adds no amount or fee"
+    );
+
+    // Compaction is idempotent: re-serving the compacted group's parts on a reread page keeps
+    // totals, status, row count and cursor unchanged.
+    let seen_before = store::cln_payments_seen(&db.lock().unwrap(), &demo_pubkey()).unwrap();
+    let reopened = cln(&fake, None);
+    let stale = reopened.payments(page(2, 2, false)).await.unwrap();
+    let mut conn = db.lock().unwrap();
+    let progress = store::store_cln_payments(
+        &mut conn,
+        &demo_pubkey(),
+        &stale,
+        store::Mark::Reread,
+        1_000,
+        true,
+    )
+    .unwrap();
+    drop(conn);
+    assert_eq!(
+        progress.seen, seen_before,
+        "the cursor never moves backwards"
+    );
+    let totals: (i64, i64, String, i64) = db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT amount_msat, fee_msat, status, compacted FROM ln_payments \
+             WHERE payment_hash = ?1 AND groupid = '119'",
+            [&hash33],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        totals,
+        (120_500_000, 15_400, "succeeded".into(), 1),
+        "re-seeing compacted indexes changes nothing"
+    );
+    assert_eq!(pcount(&db, "ln_payments"), 5);
+    drop(path);
+}
+
+/// The pending part of a succeeded group keeps it uncompacted; every reread visits the part
+/// until it becomes complete, then the group compacts with the new totals.
+#[tokio::test]
+async fn a_succeeded_group_with_a_pending_part_is_not_compacted_until_it_resolves() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let now = 1_790_000_000u64;
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments = vec![
+            payment_json(
+                1,
+                "complete",
+                0x51,
+                0,
+                0,
+                10_000_000,
+                100,
+                now,
+                &format!("02{}", "33".repeat(32)),
+            ),
+            payment_json(
+                2,
+                "pending",
+                0x51,
+                0,
+                1,
+                5_000_000,
+                50,
+                now + 1,
+                &format!("02{}", "33".repeat(32)),
+            ),
+        ];
+    }
+    let (_path, db, writer) = history_setup("pending_until_resolved");
+    let mut state = SyncState::small(5, 1_000);
+    sync_cln(&fake, &writer, &mut state).await;
+    let (status, amount, fee, compacted): (String, i64, i64, i64) = db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT status, amount_msat, fee_msat, compacted FROM ln_payments WHERE idx = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (status.as_str(), amount, fee, compacted),
+        ("succeeded", 10_000_000, 100, 0),
+        "final status is shown, but the pending part keeps the group open"
+    );
+    assert_eq!(pcount(&db, "ln_payment_parts"), 2);
+
+    // Next round with nothing new: the newer page is empty (a short page), then the reread
+    // visits the pending part from the group's first index.
+    let before = fake.requests().len();
+    sync_cln(&fake, &writer, &mut state).await;
+    let reread = fake.requests()[before..]
+        .iter()
+        .filter(|r| r.path == "/v1/listsendpays")
+        .map(|r| r.body.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        reread.iter().any(|b| b.contains(r#""start":1"#)),
+        "the reread visited the group's pending part: {reread:?}"
+    );
+    assert_eq!(pcount(&db, "ln_payment_parts"), 2, "still visiting it");
+
+    // Resolve the pending part to complete.
+    {
+        let mut ledger = fake.ledger();
+        let pending = ledger
+            .payments
+            .iter_mut()
+            .find(|p| p["created_index"] == 2)
+            .unwrap();
+        pending["status"] = json!("complete");
+        pending["completed_at"] = json!(now + 5);
+    }
+    sync_cln(&fake, &writer, &mut state).await;
+    let (status, amount, fee, compacted, settled): (String, i64, i64, i64, i64) = db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT status, amount_msat, fee_msat, compacted, settled FROM ln_payments WHERE idx = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (status.as_str(), amount, fee, compacted, settled),
+        ("succeeded", 15_000_000, 150, 1, 1_790_000_004),
+        "both complete parts summed, earliest completion kept, parts deleted"
+    );
+    assert_eq!(pcount(&db, "ln_payment_parts"), 0);
+}
+
+/// An all-failed group seals with `sealed_upto`; its folded indexes stay ignored even when a
+/// reread page serves them again, and a retry part above the watermark reopens it, then a
+/// later seal moves the watermark on without double counting.
+#[tokio::test]
+async fn a_failed_group_seals_and_a_retry_after_the_seal_moves_the_watermark() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let now = 1_790_000_000u64;
+    let dest = format!("02{}", "55".repeat(32));
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments = vec![
+            // An unrelated open group at index 1 makes the reread pass cover indexes 1..5.
+            payment_json(1, "pending", 0x72, 0, 0, 1_000, 0, now, &dest),
+            payment_json(2, "failed", 0x71, 0, 0, 10_000_000, 0, now + 1, &dest),
+            payment_json(3, "failed", 0x71, 0, 1, 20_000_000, 0, now + 2, &dest),
+        ];
+    }
+    let (_path, db, writer) = history_setup("failed_seal_retry");
+    let mut state = SyncState::small(5, 1_000);
+    sync_cln(&fake, &writer, &mut state).await;
+    assert_eq!(
+        pstate(&db, 2),
+        ("failed".into(), 0, 0, Some(3)),
+        "all-failed group sealed at the cursor with no amount or fee"
+    );
+    assert_eq!(pcount(&db, "ln_payments"), 2);
+    let hash71 = hash_hex(0x71);
+    let parts71 = |db: &Arc<Mutex<Connection>>| -> i64 {
+        db.lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM ln_payment_parts WHERE payment_hash = ?1",
+                [&hash71],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(parts71(&db), 0);
+    assert_eq!(
+        store::cln_payments_seen(&db.lock().unwrap(), &demo_pubkey()).unwrap(),
+        3
+    );
+
+    // A retry part above sealed_upto (3) reopens the failed group as in flight, keeping its
+    // old earliest created time and watermark; on the reread page its old folded indexes 2 and
+    // 3 are served again and stay ignored.
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments.push(payment_json(
+            5,
+            "pending",
+            0x71,
+            0,
+            2,
+            30_000_000,
+            200,
+            now + 10,
+            &dest,
+        ));
+    }
+    sync_cln(&fake, &writer, &mut state).await;
+    let (status, compacted, sealed, created): (String, i64, Option<i64>, i64) = db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT status, compacted, sealed_upto, created FROM ln_payments WHERE idx = 2",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (status.as_str(), compacted, sealed, created),
+        ("in_flight", 0, Some(3), now as i64 + 1),
+        "reopened, old watermark kept until the next seal, earliest created kept"
+    );
+    assert_eq!(
+        parts71(&db),
+        1,
+        "only the retry part is stored; next_unfinished visits it"
+    );
+
+    // Resolve the retry part: the group becomes succeeded and compacts with the retry's fee.
+    {
+        let mut ledger = fake.ledger();
+        let retry = ledger
+            .payments
+            .iter_mut()
+            .find(|p| p["created_index"] == 5)
+            .unwrap();
+        retry["status"] = json!("complete");
+        retry["completed_at"] = json!(now + 14);
+    }
+    sync_cln(&fake, &writer, &mut state).await;
+    let (status, amount, fee, compacted, sealed): (String, i64, i64, i64, Option<i64>) = db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT status, amount_msat, fee_msat, compacted, sealed_upto \
+             FROM ln_payments WHERE idx = 2",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (status.as_str(), amount, fee, compacted, sealed),
+        ("succeeded", 30_000_000, 200, 1, None),
+        "only the retry's complete part counted, no double counting"
+    );
+    assert_eq!(parts71(&db), 0);
+}
+
+/// Two payments with the same small `groupid` (legacy sendpay uses 0) but different hashes stay
+/// two separate heads and never merge; many failed attempts keep at most one failed part.
+#[tokio::test]
+async fn the_same_groupid_with_different_hashes_never_merges_and_failed_attempts_collapse() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let now = 1_790_000_000u64;
+    let dest = format!("02{}", "77".repeat(32));
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments = vec![
+            payment_json(1, "complete", 0x81, 0, 0, 10_000_000, 100, now, &dest),
+            payment_json(2, "complete", 0x82, 0, 0, 20_000_000, 200, now + 1, &dest),
+            payment_json(3, "failed", 0x83, 9, 0, 1_000, 0, now + 2, &dest),
+            payment_json(4, "failed", 0x83, 9, 1, 2_000, 0, now + 3, &dest),
+            payment_json(5, "failed", 0x83, 9, 2, 3_000, 0, now + 4, &dest),
+            payment_json(6, "complete", 0x83, 9, 3, 3_000_000, 300, now + 5, &dest),
+        ];
+    }
+    let (_path, db, writer) = history_setup("same_groupid");
+    let mut state = SyncState::small(2, 1_000);
+    let mut synced = sync_cln(&fake, &writer, &mut state).await;
+    while synced.more {
+        synced = sync_cln(&fake, &writer, &mut state).await;
+    }
+    assert_eq!(pcount(&db, "ln_payments"), 3, "three hashes, three heads");
+    let heads: Vec<(u64, String, String, i64, i64, i64)> = db
+        .lock()
+        .unwrap()
+        .prepare(
+            "SELECT idx, payment_hash, status, amount_msat, fee_msat, compacted \
+             FROM ln_payments ORDER BY idx",
+        )
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        heads,
+        [
+            (1, hash_hex(0x81), "succeeded".into(), 10_000_000, 100, 1),
+            (2, hash_hex(0x82), "succeeded".into(), 20_000_000, 200, 1),
+            (3, hash_hex(0x83), "succeeded".into(), 3_000_000, 300, 1),
+        ]
+    );
+    assert_eq!(pcount(&db, "ln_payment_parts"), 0);
+}
+
+/// An open invoice a checked CLN reread proves absent becomes `deleted_unknown` (never
+/// canceled), leaves `waiting` and `next_unfinished`, while an expired invoice maps to canceled
+/// and a settled invoice deleted from the node stays settled; an any-amount invoice stores 0.
+#[tokio::test]
+async fn deleted_invoices_become_deleted_unknown_and_leave_the_reread_set() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let now = 1_790_000_000u64;
+    let day = 86_400u64;
+    {
+        let mut ledger = fake.ledger();
+        ledger.invoices = vec![
+            invoice_json(
+                1,
+                "unpaid",
+                Some(5_000_000),
+                "unpaid deleted",
+                now,
+                3600,
+                0x91,
+                false,
+                0,
+            ),
+            invoice_json(
+                2,
+                "unpaid",
+                Some(6_000_000),
+                "paid then deleted",
+                now,
+                3600,
+                0x92,
+                false,
+                0,
+            ),
+            invoice_json(
+                3,
+                "paid",
+                Some(7_000_000),
+                "settled stays",
+                now - day,
+                day,
+                0x93,
+                false,
+                0,
+            ),
+            invoice_json(
+                4,
+                "expired",
+                Some(8_000_000),
+                "expired canceled",
+                now - day,
+                60,
+                0x94,
+                false,
+                0,
+            ),
+            invoice_json(
+                5,
+                "unpaid",
+                None,
+                "any amount",
+                now,
+                10 * day,
+                0x95,
+                false,
+                0,
+            ),
+        ];
+    }
+    let (_path, db, writer) = history_setup("deleted_invoices");
+    let mut state = SyncState::small(10, 1_000);
+    let mut synced = sync_cln(&fake, &writer, &mut state).await;
+    while synced.more {
+        synced = sync_cln(&fake, &writer, &mut state).await;
+    }
+    assert_eq!(inv_status(&db, 1), "open");
+    assert_eq!(inv_status(&db, 5), "open");
+
+    // The node deletes 1 (unpaid), 2 (unpaid then paid before we saw it) and 3 (settled), and
+    // settles 5 (any amount) to 500 msat.
+    {
+        let mut ledger = fake.ledger();
+        ledger.invoices.retain(|i| {
+            i["created_index"] != 1 && i["created_index"] != 2 && i["created_index"] != 3
+        });
+        let five = ledger
+            .invoices
+            .iter_mut()
+            .find(|i| i["created_index"] == 5)
+            .unwrap();
+        five["status"] = json!("paid");
+        five["amount_received_msat"] = json!(500);
+        five["paid_at"] = json!(now + 50);
+    }
+    synced = sync_cln(&fake, &writer, &mut state).await;
+    while synced.more {
+        synced = sync_cln(&fake, &writer, &mut state).await;
+    }
+    assert_eq!(
+        inv_status(&db, 1),
+        "deleted_unknown",
+        "absence is never proof of cancellation"
+    );
+    assert_eq!(inv_status(&db, 2), "deleted_unknown");
+    assert_eq!(inv_status(&db, 3), "settled", "settled history stays");
+    assert_eq!(inv_status(&db, 4), "canceled", "expired maps to canceled");
+    assert_eq!(inv_status(&db, 5), "settled");
+    let amount5: i64 = db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT amount_msat FROM ln_invoices WHERE idx = 5",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        amount5, 500,
+        "paid amount_received replaces the any-amount 0"
+    );
+
+    // waiting excludes deleted_unknown at once; next_unfinished no longer visits 1 or 2.
+    let waiting = store::waiting(
+        &db.lock().unwrap(),
+        &demo_pubkey(),
+        i64::try_from(now).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        waiting.is_empty(),
+        "deleted and expired invoices are not waiting; any-amount was settled"
+    );
+    assert_eq!(
+        store::next_unfinished(&db.lock().unwrap(), &demo_pubkey(), Kind::Invoices, 0).unwrap(),
+        None
+    );
+    let before = fake.requests().len();
+    sync_cln(&fake, &writer, &mut state).await;
+    let rereads: Vec<String> = fake.requests()[before..]
+        .iter()
+        .filter(|r| r.path == "/v1/listinvoices")
+        .map(|r| r.body.clone())
+        .collect();
+    assert!(
+        !rereads
+            .iter()
+            .any(|b| b == r#"{"index":"created","start":1,"limit":10}"#),
+        "no reread from the deleted open invoice: {rereads:?}"
+    );
+}
+
+/// At the head cap, an old in-flight head keeps its reread page while an evicted group's
+/// indexes the node still serves on that page are ignored: they are at or below the cursor
+/// with no stored head, so nothing is resurrected, the cursor never moves backwards and
+/// nothing else is evicted. A forward catch-up at the cap ends with the newest groups.
+#[tokio::test]
+async fn reread_cannot_resurrect_an_evicted_group_and_forward_catch_up_keeps_newest() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let now = 1_790_000_000u64;
+    let dest = format!("02{}", "66".repeat(32));
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments = vec![
+            payment_json(1, "pending", 0x61, 0, 0, 5_000_000, 0, now + 10, &dest),
+            payment_json(2, "complete", 0x62, 0, 0, 10_000_000, 100, now + 1, &dest),
+            payment_json(3, "complete", 0x63, 0, 0, 20_000_000, 200, now + 20, &dest),
+        ];
+    }
+    let (_path, db, writer) = history_setup("evict_resurrect");
+    let mut state = SyncState::small(2, 2);
+    sync_cln(&fake, &writer, &mut state).await;
+    assert_eq!(
+        store::cln_payments_seen(&db.lock().unwrap(), &demo_pubkey()).unwrap(),
+        3
+    );
+    let heads = |db: &Arc<Mutex<Connection>>| -> Vec<(u64, String)> {
+        db.lock()
+            .unwrap()
+            .prepare("SELECT idx, status FROM ln_payments ORDER BY idx")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        heads(&db),
+        [(1, "in_flight".into()), (3, "succeeded".into())],
+        "old succeeded group 2 was evicted; open group 1 and newer group 3 stayed"
+    );
+
+    // The node still serves group 2's index 2; the reread of in-flight head 1 covers it.
+    let before = fake.requests().len();
+    sync_cln(&fake, &writer, &mut state).await;
+    let reread_bodies: Vec<String> = fake.requests()[before..]
+        .iter()
+        .filter(|r| r.path == "/v1/listsendpays")
+        .map(|r| r.body.clone())
+        .collect();
+    assert!(
+        reread_bodies
+            .iter()
+            .any(|b| b == r#"{"index":"created","start":1,"limit":2}"#),
+        "a reread page served index 2 again: {reread_bodies:?}"
+    );
+    assert_eq!(
+        heads(&db),
+        [(1, "in_flight".into()), (3, "succeeded".into())],
+        "the evicted group is not stored again, and group 3 is not evicted"
+    );
+    assert_eq!(
+        store::cln_payments_seen(&db.lock().unwrap(), &demo_pubkey()).unwrap(),
+        3,
+        "the cursor never moved backwards (the page's highest index was 2)"
+    );
+    assert_eq!(pcount(&db, "ln_payment_parts"), 1);
+
+    // Forward catch-up at the cap: 6 entries with a cap of 4 keeps the newest four (3..6),
+    // not the oldest prefix.
+    let fake = FakeCln::start(Mode::Normal).await;
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments = (1..=6)
+            .map(|i| {
+                payment_json(
+                    i,
+                    "complete",
+                    0x60 + i as u8,
+                    0,
+                    0,
+                    1_000 * i,
+                    10,
+                    now + i,
+                    &dest,
+                )
+            })
+            .collect();
+    }
+    let (_path, db2, writer2) = history_setup("forward_cap");
+    let mut state = SyncState::small(2, 4);
+    let mut synced = sync_cln(&fake, &writer2, &mut state).await;
+    while synced.more {
+        synced = sync_cln(&fake, &writer2, &mut state).await;
+    }
+    let kept: Vec<u64> = db2
+        .lock()
+        .unwrap()
+        .prepare("SELECT idx FROM ln_payments ORDER BY idx")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(kept, [3, 4, 5, 6], "the newest four, not the oldest prefix");
+    assert!(
+        store::summary(&db2.lock().unwrap(), &demo_pubkey())
+            .unwrap()
+            .capped
+    );
+    assert_eq!(
+        store::cln_payments_seen(&db2.lock().unwrap(), &demo_pubkey()).unwrap(),
+        6
+    );
 }
 
 fn test_db(
@@ -1057,7 +1906,8 @@ fn test_db(
 }
 
 /// The poll loop over the real client: the snapshot lands in the view, the node's identity and
-/// optional graph sync are not invented, and the history lists say why they are unavailable.
+/// optional graph sync are not invented, and the Core Lightning history is read, grouped and
+/// decoded (D62): 5 payment groups and 6 invoices, with no unavailable payments or invoices.
 #[tokio::test]
 async fn the_poll_loop_over_the_real_client() {
     let fake = FakeCln::start(Mode::Normal).await;
@@ -1079,7 +1929,13 @@ async fn the_poll_loop_over_the_real_client() {
     );
     for _ in 0..400 {
         if hub.view().state == State::Connected {
-            break;
+            let v = hub.view();
+            if v.history
+                .as_ref()
+                .is_some_and(|h| h.payments == 5 && h.invoices == 6)
+            {
+                break;
+            }
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
@@ -1099,18 +1955,21 @@ async fn the_poll_loop_over_the_real_client() {
         .map(|u| (u.feature, u.reason.as_str()))
         .collect();
     assert!(
-        unavailable
+        !unavailable
             .iter()
-            .any(|(f, r)| *f == "payments" && r.contains("Core Lightning")),
-        "{unavailable:?}"
+            .any(|(f, _)| *f == "payments" || *f == "invoices"),
+        "the CLN history is available: {unavailable:?}"
     );
-    assert!(
-        unavailable
-            .iter()
-            .any(|(f, r)| *f == "invoices" && r.contains("Core Lightning")),
-        "{unavailable:?}"
-    );
-    let history = view.history.expect("the empty summary is stored");
-    assert_eq!((history.payments, history.invoices), (0, 0));
+    let history = view.history.expect("the synced summary");
+    assert_eq!((history.payments, history.invoices), (5, 6));
+    let payments: i64 = hub_payments(&db);
+    assert_eq!(payments, 5);
     task.abort();
+}
+
+fn hub_payments(db: &Arc<Mutex<Connection>>) -> i64 {
+    db.lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM ln_payments", [], |r| r.get(0))
+        .unwrap()
 }

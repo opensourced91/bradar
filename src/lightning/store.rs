@@ -1,6 +1,16 @@
-//! Your Lightning node's payments and invoices in `history.db` (schema v10, D46; the memo index v11, D47; its channel txs v12, D48, `crate::lightning::channels`): what the sync
-//! writes ([`store`], [`cancel_absent`], [`bind_node`], [`forget`]) and what the Activity feed reads ([`list`],
+//! Your Lightning node's payments and invoices in `history.db` (schema v10, D46; the memo index v11, D47; its channel txs v12, D48, `crate::lightning::channels`; Core Lightning's grouped
+//! payment heads and parts v16, D62): what the sync writes ([`store`], [`store_cln_payments`],
+//! [`seal_cln_payments`], [`cancel_absent`], [`deleted_absent`], [`bind_node`], [`forget`]) and what the Activity feed reads ([`list`],
 //! [`waiting`]; D58) and the live view ([`latest`]).
+//!
+//! **Core Lightning's payment model (D62 choice 5).** `Cln` lists one entry per route attempt or
+//! MPP part. [`store_cln_payments`] groups the parts by `(node_pubkey, payment_hash, groupid)`
+//! into one `ln_payments` head per payment and keeps the live parts in `ln_payment_parts` while
+//! the group is open. The internal `not_stored` status marks a tombstone head (a group wider than
+//! [`CLN_PARTS_PER_GROUP`] or tombstoned at [`CLN_MAX_PART_ROWS`]): it is filtered out of every
+//! list, count and summary, and ignores later parts. [`CLN_PAYMENTS_SEEN_KEY`] is the persisted
+//! high-water cursor; entries at or below it with no stored head are never resurrected. Grouping
+//! and compaction recompute only touched heads; LND rows keep `groupid` NULL and never use parts.
 //!
 //! **One node at a time.** Rows are keyed `(node_pubkey, index)` and the `meta` key
 //! [`NODE_KEY`] names the node they belong to — the pubkey the sync last saw. A sync
@@ -22,7 +32,9 @@
 //! of the last row (`kind` = `p` or `i`), parsed strictly ([`LnCursor::parse`]); the Activity
 //! feed carries it as its Lightning part (`crate::wallet::feed`, D58).
 
-use crate::lightning::history::{Batch, HistorySummary, Kind, MAX_INDEX};
+use crate::lightning::history::{
+    Batch, HistorySummary, InvoiceStatus, Kind, MAX_INDEX, MAX_MSAT, Payment, PaymentStatus,
+};
 use crate::wallet::transactions::BadRequest;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -32,6 +44,31 @@ use std::fmt;
 
 /// The `meta` key naming the node whose rows are stored.
 pub const NODE_KEY: &str = "ln_node";
+
+/// The `meta` key holding the highest Core Lightning created index ever processed (D62
+/// choice 5), stored or not; absent = 0. It is the newer pass's position because compaction
+/// deletes part indexes, and it is purged with the node's other `ln_` keys.
+pub const CLN_PAYMENTS_SEEN_KEY: &str = "ln_cln_payments_seen";
+
+/// Most open Core Lightning payment parts kept for one group (D62 choice 5): pending and
+/// complete parts together; failed parts are capped at one separately. xpay sets six parts
+/// only for a destination missing from the gossip map, and leaves an announced destination to
+/// askrene, whose `getroutes` default is 100 routes per call; CLN's HTLC ceiling is 483 per
+/// channel (30 by default). 4,096 is more than eight full channels at that protocol maximum
+/// and more than forty askrene calls, so an honest large MPP on a personal node fits. A wider
+/// group becomes a `not_stored` tombstone head (`compacted = 1`, no parts), never partial
+/// totals. Cost: at most 4,096 part rows (~413 bytes each with the primary key ≈ 1.7 MB) for
+/// one group; [`CLN_MAX_PART_ROWS`] bounds all groups together.
+pub const CLN_PARTS_PER_GROUP: u64 = 4_096;
+
+/// Hard cap on `ln_payment_parts` rows across all open Core Lightning payment groups (D62
+/// choice 5). At rest it is zero: every succeeded or failed-sealed group has deleted its
+/// parts. At the cap the oldest open group is tombstoned and its parts deleted, so no group
+/// is ever shown with partial totals. Cost: 100,000 rows × ~413 bytes with the primary key ≈
+/// 41.3 MB, measured in plain SQLite (SQLCipher a little more); with `ln_payments`' 100,000
+/// rows (≈ 690 bytes each with its three indexes ≈ 69.3 MB) the two caps allow at most about
+/// 111 MB, while the ordinary resting history of 100,000 payments is about 69 MB.
+pub const CLN_MAX_PART_ROWS: u64 = 100_000;
 
 /// Most open invoices listed as "waiting to be paid".
 pub const MAX_WAITING: u32 = 50;
@@ -68,7 +105,7 @@ pub fn progress(conn: &Connection, pubkey: &str, kind: Kind) -> Result<Progress,
     let (count, max_index, min_index): (u64, u64, u64) = conn.query_row(
         &format!(
             "SELECT COUNT(*), COALESCE(MAX(idx), 0), COALESCE(MIN(idx), 0) FROM {} \
-             WHERE node_pubkey = ?1",
+             WHERE node_pubkey = ?1 AND status != 'not_stored'",
             table(kind)
         ),
         [pubkey],
@@ -101,6 +138,18 @@ fn meta(conn: &Connection, key: &str) -> Result<Option<String>, Box<dyn Error>> 
     Ok(conn
         .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
         .optional()?)
+}
+
+/// How far Core Lightning's payment history was paged: the highest created index ever
+/// processed (D62 choice 5), whether or not it was stored. A fresh node starts at 0.
+pub fn cln_payments_seen(_conn: &Connection, _pubkey: &str) -> Result<u64, Box<dyn Error>> {
+    match meta(_conn, CLN_PAYMENTS_SEEN_KEY)? {
+        None => Ok(0),
+        Some(text) => text.parse::<u64>().map_err(|_| {
+            "the stored Core Lightning payment position isn't a number, so the history isn't readable"
+                .into()
+        }),
+    }
 }
 
 fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<(), Box<dyn Error>> {
@@ -293,6 +342,624 @@ pub fn mark_backfilled(conn: &Connection, kind: Kind, capped: bool) -> Result<()
     )
 }
 
+// ---------- Core Lightning: payment heads and parts (D62 choice 5) ----------
+
+/// What a Core Lightning payment page left stored.
+#[derive(Debug, Default, PartialEq)]
+pub struct ClnProgress {
+    /// Stored heads shown in the history (an internal `not_stored` tombstone excluded).
+    pub count: u64,
+    /// `ln_cln_payments_seen` after this page: the highest created index ever processed.
+    pub seen: u64,
+}
+
+/// One Core Lightning payment head row.
+struct Head {
+    idx: u64,
+    status: String,
+    compacted: bool,
+    sealed_upto: Option<u64>,
+    created: i64,
+}
+
+fn cln_head(
+    conn: &Connection,
+    pubkey: &str,
+    hash: &str,
+    groupid: &str,
+) -> Result<Option<Head>, Box<dyn Error>> {
+    Ok(conn
+        .query_row(
+            "SELECT idx, status, compacted, sealed_upto, created FROM ln_payments \
+             WHERE node_pubkey = ?1 AND payment_hash = ?2 AND groupid = ?3 \
+             ORDER BY idx LIMIT 1",
+            params![pubkey, hash, groupid],
+            |r| {
+                let compacted: i64 = r.get(2)?;
+                let sealed: Option<i64> = r.get(3)?;
+                Ok(Head {
+                    idx: r.get(0)?,
+                    status: r.get(1)?,
+                    compacted: compacted != 0,
+                    sealed_upto: sealed.and_then(|v| u64::try_from(v).ok()),
+                    created: r.get(4)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+fn upsert_part(
+    conn: &Connection,
+    pubkey: &str,
+    hash: &str,
+    groupid: &str,
+    p: &Payment,
+) -> Result<(), Box<dyn Error>> {
+    conn.execute(
+        "INSERT INTO ln_payment_parts (node_pubkey, payment_hash, groupid, idx, amount_msat, \
+           fee_msat, status, created, settled, destination) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+         ON CONFLICT (node_pubkey, payment_hash, groupid, idx) DO UPDATE SET \
+           amount_msat = excluded.amount_msat, fee_msat = excluded.fee_msat, \
+           status = excluded.status, created = excluded.created, settled = excluded.settled, \
+           destination = excluded.destination",
+        params![
+            pubkey,
+            hash,
+            groupid,
+            p.index,
+            p.amount_msat,
+            p.fee_msat,
+            p.status.as_str(),
+            p.created,
+            p.settled,
+            p.destination
+        ],
+    )?;
+    Ok(())
+}
+
+/// Turn one group into an internal `not_stored` tombstone: its parts are deleted and its head
+/// is kept with `status = 'not_stored'` and `compacted = 1`, never partial totals (D62).
+fn tombstone_group(
+    conn: &Connection,
+    pubkey: &str,
+    idx: u64,
+    hash: &str,
+    groupid: &str,
+) -> Result<(), Box<dyn Error>> {
+    conn.execute(
+        "DELETE FROM ln_payment_parts WHERE node_pubkey = ?1 AND payment_hash = ?2 AND groupid = ?3",
+        params![pubkey, hash, groupid],
+    )?;
+    conn.execute(
+        "UPDATE ln_payments SET status = 'not_stored', amount_msat = 0, fee_msat = 0, \
+           settled = NULL, destination = NULL, compacted = 1, sealed_upto = NULL \
+         WHERE node_pubkey = ?1 AND idx = ?2",
+        params![pubkey, idx],
+    )?;
+    Ok(())
+}
+
+fn push_unique(list: &mut Vec<(String, String)>, pair: (String, String)) {
+    if !list.contains(&pair) {
+        list.push(pair);
+    }
+}
+
+fn remove_pair(list: &mut Vec<(String, String)>, pair: &(String, String)) {
+    list.retain(|x| x != pair);
+}
+
+fn tombstone_pair(
+    conn: &Connection,
+    pubkey: &str,
+    pair: &(String, String),
+    touched: &mut Vec<(String, String)>,
+    tombstoned: &mut Vec<(String, String)>,
+) -> Result<(), Box<dyn Error>> {
+    if let Some(head) = cln_head(conn, pubkey, &pair.0, &pair.1)? {
+        tombstone_group(conn, pubkey, head.idx, &pair.0, &pair.1)?;
+    }
+    remove_pair(touched, pair);
+    push_unique(tombstoned, pair.clone());
+    Ok(())
+}
+
+struct PartRow {
+    idx: u64,
+    amount_msat: u64,
+    fee_msat: u64,
+    status: String,
+    created: i64,
+    settled: Option<i64>,
+    destination: Option<String>,
+}
+
+fn add_msat(sum: &mut u64, value: u64) -> Result<(), Box<dyn Error>> {
+    *sum = sum
+        .checked_add(value)
+        .filter(|v| *v <= MAX_MSAT)
+        .ok_or("a Core Lightning payment's amount or fee sum is out of range")?;
+    Ok(())
+}
+
+fn has_pending_part(
+    conn: &Connection,
+    pubkey: &str,
+    hash: &str,
+    groupid: &str,
+) -> Result<bool, Box<dyn Error>> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ln_payment_parts WHERE node_pubkey = ?1 \
+           AND payment_hash = ?2 AND groupid = ?3 AND status = 'in_flight')",
+        params![pubkey, hash, groupid],
+        |r| r.get(0),
+    )?)
+}
+
+/// Recompute one touched head from all its stored parts: earliest `created`, succeeded if any
+/// part is complete (else provisional in flight, including an all-failed group until sealed),
+/// checked amount and fee sums over complete parts, earliest complete settle time and the
+/// destination of the earliest complete part that names one (D62 choice 5).
+fn recompute_head(
+    conn: &Connection,
+    pubkey: &str,
+    hash: &str,
+    groupid: &str,
+    head: &Head,
+) -> Result<(), Box<dyn Error>> {
+    let parts: Vec<PartRow> = {
+        let mut stmt = conn.prepare(
+            "SELECT idx, amount_msat, fee_msat, status, created, settled, destination \
+             FROM ln_payment_parts WHERE node_pubkey = ?1 AND payment_hash = ?2 \
+               AND groupid = ?3 ORDER BY idx",
+        )?;
+        stmt.query_map(params![pubkey, hash, groupid], |r| {
+            Ok(PartRow {
+                idx: r.get(0)?,
+                amount_msat: r.get(1)?,
+                fee_msat: r.get(2)?,
+                status: r.get(3)?,
+                created: r.get(4)?,
+                settled: r.get(5)?,
+                destination: r.get(6)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?
+    };
+    let mut complete = false;
+    let (mut amount, mut fee) = (0u64, 0u64);
+    let mut created = head.created;
+    let mut settled: Option<i64> = None;
+    let mut best_dest: Option<(i64, u64, String)> = None;
+    for p in &parts {
+        created = created.min(p.created);
+        if p.status != "succeeded" {
+            continue;
+        }
+        complete = true;
+        add_msat(&mut amount, p.amount_msat)?;
+        add_msat(&mut fee, p.fee_msat)?;
+        if let Some(t) = p.settled {
+            settled = Some(settled.map_or(t, |s| s.min(t)));
+        }
+        if let Some(dest) = &p.destination {
+            let key = (p.settled.unwrap_or(i64::MAX), p.idx);
+            if best_dest.as_ref().is_none_or(|(t, i, _)| key < (*t, *i)) {
+                best_dest = Some((key.0, key.1, dest.clone()));
+            }
+        }
+    }
+    let status = if complete { "succeeded" } else { "in_flight" };
+    let destination = best_dest.map(|(_, _, d)| d);
+    conn.execute(
+        "UPDATE ln_payments SET status = ?3, amount_msat = ?4, fee_msat = ?5, created = ?6, \
+           settled = ?7, destination = ?8 \
+         WHERE node_pubkey = ?1 AND idx = ?2",
+        params![
+            pubkey,
+            head.idx,
+            status,
+            amount,
+            fee,
+            created,
+            settled,
+            destination
+        ],
+    )?;
+    Ok(())
+}
+
+/// Compact a head that is final and has no pending part left, when the newer pass proved the
+/// node's list reached its end (D62): a succeeded group keeps its head and deletes its parts
+/// (`compacted = 1`); an all-failed group becomes `failed`, records `sealed_upto = seen`, and
+/// deletes its parts. Nothing happens while a pending part remains or the head is already
+/// compacted.
+fn compact_group_if_final(
+    conn: &Connection,
+    pubkey: &str,
+    hash: &str,
+    groupid: &str,
+    seen: u64,
+) -> Result<(), Box<dyn Error>> {
+    let Some(head) = cln_head(conn, pubkey, hash, groupid)? else {
+        return Ok(());
+    };
+    if head.compacted || has_pending_part(conn, pubkey, hash, groupid)? {
+        return Ok(());
+    }
+    if head.status == "succeeded" {
+        conn.execute(
+            "UPDATE ln_payments SET compacted = 1, sealed_upto = NULL \
+             WHERE node_pubkey = ?1 AND idx = ?2",
+            params![pubkey, head.idx],
+        )?;
+    } else {
+        let has_complete: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ln_payment_parts WHERE node_pubkey = ?1 \
+               AND payment_hash = ?2 AND groupid = ?3 AND status = 'succeeded')",
+            params![pubkey, hash, groupid],
+            |r| r.get(0),
+        )?;
+        if has_complete {
+            conn.execute(
+                "UPDATE ln_payments SET status = 'succeeded', compacted = 1, sealed_upto = NULL \
+                 WHERE node_pubkey = ?1 AND idx = ?2",
+                params![pubkey, head.idx],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE ln_payments SET status = 'failed', sealed_upto = ?3, compacted = 1 \
+                 WHERE node_pubkey = ?1 AND idx = ?2",
+                params![pubkey, head.idx, i64::try_from(seen)?],
+            )?;
+        }
+    }
+    conn.execute(
+        "DELETE FROM ln_payment_parts WHERE node_pubkey = ?1 AND payment_hash = ?2 AND groupid = ?3",
+        params![pubkey, hash, groupid],
+    )?;
+    Ok(())
+}
+
+/// Store one page of Core Lightning payment parts (D62 choice 5): group by `(payment_hash,
+/// groupid)` into one head per payment, cap live parts and failed parts, compact final groups
+/// when `end_reached` proves the newer pass reached the end of the node's list, evict the
+/// oldest succeeded or failed-sealed head at the head cap, and advance `ln_cln_payments_seen`
+/// to the page's highest index in the same transaction. An entry at or below the cursor whose
+/// group has no head is ignored; a compacted head ignores later entries except a retry above a
+/// failed seal's watermark.
+pub fn store_cln_payments(
+    conn: &mut Connection,
+    pubkey: &str,
+    rows: &[Payment],
+    mark: Mark,
+    max_rows: u64,
+    end_reached: bool,
+) -> Result<ClnProgress, Box<dyn Error>> {
+    store_cln_payments_with_limits(
+        conn,
+        pubkey,
+        rows,
+        mark,
+        max_rows,
+        end_reached,
+        CLN_PARTS_PER_GROUP,
+        CLN_MAX_PART_ROWS,
+    )
+}
+
+/// [`store_cln_payments`] with shrunken caps for tests.
+#[allow(clippy::too_many_arguments)]
+fn store_cln_payments_with_limits(
+    conn: &mut Connection,
+    pubkey: &str,
+    rows: &[Payment],
+    mark: Mark,
+    max_rows: u64,
+    end_reached: bool,
+    parts_per_group: u64,
+    max_part_rows: u64,
+) -> Result<ClnProgress, Box<dyn Error>> {
+    let sql = conn.transaction()?;
+    let seen_before = cln_payments_seen(&sql, pubkey)?;
+    let page_max = rows.iter().map(|p| p.index).max().unwrap_or(0);
+    let new_seen = seen_before.max(page_max);
+    let mut touched: Vec<(String, String)> = Vec::new();
+    let mut tombstoned: Vec<(String, String)> = Vec::new();
+    let mut created_heads: Vec<u64> = Vec::new();
+    let mut rejected: Option<u64> = None;
+
+    for p in rows {
+        let Some(groupid) = p.groupid else {
+            continue;
+        };
+        let g = groupid.to_string();
+        let pair = (p.hash.clone(), g.clone());
+        if tombstoned.contains(&pair) {
+            continue;
+        }
+        let mut head = match cln_head(&sql, pubkey, &p.hash, &g)? {
+            Some(head) => head,
+            None => {
+                if p.index <= seen_before {
+                    continue; // at or below the cursor with no stored head: never resurrected
+                }
+                sql.execute(
+                    "INSERT INTO ln_payments (node_pubkey, idx, payment_hash, groupid, \
+                       amount_msat, fee_msat, status, created, settled, destination, \
+                       compacted, sealed_upto) \
+                     VALUES (?1, ?2, ?3, ?4, 0, 0, 'in_flight', ?5, NULL, NULL, 0, NULL)",
+                    params![pubkey, p.index, p.hash, g, p.created],
+                )?;
+                created_heads.push(p.index);
+                Head {
+                    idx: p.index,
+                    status: "in_flight".into(),
+                    compacted: false,
+                    sealed_upto: None,
+                    created: p.created,
+                }
+            }
+        };
+        if head.compacted {
+            let retry =
+                head.status == "failed" && head.sealed_upto.is_some_and(|upto| p.index > upto);
+            if !retry {
+                continue; // compacted succeeded group, tombstone, or entry at/below the seal
+            }
+            sql.execute(
+                "UPDATE ln_payments SET compacted = 0 WHERE node_pubkey = ?1 AND idx = ?2",
+                params![pubkey, head.idx],
+            )?;
+            head.compacted = false;
+        }
+        // An unsealed failed group keeps its old watermark until the next seal: folded indexes
+        // at or below it stay ignored.
+        if head.sealed_upto.is_some_and(|upto| p.index <= upto) {
+            continue;
+        }
+        if p.status == PaymentStatus::Failed {
+            let failed: Option<u64> = sql
+                .query_row(
+                    "SELECT idx FROM ln_payment_parts WHERE node_pubkey = ?1 \
+                       AND payment_hash = ?2 AND groupid = ?3 AND status = 'failed' LIMIT 1",
+                    params![pubkey, &p.hash, &g],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if failed.is_some_and(|idx| idx != p.index) {
+                continue; // at most one failed part: later failed attempts are not stored
+            }
+        }
+        let exists: bool = sql.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ln_payment_parts WHERE node_pubkey = ?1 \
+               AND payment_hash = ?2 AND groupid = ?3 AND idx = ?4)",
+            params![pubkey, &p.hash, &g, p.index],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            if p.status != PaymentStatus::Failed {
+                let live_parts: u64 = sql.query_row(
+                    "SELECT COUNT(*) FROM ln_payment_parts WHERE node_pubkey = ?1 \
+                       AND payment_hash = ?2 AND groupid = ?3 AND status != 'failed'",
+                    params![pubkey, &p.hash, &g],
+                    |r| r.get(0),
+                )?;
+                if live_parts >= parts_per_group {
+                    tombstone_pair(&sql, pubkey, &pair, &mut touched, &mut tombstoned)?;
+                    continue;
+                }
+            }
+            let mut current_tombstoned = false;
+            loop {
+                let total: u64 =
+                    sql.query_row("SELECT COUNT(*) FROM ln_payment_parts", [], |r| r.get(0))?;
+                if total < max_part_rows {
+                    break;
+                }
+                let oldest: Option<(String, String)> = sql
+                    .query_row(
+                        "SELECT payment_hash, groupid FROM ln_payments \
+                         WHERE node_pubkey = ?1 AND compacted = 0 AND groupid IS NOT NULL \
+                         ORDER BY created ASC, idx ASC LIMIT 1",
+                        [pubkey],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some(oldest) = oldest else { break };
+                tombstone_pair(&sql, pubkey, &oldest, &mut touched, &mut tombstoned)?;
+                if oldest == pair {
+                    current_tombstoned = true;
+                    break;
+                }
+            }
+            if current_tombstoned {
+                continue;
+            }
+            let total: u64 =
+                sql.query_row("SELECT COUNT(*) FROM ln_payment_parts", [], |r| r.get(0))?;
+            if total >= max_part_rows {
+                if created_heads.contains(&head.idx) {
+                    sql.execute(
+                        "DELETE FROM ln_payments WHERE node_pubkey = ?1 AND idx = ?2",
+                        params![pubkey, head.idx],
+                    )?;
+                    created_heads.retain(|i| *i != head.idx);
+                } else {
+                    tombstone_pair(&sql, pubkey, &pair, &mut touched, &mut tombstoned)?;
+                }
+                rejected.get_or_insert(p.index);
+                continue;
+            }
+        }
+        upsert_part(&sql, pubkey, &p.hash, &g, p)?;
+        push_unique(&mut touched, pair);
+    }
+
+    for pair in &touched {
+        if let Some(head) = cln_head(&sql, pubkey, &pair.0, &pair.1)?
+            && !head.compacted
+        {
+            recompute_head(&sql, pubkey, &pair.0, &pair.1, &head)?;
+        }
+    }
+    if end_reached {
+        for pair in &touched {
+            compact_group_if_final(&sql, pubkey, &pair.0, &pair.1, new_seen)?;
+        }
+    }
+    if new_seen != seen_before {
+        set_meta(&sql, CLN_PAYMENTS_SEEN_KEY, &new_seen.to_string())?;
+    }
+
+    // The head cap (MAX_ROWS): evict the oldest succeeded or failed-sealed head whole; when no
+    // head can be evicted, a fresh group is not stored and the round reports history full.
+    let mut capped = false;
+    loop {
+        let total: u64 = sql.query_row(
+            "SELECT COUNT(*) FROM ln_payments WHERE node_pubkey = ?1",
+            [pubkey],
+            |r| r.get(0),
+        )?;
+        if total <= max_rows {
+            break;
+        }
+        let evict: Option<(u64, String, String)> = sql
+            .query_row(
+                "SELECT idx, payment_hash, groupid FROM ln_payments p \
+                 WHERE p.node_pubkey = ?1 AND p.groupid IS NOT NULL \
+                   AND (p.status = 'failed' AND p.sealed_upto IS NOT NULL \
+                     OR (p.status = 'succeeded' \
+                       AND NOT EXISTS (SELECT 1 FROM ln_payment_parts x \
+                         WHERE x.node_pubkey = p.node_pubkey \
+                           AND x.payment_hash = p.payment_hash \
+                           AND x.groupid = p.groupid AND x.status = 'in_flight'))) \
+                 ORDER BY p.created ASC, p.idx ASC LIMIT 1",
+                [pubkey],
+                |r| {
+                    let groupid: Option<String> = r.get(2)?;
+                    Ok((r.get(0)?, r.get(1)?, groupid.unwrap_or_default()))
+                },
+            )
+            .optional()?;
+        if let Some((idx, hash, g)) = evict {
+            sql.execute(
+                "DELETE FROM ln_payment_parts WHERE node_pubkey = ?1 AND payment_hash = ?2 \
+                   AND groupid = ?3",
+                params![pubkey, hash, g],
+            )?;
+            sql.execute(
+                "DELETE FROM ln_payments WHERE node_pubkey = ?1 AND idx = ?2",
+                params![pubkey, idx],
+            )?;
+            created_heads.retain(|i| *i != idx);
+            capped = true;
+            continue;
+        }
+        let Some(new_idx) = created_heads.iter().copied().min() else {
+            break;
+        };
+        created_heads.retain(|i| *i != new_idx);
+        let head: Option<(String, Option<String>)> = sql
+            .query_row(
+                "SELECT payment_hash, groupid FROM ln_payments WHERE node_pubkey = ?1 AND idx = ?2",
+                params![pubkey, new_idx],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((hash, Some(g))) = head else {
+            continue;
+        };
+        sql.execute(
+            "DELETE FROM ln_payment_parts WHERE node_pubkey = ?1 AND payment_hash = ?2 \
+               AND groupid = ?3",
+            params![pubkey, hash, g],
+        )?;
+        sql.execute(
+            "DELETE FROM ln_payments WHERE node_pubkey = ?1 AND idx = ?2",
+            params![pubkey, new_idx],
+        )?;
+        capped = true;
+        rejected.get_or_insert(new_idx);
+    }
+    if let Some(index) = rejected {
+        eprintln!(
+            "history: history full; ignored fresh payment group {} on {}",
+            index,
+            if mark == Mark::Reread {
+                "a reread"
+            } else {
+                "a newer page"
+            }
+        );
+    }
+    if capped || rejected.is_some() {
+        set_meta(&sql, &older_key(Kind::Payments), "capped")?;
+    }
+    let count: u64 = sql.query_row(
+        "SELECT COUNT(*) FROM ln_payments WHERE node_pubkey = ?1 AND status != 'not_stored'",
+        [pubkey],
+        |r| r.get(0),
+    )?;
+    sql.commit()?;
+    Ok(ClnProgress {
+        count,
+        seen: new_seen,
+    })
+}
+
+/// Seal every Core Lightning payment group that is final and has no pending part left, after
+/// the newer pass reached a forward page shorter than asked (D62). The head cap is not
+/// changed here: sealing only deletes parts and sets `compacted = 1` (or `failed` with
+/// `sealed_upto`).
+pub fn seal_cln_payments(conn: &mut Connection, pubkey: &str) -> Result<(), Box<dyn Error>> {
+    let sql = conn.transaction()?;
+    let seen = cln_payments_seen(&sql, pubkey)?;
+    let heads: Vec<(String, String)> = {
+        let mut stmt = sql.prepare(
+            "SELECT payment_hash, groupid FROM ln_payments p \
+             WHERE p.node_pubkey = ?1 AND p.compacted = 0 AND p.groupid IS NOT NULL \
+               AND p.status IN ('succeeded', 'in_flight') \
+               AND NOT EXISTS (SELECT 1 FROM ln_payment_parts x \
+                 WHERE x.node_pubkey = p.node_pubkey AND x.payment_hash = p.payment_hash \
+                   AND x.groupid = p.groupid AND x.status = 'in_flight')",
+        )?;
+        stmt.query_map([pubkey], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    for (hash, groupid) in heads {
+        compact_group_if_final(&sql, pubkey, &hash, &groupid, seen)?;
+    }
+    sql.commit()?;
+    Ok(())
+}
+
+/// The lowest index after `after` of a Core Lightning payment that may still change (D62):
+/// an open group's head or pending part index — the parts of an open group can sit above its
+/// head index on later pages, so both are selected. A compacted tombstone, succeeded group or
+/// failed-sealed group is never selected.
+pub fn next_unfinished_cln_payments(
+    conn: &Connection,
+    pubkey: &str,
+    after: u64,
+) -> Result<Option<u64>, Box<dyn Error>> {
+    Ok(conn.query_row(
+        "SELECT MIN(pos) FROM ( \
+           SELECT p.idx AS pos FROM ln_payments p \
+            WHERE p.node_pubkey = ?1 AND p.compacted = 0 AND p.groupid IS NOT NULL \
+              AND p.status IN ('in_flight', 'succeeded') \
+           UNION ALL \
+           SELECT x.idx AS pos FROM ln_payment_parts x \
+            WHERE x.node_pubkey = ?1 AND x.status = 'in_flight' \
+         ) WHERE pos > ?2",
+        params![pubkey, after],
+        |r| r.get(0),
+    )?)
+}
+
 /// The lowest index after `after` of an entry that may still change: an in-flight payment or
 /// an open invoice, whatever its expiry. An accepted hold invoice can settle or cancel after
 /// expiry. A checked reread page also finishes an open invoice it proves absent as canceled.
@@ -319,22 +986,21 @@ pub fn next_unfinished(
     Ok(next)
 }
 
-/// Mark open invoices a successful, checked reread page proves absent as canceled. `first` is
-/// the reread's first unfinished index. `last` is the last returned index for a full page; it is
-/// `None` for a short page (including an empty one), which proves absence through the end of the
-/// node's list. `present` is that page's indexes, bounded by the checked page-size limit.
-///
-/// Only called for a backend whose [`super::history::HistoryMode::absence_is_canceled`] is set
-/// (LND removes canceled invoices from its list); payments are never inferred absent.
-pub fn cancel_absent(
+/// Mark open invoices a successful, checked reread page proves absent as `to` (`canceled` for
+/// LND, `deleted_unknown` for Core Lightning). `first` is the reread's first unfinished index.
+/// `last` is the last returned index for a full page; it is `None` for a short page (including
+/// an empty one), which proves absence through the end of the node's list. `present` is that
+/// page's indexes, bounded by the checked page-size limit. Payments are never inferred absent.
+fn mark_absent(
     conn: &Connection,
     pubkey: &str,
     first: u64,
     last: Option<u64>,
     present: &[u64],
+    to: &str,
 ) -> Result<usize, Box<dyn Error>> {
     let mut sql = String::from(
-        "UPDATE ln_invoices SET status = 'canceled' \
+        "UPDATE ln_invoices SET status = ? \
          WHERE node_pubkey = ? AND status = 'open' AND idx >= ?",
     );
     if last.is_some() {
@@ -345,7 +1011,7 @@ pub fn cancel_absent(
         sql.push_str(&vec!["?"; present.len()].join(","));
         sql.push(')');
     }
-    let mut values: Vec<&dyn rusqlite::ToSql> = vec![&pubkey, &first];
+    let mut values: Vec<&dyn rusqlite::ToSql> = vec![&to, &pubkey, &first];
     if let Some(last) = &last {
         values.push(last);
     }
@@ -353,9 +1019,45 @@ pub fn cancel_absent(
     Ok(conn.execute(&sql, rusqlite::params_from_iter(values))?)
 }
 
+/// Mark open invoices a successful, checked reread page proves absent as canceled. `first` is
+/// the reread's first unfinished index, `last` as in [`mark_absent`], `present` that page's
+/// indexes. Only called for a backend whose [`super::history::HistoryMode::absence_is_canceled`]
+/// is set (LND removes canceled invoices from its list).
+pub fn cancel_absent(
+    conn: &Connection,
+    pubkey: &str,
+    first: u64,
+    last: Option<u64>,
+    present: &[u64],
+) -> Result<usize, Box<dyn Error>> {
+    mark_absent(conn, pubkey, first, last, present, "canceled")
+}
+
+/// Mark open invoices a successful, checked reread page proves absent as `deleted_unknown`
+/// (D62 choice 6): a Core Lightning node's `delinvoice` can delete a paid, unpaid or expired
+/// invoice, so absence proves only that the row is gone, never that it was canceled. Never
+/// writes `canceled`; `first`, `last` and `present` are as in [`mark_absent`].
+pub fn deleted_absent(
+    conn: &Connection,
+    pubkey: &str,
+    first: u64,
+    last: Option<u64>,
+    present: &[u64],
+) -> Result<usize, Box<dyn Error>> {
+    mark_absent(
+        conn,
+        pubkey,
+        first,
+        last,
+        present,
+        InvoiceStatus::DeletedUnknown.as_str(),
+    )
+}
+
 /// Delete every Lightning row and mark (inside the caller's transaction); how many rows went.
 fn delete_all(sql: &Connection) -> Result<usize, Box<dyn Error>> {
-    let mut deleted = sql.execute("DELETE FROM ln_payments", [])?;
+    let mut deleted = sql.execute("DELETE FROM ln_payment_parts", [])?;
+    deleted += sql.execute("DELETE FROM ln_payments", [])?;
     deleted += sql.execute("DELETE FROM ln_invoices", [])?;
     deleted += sql.execute("DELETE FROM ln_channel_txs", [])?; // D48: the channel txs too
     sql.execute("DELETE FROM meta WHERE key LIKE 'ln\\_%' ESCAPE '\\'", [])?;
@@ -560,9 +1262,11 @@ pub struct ListQuery {
 /// page the history changed).
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Movement {
-    /// `sent`, `received` or `self` (to yourself).
+    /// `sent`, `received`, `self` (to yourself), or `invoice` (a Core Lightning invoice the node
+    /// deleted while it was open: its final state is unknown, D62 choice 6).
     pub kind: &'static str,
-    /// `succeeded`, `in_flight` or `failed` (payments); `settled` (received).
+    /// `succeeded`, `in_flight` or `failed` (payments); `settled` (received); `deleted_unknown`
+    /// (a deleted invoice).
     pub status: &'static str,
     /// What the payee got (sent, to yourself) or what came in (received), in msat.
     pub amount_msat: u64,
@@ -629,7 +1333,7 @@ fn payments_sql(filter: Filter) -> String {
                 (SELECT s.memo FROM ln_invoices s WHERE s.node_pubkey = p.node_pubkey
                     AND s.payment_hash = p.payment_hash ORDER BY s.idx LIMIT 1)
            FROM ln_payments p
-          WHERE p.node_pubkey = ?1 AND (p.created, p.idx) < (?2, ?3)
+          WHERE p.node_pubkey = ?1 AND p.status != 'not_stored' AND (p.created, p.idx) < (?2, ?3)
             AND (?4 OR p.status != 'failed') AND {}
           ORDER BY p.created DESC, p.idx DESC LIMIT ?5",
         filter.payment_condition(IS_SELF)
@@ -680,7 +1384,9 @@ fn payment_candidates(
 }
 
 /// Up to `n` received invoices before `cursor`, newest first: settled, and not paid by one of
-/// your own payments (that one is listed as "to yourself").
+/// your own payments (that one is listed as "to yourself"). With the `All` filter a Core
+/// Lightning invoice whose open row a checked reread proved absent (D62 choice 6) is listed too,
+/// as `kind = "invoice"`, `status = "deleted_unknown"`, at its creation time — never as canceled.
 fn invoice_candidates(
     conn: &Connection,
     pubkey: &str,
@@ -694,21 +1400,40 @@ fn invoice_candidates(
         Some(c) if c.payment => (c.time, i64::MAX),
         Some(c) => (c.time, i64::try_from(c.index)?),
     };
+    let show_deleted = query.filter == Filter::All;
     let mut stmt = conn.prepare_cached(
-        "SELECT i.idx, i.amount_msat, i.settled, i.memo, i.keysend FROM ln_invoices i
-          WHERE i.node_pubkey = ?1 AND i.status = 'settled' AND (i.settled, i.idx) < (?2, ?3)
-            AND NOT EXISTS (SELECT 1 FROM ln_payments p WHERE p.node_pubkey = i.node_pubkey
-                              AND p.payment_hash = i.payment_hash AND p.status != 'failed')
-          ORDER BY i.settled DESC, i.idx DESC LIMIT ?4",
+        "SELECT i.idx, i.amount_msat, \
+                CASE WHEN i.status = 'deleted_unknown' THEN i.created ELSE i.settled END AS t, \
+                i.memo, i.keysend, \
+                CASE WHEN i.status = 'deleted_unknown' THEN 'deleted_unknown' ELSE 'settled' END \
+           FROM ln_invoices i \
+          WHERE i.node_pubkey = ?1 \
+            AND (i.status = 'settled' OR (i.status = 'deleted_unknown' AND ?5)) \
+            AND (CASE WHEN i.status = 'deleted_unknown' THEN i.created ELSE i.settled END, i.idx) \
+                < (?2, ?3) \
+            AND NOT EXISTS (SELECT 1 FROM ln_payments p WHERE p.node_pubkey = i.node_pubkey \
+                              AND p.payment_hash = i.payment_hash \
+                              AND p.status NOT IN ('failed', 'not_stored')) \
+          ORDER BY t DESC, i.idx DESC LIMIT ?4",
     )?;
-    let rows = stmt.query_map(params![pubkey, bound.0, bound.1, n], |r| {
+    let rows = stmt.query_map(params![pubkey, bound.0, bound.1, n, show_deleted], |r| {
         let index: u64 = r.get(0)?;
         let time: i64 = r.get(2)?;
+        let status: String = r.get(5)?;
+        let row_status = if status == "deleted_unknown" {
+            "deleted_unknown"
+        } else {
+            "settled"
+        };
         Ok(Candidate {
             key: (time, false, index),
             row: Movement {
-                kind: "received",
-                status: "settled",
+                kind: if row_status == "deleted_unknown" {
+                    "invoice"
+                } else {
+                    "received"
+                },
+                status: row_status,
                 amount_msat: r.get(1)?,
                 fee_msat: None,
                 time,

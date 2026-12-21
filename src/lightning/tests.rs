@@ -74,6 +74,8 @@ impl LightningNode for Arc<MemoryNode> {
         HistoryMode {
             backwards: true,
             absence_is_canceled: true,
+            absence_marks_deleted: false,
+            grouped_payments: false,
         }
     }
 
@@ -160,6 +162,7 @@ fn payment(index: u64, status: PaymentStatus) -> Payment {
         created: T0 + index as i64,
         settled: None,
         destination: None,
+        groupid: None,
     }
 }
 

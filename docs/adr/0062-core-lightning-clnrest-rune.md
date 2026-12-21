@@ -517,3 +517,38 @@ is read as an open channel like `CHANNELD_NORMAL`, not as `opening`. Core Lightn
 returns true for it: the channel still sends and receives HTLCs while the splice confirms. It
 stays in Channels and its spendable / receivable balances stay in the balance totals; it is not
 listed under Pending channels.
+
+**2026-12-21 — built: payment groups, the persisted cursor and deleted invoices.** Choices 5–6
+are built as schema **v16**, the next migration after v15 (the storage-model text above says v14
+because that was the next version when it was written). `ln_payments` gains `groupid` (CLN's
+unsigned 64-bit id as decimal text), `compacted` and `sealed_upto`, `ln_payment_parts` holds an
+open group's parts keyed `(node_pubkey, payment_hash, groupid, idx)`, and `idx_ln_payments_hash`
+becomes `(node_pubkey, payment_hash, groupid)`; LND rows keep `groupid` NULL, `compacted` 0 and
+`sealed_upto` NULL, and every existing LND test name and behaviour is unchanged. `Cln::payments`
+reads `listsendpays` forward-only (inclusive `start = offset + 1`) and maps D62 §3/§5 statuses;
+`Cln::invoices` reads `listinvoices` and decodes every entry once in memory for creation time
+and route hints, bounded by `MAX_INVOICE_TEXT_BYTES` (64 KiB). That is one small decode request
+per invoice on each fetched page (page ≤ 500 entries): an ordinary node with 1–10 invoices a day
+decodes new invoices once and re-decodes the few open invoices on their reread page each minute
+(typically 1–5 requests a minute, ~1,440–7,200 a day, a few MB a day), while an old open invoice
+followed by 500 later invoices puts 500 decodes on each minute's reread, and the first
+catch-up decodes at most 100,000 invoices once. A raw `sendonion` entry without an exact amount
+or fee refuses its page as unavailable, never zero; an any-amount invoice stores 0.
+
+`ln_cln_payments_seen` is the persisted high-water cursor (0 for a fresh node, purged with the
+other `ln_` keys and `ln_payment_parts`). An entry at or below it with no stored head is
+ignored, so a reread never resurrects a group evicted at the head cap; cursor updates take
+`max(cursor, page highest)`. A group compacts only after the newer pass reached a forward page
+shorter than asked: a succeeded group sets `compacted = 1` and deletes its parts; an all-failed
+group becomes `failed` with `sealed_upto = cursor` and ignores entries at or below it, while a
+retry above the watermark reopens it and keeps the old watermark until the next seal moves it.
+An open group keeps at most one failed part. `CLN_PARTS_PER_GROUP` (4,096 live parts per group)
+and `CLN_MAX_PART_ROWS` (100,000 part rows) tombstone the widest or oldest open group as an
+internal `not_stored` head (`compacted = 1`, no parts), filtered from every list, count and
+summary and ignored on later parts; a new group beyond `MAX_ROWS` evicts the oldest succeeded or
+failed-sealed head, and only when none can be evicted is the new group refused and the history
+reported full. Forward catch-up continues past the cap to a short page, so the newest groups
+remain. An open invoice a checked reread proves absent is stored `deleted_unknown` — never
+`canceled` — leaves `waiting` and `next_unfinished`, and is listed in Activity (the `All`
+filter) at its creation time as `kind: "invoice"`, `status: "deleted_unknown"`; the page shows
+*Deleted on the node · final state unknown*, neutral and unsigned.

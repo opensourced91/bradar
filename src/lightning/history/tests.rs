@@ -55,6 +55,7 @@ fn payments(indexes: &[u64]) -> Batch {
                 created: MIN_TIME,
                 settled: None,
                 destination: None,
+                groupid: None,
             })
             .collect(),
     )

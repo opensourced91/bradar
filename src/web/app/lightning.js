@@ -67,13 +67,17 @@
   }
   const lnFee = msat => S.hide ? `fee <span class="amt masked"><span aria-hidden="true">${MASK}</span><span class="sr">amount hidden</span></span>`
     : `fee ${lnSatsText(msat)} sats`;
-  // A row's direction class: in (received), out (sent), self (to yourself), failed.
-  const lnDir = r => r.status === "failed" ? "failed" : r.kind === "received" ? "in" : r.kind === "self" ? "self" : "out";
+  // A row's direction class: in (received), out (sent), self (to yourself), failed, or self
+  // for a deleted invoice whose final state is unknown (neutral: no sign, muted).
+  const lnDir = r => r.status === "failed" ? "failed" : r.status === "deleted_unknown" ? "self"
+    : r.kind === "received" ? "in" : r.kind === "self" ? "self" : "out";
   // The amount as HTML in the current unit (pure): green "+" received, "−" sent (never red), no
   // sign to yourself or for a failed payment; masked when hidden.
   const lnAmt = (msat, dir) => msatAmt(msat, dir === "in" ? "+" : dir === "out" ? MINUS : "");
   const LN_KINDS = { sent: "Sent", received: "Received", self: "To yourself" };
-  const lnKindText = r => r.status === "failed" ? "Failed payment" : esc(word(LN_KINDS, r.kind) || "Payment");
+  const lnKindText = r => r.status === "failed" ? "Failed payment"
+    : r.status === "deleted_unknown" ? "Deleted on the node · final state unknown"
+    : esc(word(LN_KINDS, r.kind) || "Payment");
   // A memo (the node's text, untrusted): bidi controls stripped, cut for the row, escaped,
   // isolated — and masked with the amounts, like a label.
   const MEMO_SHOWN = 120;

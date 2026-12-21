@@ -166,7 +166,7 @@ fn unlock_opens_a_current_vault_over_a_baseline_db() {
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 15);
+    assert_eq!(version, 16);
     let has = |table: &str, column: &str| -> bool {
         db.query_row(
             &format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = ?1"),
@@ -204,11 +204,11 @@ fn unlock_refuses_a_db_below_the_baseline_and_changes_nothing() {
 fn unlock_refuses_a_db_newer_than_this_app_and_changes_nothing() {
     let paths = data_at_version("too_new", 8);
     let db = store::open(&paths.db, &DbKey::test()).unwrap();
-    db.pragma_update(None, "user_version", 16).unwrap();
+    db.pragma_update(None, "user_version", 17).unwrap();
     drop(db);
     assert_refused_untouched(
         &paths,
-        "newer version of this app (schema 16; this one knows up to 15)",
+        "newer version of this app (schema 17; this one knows up to 16)",
     );
 }
 

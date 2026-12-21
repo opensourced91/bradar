@@ -99,7 +99,8 @@ closes at Lock.
 
 **The file format is pinned by a fixture.** `tests/vectors/history_v9_sqlcipher.db` is a
 schema-v9 DB (test key, test data) written by an older build — rusqlite 0.40.2, SQLCipher
-4.14.0. Every build must open it through `store::open` and read every row back
+4.14.0. Every build must open it through `store::open` (migrating a copy to the latest schema,
+v16) and read every row back
 (`storage/store/fixture_tests.rs`), and the test asserts SQLCipher's major version is 4. A dependency
 upgrade that changed the encryption format or how the raw key is applied fails there, not on
 someone's real `history.db`. The fixture is never regenerated.
@@ -141,7 +142,7 @@ sequenceDiagram
   A->>A: DbKey::generate — 32 bytes from the OS CSPRNG
   A->>V: age-encrypt format 2 with config + db_key — scrypt, 0600 temp file, fsync, rename, fsync folder
   A->>A: a history.db already there without a vault? → 409, nothing written
-  A->>S: open with the raw key, run the migrations up to v15
+  A->>S: open with the raw key, run the migrations up to v16
   H->>H: reconcile ownership, open the session, start the live engine
   H-->>P: 200 + session cookie
   Note over P,S: Unlock — POST /unlock
@@ -159,8 +160,8 @@ sequenceDiagram
     end
     alt schema below v8, or newer than this app
       H-->>P: 409 with what to do — history.db unchanged
-    else v8 (up to v15)
-      A->>S: open read-write, run any pending migration (v8 → v9 → v10 → v11 → v12 → v13 → v14 → v15)
+    else v8 (up to v16)
+      A->>S: open read-write, run any pending migration (v8 → v9 → v10 → v11 → v12 → v13 → v14 → v15 → v16)
       H->>H: reconcile, open the session, start the live engine
       H-->>P: 200 + session cookie
     end
@@ -229,9 +230,9 @@ passphrase, checks the new one, and re-encrypts the same `VaultContents` under i
 write). The DB file is not touched (tested byte-for-byte). A vault in the old format is refused
 with the same 409 as at unlock.
 
-### Schema (v15)
+### Schema (v16)
 
-Current `user_version` = **15**. Ownership and label references are logical links (JOINs on a
+Current `user_version` = **16**. Ownership and label references are logical links (JOINs on a
 column's value), not SQL foreign keys — dotted lines below.
 
 ```mermaid
@@ -303,9 +304,10 @@ erDiagram
 | `outputs` | (`txid`, `vout`) PK, `value`, `address` | **Every** output of a stored tx. Whether it is ours is never stored (D21). Index on `address` (**v3**, the ownership JOIN). **v4** dropped the legacy positional stamps `wallet`/`chain`/`addr_index` and their index. |
 | `inputs` | (`txid`, `vin`) PK, `prev_txid`, `prev_vout`, **v2:** `value`, `address` | The spent outpoint plus its resolved value/address (both `NULL` for a coinbase; `address` alone `NULL` for a non-standard script); the API reads any other `NULL` as unknown. Index on (`prev_txid`, `prev_vout`); **v7:** on `address` ("which stored txs spend from this address?"). **v9:** `sequence` (`nSequence`, a `u32` in an INTEGER) and `low_r` (1 = every ECDSA signature low-R, 0 = not, `NULL` = Taproot, unknown script, unparseable, or stored before v9 — `privacy::fingerprint::low_r`, D43). |
 | **v3** `addresses` | `address` PK, `wallet_id`, `chain`, `addr_index`, **v7:** `status` | Every **used** address of every configured wallet, under the wallet's id. The ownership source of truth. Index on (`wallet_id`, `chain`, `addr_index`). `status` = the Electrum status of the history the store last mirrored for it (`NULL` = not processed yet, or cleared by a rescan); saved only together with the store changes it stands for (D27). An address whose history becomes empty (every tx it had vanished in a reorg) has its row removed — it is unused again. |
-| **v3** `meta` | `key` PK, `value` | Key/value flags. `rescan_refetch` = a rescan from scratch began (written with `clear_statuses`, in one transaction) and its catch-up hasn't completed; removed when it does (D44). `ln_node` = the node pubkey the Lightning rows belong to; `ln_older_payments` / `ln_older_invoices` = `done` or `capped` once the older entries were all fetched (D46). |
-| **v10** `ln_payments` | (`node_pubkey`, `idx`) PK, `payment_hash`, `amount_msat`, `fee_msat`, `status`, `created`, `settled`, `destination` | Your node's payments (D46): `idx` = LND's `payment_index`; `status` `in_flight` \| `succeeded` \| `failed`; `destination` = the last hop of the succeeded attempt. Indexes on (`node_pubkey`, `created`, `idx`), (`node_pubkey`, `payment_hash`), (`node_pubkey`, `status`, `idx`). See [Lightning payments](lightning.md#lightning-payments-d46). |
-| **v10** `ln_invoices` | (`node_pubkey`, `idx`) PK, `payment_hash`, `amount_msat`, `status`, `created`, `settled`, `expires`, `memo`, `keysend`, **v13:** `route_hints` | Your node's invoices: `idx` = `add_index`; `status` `open` \| `settled` \| `canceled`; `amount_msat` = paid when settled, asked otherwise; `memo` ≤ 1,024 bytes, `NULL` for keysend / AMP; `route_hints` = how many route hints it carried (`NULL` = stored before v13, refilled by a rescan from scratch, D50). Indexes on (`node_pubkey`, `settled`, `idx`), **v11:** (`node_pubkey`, `payment_hash`, `idx`) — the hash lookups, the Payments memo in `idx` order —, (`node_pubkey`, `status`, `idx`). |
+| **v3** `meta` | `key` PK, `value` | Key/value flags. `rescan_refetch` = a rescan from scratch began (written with `clear_statuses`, in one transaction) and its catch-up hasn't completed; removed when it does (D44). `ln_node` = the node pubkey the Lightning rows belong to; `ln_older_payments` / `ln_older_invoices` = `done` or `capped` once the older entries were all fetched (D46); **v16:** `ln_cln_payments_seen` = the highest Core Lightning created index ever processed, in or out of storage (D62). All `ln_` keys and the part rows are purged together with the node's rows. |
+| **v10** `ln_payments` | (`node_pubkey`, `idx`) PK, `payment_hash`, `amount_msat`, `fee_msat`, `status`, `created`, `settled`, `destination`, **v16:** `groupid`, `compacted`, `sealed_upto` | Your node's payments (D46): `idx` = LND's `payment_index` (for a Core Lightning head, its first part's created index); `status` `in_flight` \| `succeeded` \| `failed`, plus the internal `not_stored` tombstone for a Core Lightning group that became not stored (filtered from every list, count and summary; **v16**, D62); `destination` = the last hop of the succeeded attempt. **v16** (D62): `groupid` = Core Lightning's 64-bit group id as decimal text (`NULL` = LND row), `compacted` = 1 once a Core Lightning head is final and its parts are gone (0 for LND rows), `sealed_upto` = a failed Core Lightning group's `ln_cln_payments_seen` at the seal (`NULL` otherwise). Indexes on (`node_pubkey`, `created`, `idx`), (`node_pubkey`, `status`, `idx`), and **v16:** (`node_pubkey`, `payment_hash`, `groupid`) for the head lookup. See [Lightning payments](lightning.md#lightning-payments-d46). |
+| **v10** `ln_invoices` | (`node_pubkey`, `idx`) PK, `payment_hash`, `amount_msat`, `status`, `created`, `settled`, `expires`, `memo`, `keysend`, **v13:** `route_hints` | Your node's invoices: `idx` = `add_index` (for Core Lightning, `created_index`); `status` `open` \| `settled` \| `canceled`, plus **v16** `deleted_unknown` (D62 choice 6: an open Core Lightning invoice a checked reread proved absent — its final state is unknown, never canceled); `amount_msat` = paid when settled, asked otherwise; `memo` ≤ 1,024 bytes, `NULL` for keysend / AMP; `route_hints` = how many route hints it carried (`NULL` = stored before v13, refilled by a rescan from scratch, D50). Indexes on (`node_pubkey`, `settled`, `idx`), **v11:** (`node_pubkey`, `payment_hash`, `idx`) — the hash lookups, the Payments memo in `idx` order —, (`node_pubkey`, `status`, `idx`). |
+| **v16** `ln_payment_parts` | (`node_pubkey`, `payment_hash`, `groupid`, `idx`) PK, `amount_msat`, `fee_msat`, `status`, `created`, `settled`, `destination` | Core Lightning's live sendpay attempt / MPP parts while a payment group is open (D62 choice 5): every lookup is by (`node_pubkey`, `payment_hash`, `groupid`) and each part row carries its hash; `idx` = `created_index`; `groupid` is decimal text. Parts are deleted when their group compacts or is tombstoned and purged with the node's rows. Bounds: `CLN_PARTS_PER_GROUP` live parts per group, `CLN_MAX_PART_ROWS` rows in all ([Lightning payments](lightning.md#core-lightnings-grouped-payments-d62-choice-5)). |
 | **v12** `ln_channel_txs` | (`node_pubkey`, `txid`, `role`, `channel_point`) PK, `peer_pubkey`, `capacity`, **v13:** `public`, `taproot` | Your node's channel transactions (D48): `role` `open` \| `close` \| `sweep`; `channel_point` = the funding outpoint. Filled each poll round from the channel lists; purged with the payments. Indexes on (`txid`) and, **v15**, (`node_pubkey`, `channel_point`) for learning channel facts. `public` / `taproot` (D50): 1 / 0 as the node said while the channel was open, `NULL` = not known (never read as private). See [Channel transactions](lightning.md#channel-transactions-d48). |
 | **v14** `next_spends` | (`txid`, `vout`) PK, `state`, `spender_txid`, `version`, `rbf`, `locktime_kind`, `segwit`, `spender_height`, `checked_height` | What your server said of each payment output of your spends (D53, [Change found by its next spend](privacy.md#change-found-by-its-next-spend-privacynext_spendrs-d53)): `state` `unspent` \| `spent` \| `unknown_busy` \| `error`; for `spent`, the spender's id and its four settings (`locktime_kind` `zero` \| `height` \| `time`) and block (`NULL` in the mempool); `checked_height` = the tip when asked. Written only while `txid` is stored; deleted with its spend (a vanished tx, a wallet removal's purge `purge_next_spends`, the reconcile at unlock) and cleared by a rescan from scratch. |
 | **v8** `labels` | (`type`, `ref`) PK, `label`, `origin`, `spendable`, `wallet_id` | Your BIP329 labels (D34). `ref` canonical per type; `label` NULL = a row that only carries an imported `spendable`; `wallet_id` = the owner of an `addr` label (for an address not used yet). See [Labels](page.md#labels-d34). |
@@ -315,8 +317,8 @@ erDiagram
 transaction together with its version bump. Never edit a shipped entry — add a new one.
 Migrations run at open, *before* `reconcile`. **Baseline (D38):** an *existing* DB opens only at
 `BASELINE_VERSION` = **8** or later — older and newer ones are refused untouched
-([Which data opens](#which-data-opens-d38)) — so an existing DB runs at most the v9 to v15 steps (the
-previous version's v8 → v9 → v10 → v11 → v12 → v13 → v14 → v15), and the earlier steps only ever run in full, on a new DB. Before 1.0 they are squashed into one baseline schema
+([Which data opens](#which-data-opens-d38)) — so an existing DB runs at most the v9 to v16 steps (the
+previous version's v8 → v9 → v10 → v11 → v12 → v13 → v14 → v15 → v16), and the earlier steps only ever run in full, on a new DB. Before 1.0 they are squashed into one baseline schema
 ([D38](../adr/0038-pre-release-compatibility.md)).
 
 | Version | Change | Why |
@@ -336,6 +338,7 @@ previous version's v8 → v9 → v10 → v11 → v12 → v13 → v14 → v15), a
 | v13 | `ln_channel_txs.public`, `ln_channel_txs.taproot`, `ln_invoices.route_hints` (three `ALTER TABLE … ADD COLUMN`, one transaction) | What your node shows an observer (D50): publicity and Taproot are only readable while a channel is open, so they are kept; route hints counted. Older rows stay `NULL` (unknown); a rescan from scratch refetches the invoices. The v9 fixture migrates on a copy to v13. |
 | v14 | `next_spends` (one `CREATE TABLE`, one transaction) | Change found by its next spend (D53): your server's answers, kept so each payment is asked once (re-asked only when it can still change). Additive. The v9 fixture migrates on a copy to v14. |
 | v15 | `idx_ln_channel_txs_node_point` on `ln_channel_txs(node_pubkey, channel_point)` | Channel facts (D50) spread with one set-based update: the index serves both the per-channel aggregate and the rows that can learn a fact. No channel history is pruned. Additive. The v9 fixture and a populated v14 fixture migrate on copies to v15. |
+| v16 | `ln_payments.groupid`, `.compacted`, `.sealed_upto`; `idx_ln_payments_hash` → (`node_pubkey`, `payment_hash`, `groupid`); `ln_payment_parts`; `deleted_unknown` invoice status; `meta.ln_cln_payments_seen` | Core Lightning's grouped payment heads and parts and deleted invoices (D62 choices 5–6). Additive: LND rows keep `groupid` NULL, `compacted` 0 and `sealed_upto` NULL and every existing LND behaviour and test name is unchanged. The v9 fixture and a populated v15 fixture migrate on copies to v16. |
 
 ### Wallet identity and ownership (D21)
 

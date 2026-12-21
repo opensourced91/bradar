@@ -9,18 +9,21 @@
 //! the bounded body → serde_json → the app's types
 //! ```
 //!
-//! - **POST only, four fixed read paths for the snapshot.** clnrest answers `getinfo`,
-//!   `listpeerchannels`, `listclosedchannels` and the forward-paged `listchainmoves` — an
-//!   [`Endpoint`] enum, so no URL, method or RPC name supplied by the node or the page is
-//!   forwarded (D62 §1). The history lists (`listsendpays`, `listinvoices`, `decode`) are not
-//!   read by this client: `payments` and `invoices` return an unavailable reason.
+//! - **POST only, fixed read paths.** clnrest answers `getinfo`, `listpeerchannels`,
+//!   `listclosedchannels`, the forward-paged `listchainmoves`, `listsendpays` and `listinvoices`
+//!   and `decode` (the seven reads D62 §2-§4 allow) — an [`Endpoint`] enum, so no URL, method or
+//!   RPC name supplied by the node or the page is forwarded (D62 §1). The history pages are
+//!   forward-only (`index=created`, `start = offset + 1`, inclusive; never `reversed`): payments
+//!   are sendpay attempt / MPP parts grouped by the store, invoices are decoded one by one in
+//!   memory for creation time and route-hint count and the encoded text is never kept.
 //! - **One connection, reused within a fetch.** Over Tor every new stream costs seconds; the
 //!   requests of one fetch share one keep-alive connection ([`super::transport`]).
 //! - **Bounded everywhere.** The shared transport bounds the proxy connect, each whole request
 //!   ([`super::transport::REQUEST_TIMEOUT`]) and each body
 //!   ([`super::transport::MAX_RESPONSE_BYTES`]); chain moves are read forwards from `start =
 //!   offset + 1` (inclusive), at most [`CHAIN_MOVE_PAGES`] pages of [`history::PAGE_MAX`] entries
-//!   per call, with an in-memory cursor so each later call asks only for newer entries.
+//!   per call, with an in-memory cursor so each later call asks only for newer entries. An
+//!   invoice string sent to `decode` is at most [`MAX_INVOICE_TEXT_BYTES`].
 //! - **Mainnet only.** `getinfo` must report `network = "bitcoin"`; a missing, empty or other
 //!   value is an error, so the poll loop stops before another call or any stored history.
 //! - **Every value checked** ([`history`]'s rules): a pubkey is 66 hex, a channel point 64-hex
@@ -59,7 +62,9 @@
 //!   other case, or a missing field, shows no locked money: `limbo` is 0 and
 //!   `blocks_til_maturity` is `None`, never a guess.
 
-use super::history::{self, HistoryMode, Invoice, PageRequest, Payment};
+use super::history::{
+    self, HistoryMode, Invoice, InvoiceStatus, MAX_EXPIRY, PageRequest, Payment, PaymentStatus,
+};
 use super::kind::Allowed;
 use super::rune;
 use super::tls;
@@ -93,12 +98,18 @@ pub const CHAIN_MOVE_PAGES: usize = 5;
 pub const PIN_MISMATCH: &str = "the node's TLS certificate isn't the one you entered (Core \
      Lightning may have made a new one: enter its current certificate in Settings → Node)";
 
+/// Longest invoice text sent back to `decode` (one decode call per invoice on a page, in
+/// memory only). BOLT11 recommends at most 7,089 characters so it fits a QR code; 64 KiB leaves
+/// room for BOLT12's blinded paths while keeping each loopback-to-node request small (the page
+/// itself is bounded by `MAX_RESPONSE_BYTES` = 2 MiB first).
+pub const MAX_INVOICE_TEXT_BYTES: usize = 65_536;
+
 /// Build the Core Lightning client for a checked config; the concrete type stays in this module.
 pub fn connect(ln: &LightningConfig, proxy: &str) -> Result<(impl LightningNode, Allowed), String> {
     Cln::new(ln, proxy)
 }
 
-/// What one `listchainmoves` answer can be asked for.
+/// What one read can be asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Endpoint {
     GetInfo,
@@ -110,12 +121,25 @@ pub enum Endpoint {
         offset: u64,
         limit: u32,
     },
+    /// One forward page of sendpay attempts / MPP parts (`listsendpays`), inclusive start
+    /// `offset + 1`.
+    ListSendPays {
+        offset: u64,
+        limit: u32,
+    },
+    /// One forward page of invoices (`listinvoices`), inclusive start `offset + 1`.
+    ListInvoices {
+        offset: u64,
+        limit: u32,
+    },
+    /// `decode` an invoice string; [`Cln::decode`] sends the string in the body.
+    Decode,
 }
 
 impl Endpoint {
     /// Every endpoint, a paged one at its first page (tests: the list is the rune's methods).
     #[cfg(test)]
-    pub const ALL: [Endpoint; 4] = [
+    pub const ALL: [Endpoint; 7] = [
         Endpoint::GetInfo,
         Endpoint::ListPeerChannels,
         Endpoint::ListClosedChannels,
@@ -123,6 +147,15 @@ impl Endpoint {
             offset: 0,
             limit: history::PAGE_MAX,
         },
+        Endpoint::ListSendPays {
+            offset: 0,
+            limit: history::PAGE_MAX,
+        },
+        Endpoint::ListInvoices {
+            offset: 0,
+            limit: history::PAGE_MAX,
+        },
+        Endpoint::Decode,
     ];
 
     /// Its clnrest method name (always fetched with `POST`).
@@ -132,6 +165,9 @@ impl Endpoint {
             Endpoint::ListPeerChannels => rune::LISTPEERCHANNELS,
             Endpoint::ListClosedChannels => rune::LISTCLOSEDCHANNELS,
             Endpoint::ListChainMoves { .. } => rune::LISTCHAINMOVES,
+            Endpoint::ListSendPays { .. } => rune::LISTSENDPAYS,
+            Endpoint::ListInvoices { .. } => rune::LISTINVOICES,
+            Endpoint::Decode => rune::DECODE,
         }
     }
 
@@ -141,15 +177,23 @@ impl Endpoint {
     }
 
     /// The JSON params object sent as the request body (D62 §4: `index=created`, inclusive
-    /// `start`, `limit`).
+    /// `start`, `limit`). `decode` needs its invoice string, which [`Cln::decode`] adds.
     pub fn body(self) -> String {
-        match self {
-            Endpoint::ListChainMoves { offset, limit } => format!(
+        let page = |offset: u64, limit: u32| {
+            format!(
                 r#"{{"index":"created","start":{},"limit":{}}}"#,
                 offset.saturating_add(1),
                 limit
-            ),
-            _ => "{}".into(),
+            )
+        };
+        match self {
+            Endpoint::ListChainMoves { offset, limit }
+            | Endpoint::ListSendPays { offset, limit }
+            | Endpoint::ListInvoices { offset, limit } => page(offset, limit),
+            Endpoint::GetInfo
+            | Endpoint::ListPeerChannels
+            | Endpoint::ListClosedChannels
+            | Endpoint::Decode => "{}".into(),
         }
     }
 }
@@ -240,8 +284,13 @@ impl Cln {
         self
     }
 
-    /// `POST` one endpoint and decode its JSON.
+    /// `POST` one endpoint with its JSON body and decode the answer.
     async fn call<T: DeserializeOwned>(&self, endpoint: Endpoint) -> Result<T, NodeError> {
+        self.post(&endpoint.path(), endpoint.body()).await
+    }
+
+    /// `POST` one read path with `body` and decode its JSON.
+    async fn post<T: DeserializeOwned>(&self, path: &str, body: String) -> Result<T, NodeError> {
         let mut rune = HeaderValue::from_str(&self.rune)
             .map_err(|_| NodeError::Refused("the stored rune can't be sent".into()))?;
         rune.set_sensitive(true);
@@ -251,14 +300,16 @@ impl Cln {
         ];
         let (status, body) = self
             .transport
-            .send(
-                Method::POST,
-                &endpoint.path(),
-                &headers,
-                Bytes::from(endpoint.body()),
-            )
+            .send(Method::POST, path, &headers, Bytes::from(body))
             .await?;
         decode(status, &body)
+    }
+
+    /// Decode one invoice string, in memory only (D62 §3): creation time and route hints.
+    async fn decode(&self, invoice: &str) -> Result<RawDecodedInvoice, NodeError> {
+        let body = serde_json::to_string(&serde_json::json!({ "string": invoice }))
+            .map_err(|e| NodeError::Invalid(format!("an invoice couldn't be decoded ({e})")))?;
+        self.post(&Endpoint::Decode.path(), body).await
     }
 
     /// The current block height: the last `info` answer, or a fresh `getinfo` when the caller
@@ -367,6 +418,8 @@ impl LightningNode for Cln {
         HistoryMode {
             backwards: false,
             absence_is_canceled: false,
+            absence_marks_deleted: true,
+            grouped_payments: true,
         }
     }
 
@@ -617,16 +670,62 @@ impl LightningNode for Cln {
         })
     }
 
-    async fn payments(&self, _page: PageRequest) -> Result<Vec<Payment>, NodeError> {
-        Err(NodeError::Denied(
-            "Payments aren't available from a Core Lightning node.".into(),
-        ))
+    async fn payments(&self, page: PageRequest) -> Result<Vec<Payment>, NodeError> {
+        if page.reversed {
+            return Err(NodeError::Invalid(
+                "your node's payment list can't be paged backwards on Core Lightning, so it isn't shown"
+                    .into(),
+            ));
+        }
+        let raw: RawSendPays = self
+            .call(Endpoint::ListSendPays {
+                offset: page.offset,
+                limit: page.max,
+            })
+            .await?;
+        let now = i64::try_from(crate::chain::provider::unix_now()).unwrap_or(i64::MAX);
+        raw.payments
+            .into_iter()
+            .map(|r| cln_payment(r, now))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| {
+                NodeError::Invalid(format!(
+                    "your node's payment list has {e}, so it isn't shown"
+                ))
+            })
     }
 
-    async fn invoices(&self, _page: PageRequest) -> Result<Vec<Invoice>, NodeError> {
-        Err(NodeError::Denied(
-            "Invoices aren't available from a Core Lightning node.".into(),
-        ))
+    async fn invoices(&self, page: PageRequest) -> Result<Vec<Invoice>, NodeError> {
+        if page.reversed {
+            return Err(NodeError::Invalid(
+                "your node's invoice list can't be paged backwards on Core Lightning, so it isn't shown"
+                    .into(),
+            ));
+        }
+        let raw: RawClnInvoices = self
+            .call(Endpoint::ListInvoices {
+                offset: page.offset,
+                limit: page.max,
+            })
+            .await?;
+        let now = i64::try_from(crate::chain::provider::unix_now()).unwrap_or(i64::MAX);
+        let mut invoices = Vec::with_capacity(raw.invoices.len());
+        for entry in raw.invoices {
+            let (text, bolt12) = match (entry.bolt11.as_deref(), entry.bolt12.as_deref()) {
+                (Some(text), _) if !text.is_empty() => (text, false),
+                (_, Some(text)) if !text.is_empty() => (text, true),
+                _ => return Err(invalid_invoice("an entry with no invoice text".into())),
+            };
+            if text.len() > MAX_INVOICE_TEXT_BYTES {
+                return Err(invalid_invoice(format!(
+                    "an invoice string longer than {MAX_INVOICE_TEXT_BYTES} bytes"
+                )));
+            }
+            let decoded = self.decode(text).await?;
+            let invoice = cln_invoice(&entry, &decoded, bolt12, now).map_err(invalid_invoice)?;
+            invoices.push(invoice);
+        }
+        Ok(invoices)
     }
 }
 
@@ -981,6 +1080,185 @@ struct RawChainMove {
     #[serde(default)]
     spending_txid: Option<String>,
     blockheight: u32,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawSendPays {
+    payments: Vec<RawSendPay>,
+}
+
+/// What is read of one `listsendpays` entry (D62 §3): never its preimage or route.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawSendPay {
+    created_index: u64,
+    payment_hash: String,
+    groupid: u64,
+    status: String,
+    amount_msat: Option<u64>,
+    amount_sent_msat: Option<u64>,
+    created_at: Option<u64>,
+    completed_at: Option<u64>,
+    destination: Option<String>,
+}
+
+/// One sendpay attempt / MPP part from CLN's JSON, every value checked (D62 §3 and §5). A raw
+/// `sendonion` entry without an exact amount or fee is refused (the page is not readable), never
+/// stored as zero.
+fn cln_payment(raw: RawSendPay, now: i64) -> Result<Payment, String> {
+    let status = match raw.status.as_str() {
+        "complete" => PaymentStatus::Succeeded,
+        "failed" => PaymentStatus::Failed,
+        _ => PaymentStatus::InFlight, // pending, and anything newer: re-read
+    };
+    let amount = raw
+        .amount_msat
+        .ok_or_else(|| "an entry without an exact amount (raw sendonion)".to_string())?;
+    let sent = raw
+        .amount_sent_msat
+        .ok_or_else(|| "an entry without an exact fee (raw sendonion)".to_string())?;
+    let amount_msat = history::check_msat(amount)?;
+    let sent_msat = history::check_msat(sent)?;
+    let fee_msat = sent_msat
+        .checked_sub(amount_msat)
+        .ok_or_else(|| "a fee below zero".to_string())?;
+    let created = history::check_time(raw.created_at.unwrap_or(0), now)?;
+    let (settled, destination) = if status == PaymentStatus::Succeeded {
+        let settled = raw
+            .completed_at
+            .filter(|t| *t > 0)
+            .map(|t| history::check_time(t, now))
+            .transpose()?;
+        let destination = match raw
+            .destination
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        {
+            Some(d) => Some(history::check_pubkey(d)?),
+            None => None,
+        };
+        (settled, destination)
+    } else {
+        (None, None)
+    };
+    Ok(Payment {
+        index: history::check_index(raw.created_index)?,
+        hash: history::check_hash(&raw.payment_hash)?,
+        amount_msat,
+        fee_msat,
+        status,
+        created,
+        settled,
+        destination,
+        groupid: Some(raw.groupid),
+    })
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawClnInvoices {
+    invoices: Vec<RawClnInvoice>,
+}
+
+/// What is read of one `listinvoices` entry: never `payment_preimage`, and `bolt11` / `bolt12`
+/// only long enough to decode creation time and route-hint count in memory (D62 §3).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawClnInvoice {
+    created_index: u64,
+    payment_hash: String,
+    status: String,
+    amount_msat: Option<u64>,
+    amount_received_msat: Option<u64>,
+    description: String,
+    expires_at: Option<u64>,
+    paid_at: Option<u64>,
+    bolt11: Option<String>,
+    bolt12: Option<String>,
+}
+
+/// What `decode` tells of an invoice in memory: its creation time and route hints (D62 §3).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawDecodedInvoice {
+    #[serde(default)]
+    created_at: Option<u64>,
+    #[serde(default)]
+    invoice_created_at: Option<u64>,
+    #[serde(default)]
+    routes: Vec<serde::de::IgnoredAny>,
+    #[serde(default)]
+    invoice_paths: Vec<serde::de::IgnoredAny>,
+}
+
+fn invalid_invoice(e: String) -> NodeError {
+    NodeError::Invalid(format!(
+        "your node's invoice list has {e}, so it isn't shown"
+    ))
+}
+
+/// One invoice from CLN's JSON plus its in-memory decode answer, every value checked (D62 §3
+/// and §5): paid → settled with `paid_at` and `amount_received_msat`, unpaid → open, expired →
+/// canceled, unknown → open; BOLT11 creation time and `routes`, BOLT12 `invoice_created_at` and
+/// `invoice_paths`; `keysend` is false (spontaneous keysend has no `listinvoices` entry).
+fn cln_invoice(
+    raw: &RawClnInvoice,
+    decoded: &RawDecodedInvoice,
+    bolt12: bool,
+    now: i64,
+) -> Result<Invoice, String> {
+    let status = match raw.status.as_str() {
+        "paid" => InvoiceStatus::Settled,
+        "expired" => InvoiceStatus::Canceled,
+        _ => InvoiceStatus::Open, // unpaid and anything newer: re-read
+    };
+    let created_raw = if bolt12 {
+        decoded.invoice_created_at
+    } else {
+        decoded.created_at
+    }
+    .ok_or_else(|| "an invoice whose creation time couldn't be decoded".to_string())?;
+    let created = history::check_time(created_raw, now)?;
+    let settled = match status {
+        InvoiceStatus::Settled => {
+            let paid_at = raw.paid_at.unwrap_or(0);
+            Some(if paid_at == 0 {
+                created
+            } else {
+                history::check_time(paid_at, now)?
+            })
+        }
+        _ => None,
+    };
+    let amount = if status == InvoiceStatus::Settled {
+        raw.amount_received_msat.or(raw.amount_msat).unwrap_or(0)
+    } else {
+        raw.amount_msat.unwrap_or(0)
+    };
+    let expires_at = raw.expires_at.unwrap_or(created_raw);
+    let expiry = i64::try_from(expires_at.saturating_sub(created_raw))
+        .unwrap_or(i64::MAX)
+        .min(MAX_EXPIRY);
+    let route_hints = if bolt12 {
+        decoded.invoice_paths.len()
+    } else {
+        decoded.routes.len()
+    };
+    let memo = history::clean_memo(&raw.description);
+    Ok(Invoice {
+        index: history::check_index(raw.created_index)?,
+        hash: history::check_hash(&raw.payment_hash)?,
+        amount_msat: history::check_msat(amount)?,
+        status,
+        created,
+        settled,
+        expires: created + expiry,
+        memo: (!memo.is_empty()).then_some(memo),
+        keysend: false,
+        route_hints: u32::try_from(route_hints).unwrap_or(u32::MAX),
+    })
 }
 
 #[cfg(test)]

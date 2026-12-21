@@ -10,9 +10,9 @@ never sends, pays, opens or closes anything. Which node implementation runs come
 config's `kind` (D62, `lightning/kind.rs::NodeKind`): `lnd` is the implementation in `lnd.rs` and
 `macaroon.rs`, `cln` is Core Lightning (`cln.rs`) with its rune credential checked in `rune.rs`,
 and everything outside those files uses the neutral seam. The channel and balance
-snapshot lives in memory; the node's settings are in the vault; LND's payments and invoices and
-the channel transactions are stored encrypted in `history.db` (payments and invoices v10, memo
-index v11, channel transactions v12).
+snapshot lives in memory; the node's settings are in the vault; payments and invoices (Core
+Lightning's grouped payment heads and parts in v16), and the channel transactions, are stored
+encrypted in `history.db` (payments and invoices v10, memo index v11, channel transactions v12).
 
 ```mermaid
 flowchart LR
@@ -49,10 +49,12 @@ flowchart LR
 - **Graph sync is optional.** `NodeInfo::synced_to_graph` is `Option<bool>`: `None` means the node
   has no such state, never invented as `true`.
 - **History per backend.** `LightningNode::history_mode()` returns a `HistoryMode`:
-  `backwards` says whether older pages can be read backwards, and `absence_is_canceled` says
-  whether an open invoice a checked reread proves absent is marked canceled. LND reports both
-  `true`; a backend without them starts at offset 0, receives no reversed request and never runs
-  `cancel_absent`.
+  `backwards` says whether older pages can be read backwards; `absence_is_canceled` says whether
+  an open invoice a checked reread proves absent is marked canceled; `absence_marks_deleted` says
+  it becomes `deleted_unknown` instead (D62 choice 6); `grouped_payments` says payments arrive as
+  parts grouped into heads with the persisted cursor (D62 choice 5). LND reports `backwards` and
+  `absence_is_canceled`; Core Lightning reports `absence_marks_deleted` and `grouped_payments`.
+  A backend that cannot page backwards starts at offset 0 and receives no reversed request.
 - **Neutral shared wording.** `mod.rs`, `history.rs`, `tls.rs` and the routes speak of the
   credential, a call, an index and the node; the per-kind seam supplies LND's own names and words
   (TLS included: `lnd.rs::PIN_MISMATCH`, `cln.rs::PIN_MISMATCH`), so its messages stay the same.
@@ -122,8 +124,10 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   (asked only when you choose to watch the node's on-chain wallet) — each with `Host`,
   `Accept: application/json` and `Grpc-Metadata-macaroon: <hex>` (marked sensitive). **Core
   Lightning:** `POST` of `cln.rs::Endpoint` — `/v1/getinfo`, `/v1/listpeerchannels`,
-  `/v1/listclosedchannels`, and the forward-paged `/v1/listchainmoves` with the body
-  `{"index":"created","start":N,"limit":M}` — each with `Host`, `Accept: application/json`,
+  `/v1/listclosedchannels`, `/v1/listsendpays`, `/v1/listinvoices`, `/v1/decode`, and the
+  forward-paged `/v1/listchainmoves` with the body
+  `{"index":"created","start":N,"limit":M}` (each of `listsendpays` / `listinvoices` the same;
+  `decode` carries `{"string":"<invoice>"}`) — each with `Host`, `Accept: application/json`,
   `Content-Type: application/json` and `rune: <rune>` (marked sensitive). No URL, method or RPC
   name supplied by the node or the page is forwarded. Each request — connect included — is
   bounded by `REQUEST_TIMEOUT` (90 s); the body by `http_body_util::Limited` (2 MiB).
@@ -186,9 +190,22 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   plus `our_to_self_delay`; `blocks_til_maturity` is the blocks left from the last
   `getinfo.blockheight` (0 when the height has passed). Any other case or a missing field shows
   no locked money: `limbo` is 0 and `blocks_til_maturity` is `None`, never a guess.
-- **History.** `Cln::history_mode` is forward-only and `absence_is_canceled = false` (D62 §4).
-  `payments` and `invoices` return `Denied` with a plain reason: the history lists are not read
-  by this client, so the poll loop records both features in `unavailable` and makes no request.
+- **History.** `Cln::history_mode` is forward-only, never cancels on absence, marks a deleted
+  open invoice `deleted_unknown` and groups payments (`backwards: false`,
+  `absence_is_canceled: false`, `absence_marks_deleted: true`, `grouped_payments: true`).
+  `payments` reads `listsendpays` forwards (`index=created`, `start = offset + 1`, inclusive) at
+  most `PAGE_MAX` parts a page, mapping D62 §3/§5: `created_index`, `payment_hash`, `groupid`,
+  exact `amount_msat` and `amount_sent_msat - amount_msat`, status (`complete` → succeeded,
+  `failed` → failed, `pending`/unknown → in flight), `created_at`, `completed_at` and
+  `destination` for complete parts. A raw `sendonion` entry without `amount_msat` (or
+  `amount_sent_msat`) refuses the page as unavailable, never stored as zero. `invoices` reads
+  `listinvoices` forwards the same way, then calls `decode` once per entry with its `bolt11` or
+  `bolt12` string (at most `MAX_INVOICE_TEXT_BYTES` = 64 KiB) in memory only: BOLT11 `created_at`
+  and `routes`, BOLT12 `invoice_created_at` and `invoice_paths`; the encoded text and preimage are
+  never retained. Status maps paid → settled (`paid_at`, `amount_received_msat`), unpaid → open,
+  expired → canceled, unknown → open; an any-amount invoice stores 0; `keysend` is false
+  (spontaneous keysend/AMP receipts have no `listinvoices` entry and are unavailable). A reversed
+  request is refused locally without a request.
 
 ### The task and the snapshot
 
@@ -245,7 +262,11 @@ unavailable — since a node that pages otherwise can't be paged safely. `includ
 makes in-flight and failed payments part of the list.
 
 This is the LND backend's `HistoryMode` (`backwards: true`, `absence_is_canceled: true`); a
-backend that reports either false skips the matching step below (D62).
+backend that reports those false skips the matching steps below (D62). Core Lightning reports
+`backwards: false`, `absence_is_canceled: false`, `absence_marks_deleted: true` and
+`grouped_payments: true`: its payments follow the grouped path below, its invoices use steps ①
+and ④ forward-only (from the highest stored index; ② and ③ never run), and an open invoice a
+checked reread proves absent becomes `deleted_unknown`, never `canceled`.
 
 Per round and per kind (payments, then invoices), if the credential allows the call:
 
@@ -303,6 +324,80 @@ flowchart TD
 - **Errors.** Unreachable / refused ends the round like any fetch (offline / refused); denied,
   unreadable or a DB failure marks that list in `unavailable` and the other goes on.
 
+### Core Lightning's grouped payments (D62 choice 5)
+
+`Cln::payments` reads `listsendpays` forwards only (`index=created`, `start = offset + 1`,
+inclusive; never reversed), one entry per sendpay attempt or MPP part (D62 §3). The sync
+(`history::sync_grouped_payments`) starts the newer pass from `meta.ln_cln_payments_seen` (a
+fresh node starts at 0) and asks until a short page or `CATCH_UP_PAGES`; the older and
+canceled-top steps never run. `store::store_cln_payments` groups parts by
+`(node_pubkey, payment_hash, groupid)` into one `ln_payments` head per payment and keeps the open
+group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, groupid, idx)`):
+
+- A head holds the earliest `created`, the group status (succeeded if any part is complete, else
+  in flight — including an all-failed group until it is proven final), checked `amount_msat` and
+  fee sums over **complete** parts only, the earliest complete `settled` and the destination of
+  the earliest complete part that names one. Each committed batch recomputes only its touched
+  heads. `groupid` is CLN's full unsigned 64-bit id stored as decimal text (so it is exact);
+  LND rows keep `groupid` NULL, `compacted` 0 and `sealed_upto` NULL.
+- An open group keeps at most one failed part: later failed attempts are not stored and add no
+  amount or fee. `idx_ln_payments_hash` is `(node_pubkey, payment_hash, groupid)`, never hash
+  alone, so two hashes that reuse a small group id (legacy `sendpay` / `pay` use 0) stay two
+  payments.
+- The cursor is the highest created index ever processed, stored or not, written in the page's
+  transaction and advanced with `max(cursor, page highest)` — it never moves backwards. An entry
+  at or below the cursor whose group has no stored head is ignored, so a reread page cannot
+  resurrect an evicted group. The cursor and `ln_payment_parts` are purged with the node's other
+  `ln_` rows.
+- A group compacts only when final, with no pending part left, after the newer pass reached a
+  forward page shorter than asked (every part up to the end of the node's list was seen): a
+  succeeded group sets `compacted = 1` and deletes its parts; an all-failed group keeps status
+  `failed`, sets `sealed_upto = ln_cln_payments_seen` at the seal and deletes its parts. A
+  compacted succeeded group ignores later entries even above the cursor; a failed-sealed group
+  ignores entries at or below `sealed_upto`. A retry part above the watermark is accepted, the
+  head reopens as in flight or succeeded while keeping the old watermark (so folded indexes stay
+  ignored), and a later seal moves the watermark on. The reread set is the non-compacted heads
+  (in flight, or succeeded not yet compacted) and their pending part indexes, fetched forward from
+  `next - 1` for ≤ `REREAD_PAGES` pages rotating.
+- **Bounds** (`lightning/store.rs`, in [Limits and caps](security.md#limits-and-caps)):
+  `CLN_PARTS_PER_GROUP = 4_096` live part rows per open group (pending and complete; one failed
+  part separate). A wider group becomes a `not_stored` tombstone head (`compacted = 1`, no
+  parts), never partial totals, and ignores later parts even above the cursor.
+  `CLN_MAX_PART_ROWS = 100_000` rows across all open groups; at the cap the oldest open group is
+  tombstoned and its parts deleted. A `not_stored` head is filtered out of every list, count and
+  summary and is never selected by `next_unfinished`. `MAX_ROWS` still bounds `ln_payments`: a new
+  CLN group beyond it evicts the oldest succeeded or failed-sealed head entire (succeeded heads
+  with a pending part are not evicted); while no head can be evicted (only open or tombstoned
+  heads) the new group is not stored and the round logs `history full` and marks the history
+  capped. Forward catch-up continues past the cap to a short page, so the newest groups remain.
+  Cost: the caps allow at most ~111 MB (heads ~69.3 MB + parts ~41.3 MB in plain SQLite;
+  SQLCipher a little more), the ordinary resting 100,000-payment history ~69 MB because parts are
+  gone once final; a page is at most 500 entries (~125 KB) and adds no node request for grouping.
+  At an ordinary 1–10 payments a day, one head per payment is 365–3,650 rows a year, about
+  0.25–2.5 MB a year (30 a day ~7.6 MB a year); a steady state with no new parts does no grouping
+  or pruning work.
+- **Deleted invoices (D62 choice 6).** `cancel_absent` never runs for CLN: `delinvoice` can delete
+  an unpaid, paid or expired invoice, so absence never proves cancellation. A checked reread page
+  proving an `open` row absent marks it `deleted_unknown` (`store::deleted_absent`), never
+  `canceled`: Activity Pending (`waiting`) excludes it at once, `next_unfinished` stops visiting
+  it, and the stored settled rows stay. An invoice the node reports `expired` still maps to
+  `canceled`. In Activity's history (`Filter::All`) a `deleted_unknown` invoice is listed at its
+  creation time as `kind: "invoice"`, `status: "deleted_unknown"`, with the amount it asked and
+  its memo; the page shows *Deleted on the node · final state unknown*, neutral and unsigned,
+  never as canceled. The `Received` filter lists only settled invoices.
+- **Invoice decode cost.** `Cln::invoices` reads `listinvoices` forwards and calls `decode` once
+  per entry (BOLT11 `created_at` / `routes`; BOLT12 `invoice_created_at` / `invoice_paths`),
+  keeping only the creation time and hint count in memory; the encoded text is dropped after its
+  call and limited to `MAX_INVOICE_TEXT_BYTES` = 64 KiB before sending. A page is ≤ 500 invoices
+  (~125 KB of list JSON) plus up to 500 small decode requests on the same keep-alive connection
+  (each carries the invoice string, ordinarily 0.3–7 KB for BOLT11, and answers with ~1–4 KB).
+  An ordinary node with 1–10 invoices a day decodes each new invoice once and re-decodes the few
+  open invoices on their reread page about once a minute (typically 1–5 decode requests a minute,
+  ~1,440–7,200 a day, roughly 1–10 MB a day); an old open invoice followed by 500 later invoices
+  puts 500 decodes on each minute's reread (~720,000 a day). The first catch-up decodes at most
+  100,000 invoices once (≤ 5 pages of 500 a round, at the 2 s catch-up pace). `decode` needs the
+  rune's `decode` method (`Call::Invoices` requires both `listinvoices` and `decode`).
+
 ### The store: one node at a time
 
 - Rows are keyed `(node_pubkey, idx)`; `meta.ln_node` names the node. `bind_node` runs first
@@ -325,16 +420,18 @@ flowchart TD
 
 | Row | From | Rule |
 |---|---|---|
-| `sent` | `ln_payments` | not to yourself; `failed` only with `failed=1` |
+| `sent` | `ln_payments` | not to yourself; `failed` only with `failed=1`; `not_stored` never listed |
 | `self` (to yourself) | `ln_payments` | one of your invoices has its hash — one row, your invoice's memo, its fee |
-| `received` | `ln_invoices` | `settled`, and no non-failed payment of yours has its hash |
+| `received` | `ln_invoices` | `settled`, and no non-failed (or `not_stored`) payment of yours has its hash |
+| `invoice` | `ln_invoices` | `deleted_unknown`, `Filter::All` only: at its created time, the amount it asked, status `deleted_unknown` |
 
-Newest first by `(time, kind, idx)` — a payment's time is `created`, an invoice's `settled`; at
-the same second a payment comes first. Each table is walked along its own index up to
-`limit + 1` rows from the cursor's bound (after a payment row `(T, p, I)`: payments below
-`(T, I)`, invoices below `(T, +∞)`; after an invoice row `(T, i, I)`: payments below `(T, 0)`,
-invoices below `(T, I)`), and the two are merged: a page is O(page). `failed_count` counts the
-failed payments in the filter; `waiting` lists open, unexpired, non-keysend invoices (≤ 50).
+Newest first by `(time, kind, idx)` — a payment's time is `created`, an invoice's `settled` (a
+deleted invoice's `created`); at the same second a payment comes first. Each table is walked
+along its own index up to `limit + 1` rows from the cursor's bound (after a payment row
+`(T, p, I)`: payments below `(T, I)`, invoices below `(T, +∞)`; after an invoice row
+`(T, i, I)`: payments below `(T, 0)`, invoices below `(T, I)`), and the two are merged: a page is
+O(page). `failed_count` counts the failed payments in the filter; `waiting` lists open,
+unexpired, non-keysend invoices (≤ 50) and therefore excludes `deleted_unknown` at once.
 `lightning::store::latest` (the Overview card's three rows) reads the same rows with the failed
 count skipped — it never shows that number, and counting every failed payment each sync round
 was pure cost (D59).
