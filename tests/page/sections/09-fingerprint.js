@@ -192,7 +192,7 @@
       check(/<li class="adv-pair"><span><button type="button" class="gref" data-gref="A">Group A<\/button> and/.test(PB) && /pv-badge pv-caution">Caution<\/span>(?:(?!adv-pair).)*Don't spend separated groups/s.test(PB),
             "…as a Caution (KYC against non-KYC) on the item's chip — the one pair line doesn't repeat it; group A a button to its card");
       check(PB.includes(`href="#activity?tx=${"ab".repeat(32)}"`), "the transactions link to Activity");
-      check(pbText.includes("Don't spend separated groups close together") && pbText.includes("Timing alone can link groups that share no transaction — here a group tied to a coin you marked KYC"),
+      check(pbText.includes("Don't spend separated groups close together") && pbText.includes("Timing alone can link groups that share no transaction — here a group tied to a coin known to a KYC source"),
             "the advice's title and sentence");
       check((pbText.match(/Close-in-time analysis reached its limit, so the pairs and counts shown may be incomplete\./g) || []).length === 1,
             "a bounded close-in-time analysis says once that its pairs and counts may be incomplete");

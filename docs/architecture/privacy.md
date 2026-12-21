@@ -101,7 +101,7 @@ flowchart LR
   db -- "labels::store::index" --> lab["LabelIndex"]
   pend["pending txs<br/>(engine snapshot)"] --> views
   rows -- "borrowed" --> views["views → Vec&lt;HistoryTx&lt;'a&gt;&gt;"]
-  views --> cix["coins_index: receives,<br/>origins (#kyc / #nokyc),<br/>wallet default origins, scripts"]
+  views --> cix["coins_index: receives,<br/>origins (#kyc / #nokyc),<br/>deposit inputs (D67),<br/>wallet default origins, scripts"]
   lab --> cix
   cfg["config<br/>(Wallet.origin)"] --> cix
   views --> graph["graph::build<br/>union-find + peel chains<br/>+ why (links kept)"]
@@ -131,8 +131,11 @@ flowchart LR
 2. The lock is released. `history::views` **borrows** the stored rows and the pending txs into
    `HistoryTx { txid, pending, height, view }` — no string copied. `coins_index` counts each address's
    receives (stored + pending, from those rows — no query), reads the origin each of your coins'
-   labels give it (`LabelIndex::tagged_origin`: `None` without a tag) and takes the wallets'
-   default origins from the config (wallet id → origin). Its change habits come from
+   labels give it (`LabelIndex::tagged_origin_from`, `None` without a tag; with D67 §2's narrowed
+   inheritance: a deposit to a KYC source with three or more outputs doesn't pass its transaction
+   tag on to its owned outputs), records the coins spent in a deposit to a KYC source (the pure
+   `is_deposit` over each tx, with the node's channel funding txids passed in as data), and takes
+   the wallets' default origins from the config (wallet id → origin). Its change habits come from
    `fingerprint::change_sides`, a focused pass that counts only where each wallet's change sits.
    The full `fingerprint::profiles` runs **once** per report, for the `wallets` it shows; the
    change habits are read from those profiles (`change_sides_of`), not aggregated a second time.
@@ -152,8 +155,10 @@ flowchart LR
 4. `coins::analyze_with`, per unspent coin: the per-transaction findings of its creating tx (`analyze`, once
    per tx) that point at its output — `address_reuse`, `dust`, `change_identifiable`,
    `toxic_change`, `coinjoin_mixed`; `peel_chain {length}` (Caution) from `PEEL_CHAIN_MIN` = 3;
-   `kyc_link {kyc_coins}` when its group holds a coin of KYC origin (spent or not) — Exposed if
-   the coin is non-KYC, Caution if unknown, none if KYC; sorted most serious first; and
+   `kyc_link {kyc_coins}` when its group holds a coin known to a KYC source (spent or not — a KYC
+   coin or one spent in a deposit to a source, D67 §2) — `kyc_coins` counts those coins; Exposed
+   if the coin's origin is non-KYC, Caution if unknown, none if its origin is KYC; sorted most
+   serious first; and
    `key_visible` (D66) — whether its public key is visible on the blockchain: `taproot` for
    `P2tr`; `spent_from` for `P2pkh`, `P2wpkh`, `P2sh`, `P2wsh` when the address has been an
    input of your transactions (stored or pending); `revealed_by_next_spend` when it has not been
@@ -173,13 +178,14 @@ flowchart LR
 // a coin whose origin a label tag decided also has "origin_from": "coin" | "address" | "transaction"
 ```
 
-`level` is `null` without notes; `origin` is `kyc` · `non_kyc` · `unknown`; `origin_default` =
+`level` is `null` without notes; `origin` is `kyc` · `non_kyc` · `unknown` (what its labels and
+wallet default say); `origin_default` =
 it is the wallet's default (the page adds *(wallet default)*); `origin_from` = whose label's tag
 decided it (absent when none did; D44 — the label editor shows *Effective origin: KYC — from its
 transaction's label*, since its Origin selector edits only the label being edited); `kyc_linked` = the group holds a
-KYC coin (this one included) — the page's *Linked to KYC* filter; `key_visible` = `taproot` ·
-`spent_from` · `revealed_by_next_spend` · `null` (D66) — a fact about the coin, not part of
-`level`.
+coin known to a KYC source (this one included — D67 §2) — the page's *Linked to KYC* filter;
+`key_visible` = `taproot` · `spent_from` · `revealed_by_next_spend` · `null` (D66) — a fact about
+the coin, not part of `level`.
 
 **Origin tags.** `labels::origin_tags`: the one parser for a label's origin tags (D40, D67) —
 whole words `#kyc` / `#nokyc` and `#kyc:<name>` (split on whitespace, ASCII case-insensitive;
@@ -187,23 +193,42 @@ both kinds = unknown). A `#kyc:<name>` word names a KYC source: 1 to `MAX_SOURCE
 ASCII letters, digits, `-` or `_`, lower-cased and without duplicates; an invalid name counts as
 plain `#kyc`. `origin_tag` reads only the origin; `source_names` collects the distinct valid
 names in a label index, sorted, for `GET /api/labels/sources`.
-`LabelIndex::tagged_origin`: the coin's own label, then its address's, then its tx's — the first
-label carrying a tag decides (`tagged_origin_from` also says which, `OriginFrom`).
+`LabelIndex::tagged_origin_from`: the coin's own label, then its address's, then its tx's — the
+first label carrying a tag decides, and it also says which (`OriginFrom`). History loads origins
+through `history::tagged_origin`: for a transaction that is a **deposit** to a KYC source with
+three or more outputs its transaction tag does not pass to its owned outputs (D67 §2); with two
+outputs the change still inherits it, and a coin's own or address's label still decides.
 `HistoryIndex::coin_origin`
 adds the last step: no tag → the owning wallet's default (`Wallet.origin`, Settings → Wallets) →
-else unknown; a tag always wins, a both-tags label (unknown) included. Every user of an origin
-goes through it: the KYC link note, `kyc_linked`, and the detail's `history::load_index`, which reads
-the origins of the coins a tx spends for the Activity finding `kyc_merge {kyc, non_kyc}`
-(Exposed: both origins among your inputs; not in a coinjoin). The default lives in the vault's
-config, not in `labels`: BIP329 has no record type for a whole wallet (`xpub` names one key —
-not a multisig), so a labels export doesn't carry it; the `vault.age` backup does.
+else unknown; a tag always wins, a both-tags label (unknown) included. `HistoryIndex` keeps two
+facts apart:
+- **origin** (`coin_origin`) — what its labels (and wallet default) say, used by `CoinPrivacy.origin`,
+  `Group.non_kyc`, a coin's history and the `kyc_merge` finding;
+- **known to a KYC source** (`coin_known_kyc`) — a coin whose origin is KYC, or one spent in a
+  deposit (D67 §2: `HistoryIndex::is_deposit_input`, filled from `is_deposit` over the history).
+  A coin marked non-KYC and deposited stays non-KYC and is known. `Group.kyc`, `kyc_linked`, the
+  KYC link note and *Linked to KYC* use this fact.
+
+`is_deposit(tx, tag, fundings)` is pure: a tx is a deposit when its transaction label's tag is
+`Some(Origin::Kyc)` (not contradicted by `#nokyc`), it has at least one input of yours and at
+least one output that isn't yours, is not a coinjoin (`detect_coinjoin`), and isn't a funding tx
+of your node's channels (`ChannelIndex::fundings`, passed in as data). The same narrowed origin
+inheritance is applied in the three places origins are loaded: `history::coins_index_with_sides`
+(the whole history), `index_from` (a coin's creating tx is in the rows already loaded, for the
+detail's `kyc_merge`) and `lightning_facts` (two indexed lookups per distinct creating tx of a
+funding input). The detail, Coins, Privacy and a coin's history agree on one coin. The default
+lives in the vault's config, not in `labels`: BIP329 has no record type for a whole wallet
+(`xpub` names one key — not a multisig), so a labels export doesn't carry it; the `vault.age`
+backup does.
 
 **Cost.** Three queries, each one pass over its table in key order (the `inputs` row joins the
 spent output by primary key and its owner by `addresses`' primary key): O(inputs + outputs)
 rows, then O((inputs + outputs) · α) in memory for the union-find and one `analyze` per tx that
-created an unspent coin. For a personal wallet (thousands of txs) that is milliseconds; the DB
-lock is held only for the reads, so the live engine waits no longer than for any other read.
-No cap: the history is already bounded by what the store holds.
+created an unspent coin. `is_deposit` runs once per tx inside the existing `coins_index` pass (no
+extra pass; only tagged txs are checked for coinjoin shape), and each coin's deposit-known check
+is one hash lookup; there is no cap. For a personal wallet (thousands of txs) that is
+milliseconds; the DB lock is held only for the reads, so the live engine waits no longer than
+for any other read. No cap: the history is already bounded by what the store holds.
 
 **Frontend.** `loadPrivacy` runs when Coins (or Privacy) is shown and the data is stale (it
 goes stale on every portfolio load, i.e. every engine change and every label save); both tabs
@@ -269,12 +294,14 @@ without an address is alone). For each group:
   one address are always next to each other (which the *same address* advice relies on);
 - **links** — `links[i]` explains `coins[i]` and `coins[i + 1]`: `[same_address]`, or the tree's
   path between their addresses, in order;
-- **`kyc` / `non_kyc`** — the group holds a coin of that origin, **spent or not** (the same origin
-  the notes use, `HistoryIndex::origin`);
-- **`kyc_spent_only` / `non_kyc_spent_only`** — that origin comes **only** from spent coins: none
-  of the listed (unspent) coins has it. Each listed coin carries its origin (`Member::origin`),
-  and `members.iter().any(…)` asks whether one of them is KYC (non-KYC); a coin without an
-  address is its own set, so never "spent only";
+- **`kyc` / `non_kyc`** — `kyc`: the group holds a coin **known to a KYC source** (D67 §2), **spent
+  or not** — a KYC coin (`HistoryIndex::coin_origin`) or one spent in a deposit; `non_kyc`: a coin
+  of non-KYC origin;
+- **`kyc_spent_only` / `non_kyc_spent_only`** — that fact comes **only** from spent coins: none
+  of the listed (unspent) coins has it. Each listed coin carries its origin and whether it is
+  known (`Member::origin`, `Member::known`), and `members.iter().any(…)` asks whether one of
+  them is known to a KYC source (non-KYC); a coin without an address is its own set, so never
+  "spent only";
 - **letter** — groups of two coins or more are named `A`, `B`, … `Z`, `AA`, `AB`… (bijective base
   26, `groups::letter`) in the order of their **oldest coin**: the key `(pending, height, txid,
   vout)` — a tuple, so its derived `Ord` compares field by field (`false < true`: confirmed
@@ -286,8 +313,8 @@ without an address is alone). For each group:
 
 | `kind` | Level | When | Data |
 |---|---|---|---|
-| `never_mix` | Exposed | you hold a set tied to a KYC coin (`kyc`) **and** a set whose unspent coins are all non-KYC (and not `kyc`) | `kyc`: one named group — or every single KYC coin together; `non_kyc`: every all-non-KYC set |
-| `keep_apart` | Caution | a **named** group tied to a KYC coin or holding an Exposed coin, not already a `never_mix` KYC side | `group` |
+| `never_mix` | Exposed | you hold a set tied to a KYC source (`kyc`) **and** a set whose unspent coins are all non-KYC (and not `kyc`) | `kyc`: one named group — or every single KYC coin together; `non_kyc`: every all-non-KYC set |
+| `keep_apart` | Caution | a **named** group tied to a KYC source or holding an Exposed coin, not already a `never_mix` KYC side | `group` |
 | `freeze_dust` | Caution | unspent coins with a dust note | `coins` |
 | `change_with_mixed` | Caution | coinjoin change **and** mixed outputs | `change`, `mixed` |
 | `mixed_together` | Caution | two mixed outputs or more | `coins` |

@@ -33,7 +33,7 @@
     const notesText = unesc(CP.replace(/<[^>]*>/g, ""));
     check(openBtn(exposedRef).attrs["aria-expanded"] === "true" && CP.includes(`id="${cdOf(exposedRef)}"`) && document.activeElement === $(`co-${exposedRef.replace(":", "-")}`),
           "the button opens the coin (aria-expanded=true, the controlled row); the focus stays on it");
-    check(notesText.includes("This coin, marked non-KYC, is linked to 1 coin you marked KYC — an observer who knows those are yours can tie this one to you too."),
+    check(notesText.includes("This coin, marked non-KYC, is linked to 1 coin known to a KYC source — an observer who knows those are yours can tie this one to you too."),
           "the KYC link, worded for a non-KYC coin");
     const u1 = portfolio.utxos.find(u => refOfC(u) === exposedRef);
     check(CP.includes(`<dt>Address</dt><dd><code class="cd-addr">${u1.address}</code></dd>`) && CP.includes(`<dt>Path</dt><dd><code>${u1.chain}/${u1.index}</code>`) &&
@@ -88,7 +88,7 @@
     check(unesc(peelHTML.replace(/<[^>]*>/g, "")).includes("An observer can follow 3 of your payments in a row up to this coin, each time through your change."),
           "the peel chain's sentence");
     check(unesc(BT.coinNotesHTML({ txid: "a", vout: 0, value: 1 }, pvFx.coins[2]).replace(/<[^>]*>/g, ""))
-      .includes("This coin is linked to 1 coin you marked KYC — an observer who knows those are yours could conclude this one is too."),
+      .includes("This coin is linked to 1 coin known to a KYC source — an observer who knows those are yours could conclude this one is too."),
           "the KYC link, worded for a coin of unknown origin");
     check(BT.coinNotesHTML({ txid: "a", vout: 0, value: 1 }, { notes: [], linked: [], origin: "constructor" }).includes("No privacy notes for this coin.") &&
           BT.coinNotesHTML({ txid: "a", vout: 0, value: 1 }, { notes: [], linked: [], origin: "constructor" }).includes("Origin: <b>Unknown</b>"),

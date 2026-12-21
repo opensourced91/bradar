@@ -8,12 +8,14 @@
 //! - [`FindingKind::PeelChain`] (**Caution**) when an observer can follow at least
 //!   [`PEEL_CHAIN_MIN`] of your payments in a row up to it ([`Graph::peel_chain`]), saying when
 //!   every one of them paid a whole-number fee rate;
-//! - [`FindingKind::KycLink`] when its group ([`Graph::group`]) holds a coin of KYC origin
-//!   (spent or not): **Exposed** if the coin itself is of non-KYC origin, **Caution** if its
-//!   origin is unknown, nothing if it is KYC itself — the origin from a label tag, else its
-//!   wallet's default ([`HistoryIndex::coin_origin`]);
+//! - [`FindingKind::KycLink`] when its group ([`Graph::group`]) holds a coin known to a KYC
+//!   source (spent or not — a KYC coin or one spent in a deposit, D67 §2): **Exposed** if the
+//!   coin itself is of non-KYC origin, **Caution** if its origin is unknown, nothing if it is
+//!   KYC itself — the origin from a label tag, else its wallet's default
+//!   ([`HistoryIndex::coin_origin`]);
 //! - its **level** (the most serious note; `None` without notes), the other unspent coins of
-//!   its group (`linked`), its effective origin, and whether its group holds a KYC coin;
+//!   its group (`linked`), its effective origin, and whether its group holds a coin known to a
+//!   KYC source (a KYC coin or one spent in a deposit, D67 §2);
 //! - whether its **public key is visible on the blockchain** (D66) — a separate fact, not a
 //!   privacy note and never part of its level: a Taproot output key is always in the output; a
 //!   hashed address (`P2pkh`, `P2wpkh`, `P2sh`, `P2wsh`) shows its key or script if a spend from
@@ -82,7 +84,7 @@ pub struct CoinPrivacy {
     /// when no tag did (D44: the label editor says where the effective origin comes from).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin_from: Option<OriginFrom>,
-    /// Its group holds a coin tagged KYC (spent or not — this coin included).
+    /// Its group holds a coin known to a KYC source (spent or not — this coin included).
     pub kyc_linked: bool,
     /// Whether its public key is visible on the blockchain, and why (D66); `None` when only its
     /// hash is on the chain, or its address type is unknown. A fact apart from `level`.
@@ -156,12 +158,12 @@ pub fn analyze_with(
     index: &HistoryIndex,
     settings: &Settings,
 ) -> Vec<CoinPrivacy> {
-    // KYC coins per group, past or present.
+    // Coins known to a KYC source per group, past or present (D67 §2).
     let mut kyc_coins: HashMap<usize, u32> = HashMap::new();
     for tx in txs {
         for out in tx.view.outputs.iter().filter(|o| o.owned.is_some()) {
             let wallet = out.owned.map(|o| o.wallet);
-            if index.origin(tx.txid, out.n, wallet) == Origin::Kyc
+            if index.coin_known_kyc(tx.txid, out.n, wallet)
                 && let Some(group) = out.address.and_then(|a| graph.group(a))
             {
                 *kyc_coins.entry(group).or_insert(0) += 1;
@@ -287,7 +289,8 @@ pub(super) fn peel_note(graph: &Graph<'_>, txid: &str, vout: u32) -> Option<Coin
     })
 }
 
-/// The KYC-link note of a coin of `origin` whose group holds `kyc_coins` KYC coins.
+/// The KYC-link note of a coin of `origin` whose group holds `kyc_coins` coins known to a KYC
+/// source (D67 §2).
 fn kyc_note(origin: Origin, kyc_coins: u32) -> Option<CoinNote> {
     let level = match origin {
         _ if kyc_coins == 0 => return None,

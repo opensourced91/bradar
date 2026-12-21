@@ -645,6 +645,114 @@ async fn coin_privacy_over_the_route() {
     lock_session(&state).await;
 }
 
+// D67 §2 end to end: a tagged payment with three outputs does not pass its tag to the change;
+// the spent coin is known to the source, so the change is linked to KYC (Caution) through the
+// group. The report and the coin's history agree on its origin.
+#[tokio::test]
+async fn a_deposit_over_the_route_links_its_spent_coins_to_kyc() {
+    let seg = fake::segwit_descriptor();
+    let (recv, chg) = (|i| fake::address(&seg, 0, i), |i| fake::address(&seg, 1, i));
+    let mut chain = fake::FakeChain::new(200);
+    let coin = chain.fund(&recv(0), 100_000, 100);
+    let deposit = chain.spend(
+        &[coin],
+        &[
+            (&fake::foreign_address(0xa1), 30_000),
+            (&fake::foreign_address(0xa2), 20_000),
+            (&chg(0), 49_000),
+        ],
+        110,
+    );
+    let node = FakeElectrum::start(chain).unwrap();
+    let path = TempPath::db("main_kyc_deposit_report");
+    let (state, jar) = unlocked(demo_config(node.proxy()), &path);
+    wait_view(&state, "live", |v| v.phase == "live").await;
+    let deposit_txid = deposit.to_string();
+    put_label(&state, &jar, "tx", &deposit_txid, "Exchange #kyc")
+        .await
+        .unwrap();
+    let (report, change) = wait_coin(&state, &jar, (&deposit_txid, 2), |_| true).await;
+    assert_eq!(change["origin"], "unknown");
+    assert_eq!(change["kyc_linked"], true);
+    let notes = change["notes"].as_array().unwrap();
+    assert!(
+        notes.contains(&json!({"kind": "kyc_link", "kyc_coins": 1, "level": "caution"})),
+        "{change}"
+    );
+    let history = coin_history_json(&state, &jar, &format!("{deposit_txid}:2"))
+        .await
+        .unwrap();
+    assert_eq!(history["coin"]["origin"], "unknown");
+    let g = report["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| {
+            g["coins"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(format!("{deposit_txid}:2")))
+        })
+        .unwrap();
+    assert_eq!(
+        (&g["kyc"], &g["non_kyc"], &g["kyc_spent_only"]),
+        (&json!(true), &json!(false), &json!(true))
+    );
+    lock_session(&state).await;
+}
+
+// The same deposit, with the change spent together with a non-KYC coin: the detail must not
+// report kyc_merge (the change's origin is unknown, only known to the source through the
+// deposit). The coin's history agrees.
+#[tokio::test]
+async fn a_deposits_change_is_not_kyc_on_the_detail_route() {
+    let seg = fake::segwit_descriptor();
+    let (recv, chg) = (|i| fake::address(&seg, 0, i), |i| fake::address(&seg, 1, i));
+    let mut chain = fake::FakeChain::new(200);
+    let coin = chain.fund(&recv(0), 100_000, 100);
+    let deposit = chain.spend(
+        &[coin],
+        &[
+            (&fake::foreign_address(0xa1), 30_000),
+            (&fake::foreign_address(0xa2), 20_000),
+            (&chg(0), 49_000),
+        ],
+        110,
+    );
+    let non_kyc = chain.fund(&recv(1), 20_000, 101);
+    let spend = chain.spend(
+        &[bitcoin::OutPoint::new(deposit, 2), non_kyc],
+        &[(&fake::foreign_address(0xa3), 60_000), (&chg(1), 8_000)],
+        112,
+    );
+    let node = FakeElectrum::start(chain).unwrap();
+    let path = TempPath::db("main_kyc_deposit_detail");
+    let (state, jar) = unlocked(demo_config(node.proxy()), &path);
+    wait_view(&state, "live", |v| v.phase == "live").await;
+    put_label(&state, &jar, "tx", &deposit.to_string(), "#kyc")
+        .await
+        .unwrap();
+    put_label(&state, &jar, "output", &format!("{non_kyc}"), "#nokyc")
+        .await
+        .unwrap();
+    let detail = any_detail_json(&state, &jar, &spend.to_string()).await;
+    let kinds: Vec<&str> = detail["privacy"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["kind"].as_str().unwrap())
+        .collect();
+    assert!(
+        !kinds.contains(&"kyc_merge"),
+        "the deposit's change is not KYC: {detail}"
+    );
+    let history = coin_history_json(&state, &jar, &format!("{deposit}:2"))
+        .await
+        .unwrap();
+    assert_eq!(history["coin"]["origin"], "unknown");
+    lock_session(&state).await;
+}
+
 /// A coin history's largest-coin line, newest first: step 0, then each first parent.
 fn main_line_of(h: &Value) -> Vec<&Value> {
     let mut line = Vec::new();

@@ -17,15 +17,19 @@
 //! - **Links.** Between each pair of listed coins, the links on the tree's path from one to the
 //!   other — [`LinkKind::SameAddress`] when they share an address. `links[i]` explains
 //!   `coins[i]` and `coins[i + 1]`.
-//! - **Origins.** `kyc` / `non_kyc` say whether a coin of that origin is in the group's set —
-//!   spent or not: a spent KYC coin still ties the coins linked to it to your identity. Since
-//!   the card shows only the unspent coins, `kyc_spent_only` / `non_kyc_spent_only` say when
-//!   that origin comes **only** from spent coins (none of the listed coins has it).
+//! - **Origins and KYC knowledge.** `kyc` / `non_kyc` say whether the group holds a coin of
+//!   that fact — spent or not, from every coin of yours in the group:
+//!   - `kyc` = a coin **known to a KYC source** (D67 §2): one whose origin is KYC, or one spent
+//!     in a deposit to a KYC source (a coin marked non-KYC and deposited stays non-KYC and is
+//!     known). A spent KYC-known coin still ties the coins linked to it to a source.
+//!   - `non_kyc` = a coin whose origin is non-KYC (what its labels say).
+//!     Since the card shows only the unspent coins, `kyc_spent_only` / `non_kyc_spent_only` say
+//!     when that fact comes **only** from spent coins (none of the listed coins has it).
 //! - **Close in time (D52).** Two groups whose coins were spent in transactions at most
 //!   [`CLOSE_IN_TIME_BLOCKS`] blocks apart (about an hour) can be linked by their timing alone —
 //!   one person spending from two wallets in one sitting. Each group lists the others it was
 //!   spent close to ([`CloseInTime`]): the closest pair of spends, and how many pairs were that
-//!   close. **Caution** when one group is tied to a KYC coin and the other holds only non-KYC
+//!   close. **Caution** when one group is tied to a KYC source and the other holds only non-KYC
 //!   ones (the origins of D40, wallet defaults included); **Note** otherwise. Only confirmed
 //!   spends count (a pending one has no block yet), and never a coinjoin — its coordinator sets
 //!   the timing, and its inputs belong to many people. The sweep is one pass over your spends in
@@ -174,11 +178,12 @@ pub struct Group {
     pub coins: Vec<String>,
     /// `links[i]`: why `coins[i]` and `coins[i + 1]` are linked, in order along the way.
     pub links: Vec<Vec<LinkStep>>,
-    /// The group holds a coin of KYC origin — spent or not.
+    /// The group holds a coin known to a KYC source (D67 §2) — spent or not.
     pub kyc: bool,
     /// The group holds a coin of non-KYC origin — spent or not.
     pub non_kyc: bool,
-    /// `kyc`, and every KYC coin of the group is spent: none of `coins` is KYC.
+    /// `kyc`, and every coin known to a KYC source in the group is spent: none of `coins` is
+    /// known to one.
     pub kyc_spent_only: bool,
     /// `non_kyc`, and every non-KYC coin of the group is spent: none of `coins` is non-KYC.
     pub non_kyc_spent_only: bool,
@@ -223,6 +228,7 @@ struct Member<'a> {
     node: Option<usize>,
     age: Age<'a>,
     origin: Origin,
+    known: bool,
 }
 
 /// The groups of the unspent `coins` ([`super::coins::unspent`] of `txs`), letters assigned,
@@ -234,7 +240,8 @@ pub fn build<'a>(
     coins: &[(usize, usize)],
     index: &HistoryIndex,
 ) -> GroupAnalysis<'a> {
-    // The origins in each graph group, over every coin of yours, spent or not.
+    // The facts in each graph group, over every coin of yours, spent or not: a coin known to a
+    // KYC source (D67 §2 — a KYC coin or one spent in a deposit), and a non-KYC origin.
     let mut origins: HashMap<usize, (bool, bool)> = HashMap::new();
     for tx in txs {
         for out in tx.view.outputs.iter() {
@@ -242,11 +249,14 @@ pub fn build<'a>(
             else {
                 continue;
             };
+            let origin = index.origin(tx.txid, out.n, Some(owned.wallet));
+            let known = origin == Origin::Kyc || index.is_deposit_input(tx.txid, out.n);
             let seen = origins.entry(group).or_default();
-            match index.origin(tx.txid, out.n, Some(owned.wallet)) {
-                Origin::Kyc => seen.0 = true,
-                Origin::NonKyc => seen.1 = true,
-                Origin::Unknown => {}
+            if known {
+                seen.0 = true;
+            }
+            if origin == Origin::NonKyc {
+                seen.1 = true;
             }
         }
     }
@@ -257,11 +267,13 @@ pub fn build<'a>(
         let (tx, out) = (&txs[t], &txs[t].view.outputs[o]);
         let node = out.address.and_then(|a| graph.node(a));
         let key = node.map_or(SetKey::Alone(k), |n| SetKey::Graph(graph.group_of_node(n)));
+        let origin = index.origin(tx.txid, out.n, out.owned.map(|w| w.wallet));
         sets.entry(key).or_default().push(Member {
             outpoint: outpoint_ref(tx.txid, out.n),
             node,
             age: age(tx, out.n),
-            origin: index.origin(tx.txid, out.n, out.owned.map(|w| w.wallet)),
+            origin,
+            known: origin == Origin::Kyc || index.is_deposit_input(tx.txid, out.n),
         });
     }
 
@@ -270,13 +282,13 @@ pub fn build<'a>(
         .map(|(key, mut members)| {
             members.sort_by_key(|m| m.age);
             let oldest = members[0].age;
-            // The origins of the coins listed (unspent): a borrow of each member is enough.
-            let held = |origin| members.iter().any(|m| m.origin == origin);
-            let (held_kyc, held_non_kyc) = (held(Origin::Kyc), held(Origin::NonKyc));
+            // The facts of the coins listed (unspent): a borrow of each member is enough.
+            let held_known = members.iter().any(|m| m.known);
+            let held_non_kyc = members.iter().any(|m| m.origin == Origin::NonKyc);
             let (kyc, non_kyc) = match key {
                 SetKey::Graph(g) => origins.get(&g).copied().unwrap_or_default(),
-                // A coin without an address: its own origin is the set's.
-                SetKey::Alone(_) => (held_kyc, held_non_kyc),
+                // A coin without an address: its own facts are the set's.
+                SetKey::Alone(_) => (held_known, held_non_kyc),
             };
             let members = in_walk_order(graph, members);
             let links = members
@@ -289,7 +301,7 @@ pub fn build<'a>(
                 links,
                 kyc,
                 non_kyc,
-                kyc_spent_only: kyc && !held_kyc,
+                kyc_spent_only: kyc && !held_known,
                 non_kyc_spent_only: non_kyc && !held_non_kyc,
                 close_in_time: Vec::new(),
             };
@@ -446,7 +458,8 @@ pub(super) fn sweep_counts(spends: &[(u32, usize, &str)]) -> (usize, usize, bool
     (swept.pairs.len(), swept.comparisons, swept.truncated)
 }
 
-/// One group tied to a KYC coin and the other holding only non-KYC ones (spent or not).
+/// One group tied to a coin known to a KYC source and the other holding only non-KYC ones
+/// (spent or not).
 fn kyc_against_non_kyc(a: &Group, b: &Group) -> bool {
     let non_kyc_only = |g: &Group| g.non_kyc && !g.kyc;
     (a.kyc && non_kyc_only(b)) || (b.kyc && non_kyc_only(a))

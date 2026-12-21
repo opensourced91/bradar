@@ -53,7 +53,7 @@ use miniscript::descriptor::ShInner;
 use miniscript::{Descriptor, DescriptorPublicKey};
 use serde::Serialize;
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 use crate::wallet::classify::CHANGE_CHAIN;
@@ -138,10 +138,10 @@ pub enum FindingKind {
         /// ([`fingerprint::whole_fee_rate`]) — the mark of software that pays automatically.
         whole_fee_rates: bool,
     },
-    /// Per coin (D40): the coin is linked to coins you tagged KYC — the observer who knows
-    /// their owner can put a name on this one too.
+    /// Per coin (D40): the coin is linked to coins known to a KYC source — the observer who
+    /// knows their owner can put a name on this one too.
     KycLink {
-        /// How many KYC coins (spent or not) share its group.
+        /// How many coins known to a KYC source (spent or not) share its group.
         kyc_coins: u32,
     },
     /// Your coin is one of several identical coinjoin outputs.
@@ -363,7 +363,7 @@ pub struct TxView<'a> {
     /// What the raw tx says beyond its coins (D43); all `None` unless [`TxView::with_meta`].
     pub meta: TxMeta,
     /// Its txid, borrowed; `None` unless [`TxView::with_txid`]. Only the next-spend pick (D53)
-    /// reads it — the observer's verdict on this tx, worked out over the whole history.
+    /// and the deposit rule (D67) read it — never the per-transaction heuristics.
     pub txid: Option<&'a str>,
 }
 
@@ -431,6 +431,20 @@ impl<'a> TxView<'a> {
     }
 }
 
+/// Is `tx` a **deposit** to a KYC source (D67 §2)? A payment you made to a source: it spends
+/// at least one coin of yours, pays at least one output that isn't yours, carries a KYC tag on
+/// its transaction label that `#nokyc` doesn't contradict ([`crate::labels::origin_tag`] =
+/// `Some(Origin::Kyc)`), is not a coinjoin, and does not fund a channel of your own node
+/// (`fundings` = [`crate::lightning::channels::ChannelIndex::fundings`], as txids). A tagged
+/// payment to yourself, a coinjoin and a channel opening keep D40's inheritance.
+pub fn is_deposit(tx: &TxView<'_>, tag: Option<Origin>, fundings: &HashSet<String>) -> bool {
+    tag == Some(Origin::Kyc)
+        && tx.owned_inputs().next().is_some()
+        && tx.outputs.iter().any(|o| o.owned.is_none())
+        && heuristics::detect_coinjoin(tx).is_none()
+        && !tx.txid.is_some_and(|txid| fundings.contains(txid))
+}
+
 /// What the app knows beyond this one transaction, gathered **before** the heuristics run so
 /// that none of them touches the store or the config: how many coins each of the tx's owned
 /// addresses has received, which wallets use a script that stands out, the origin your label
@@ -446,6 +460,10 @@ pub struct HistoryIndex {
     /// for your coins that have one. [`Origin::Unknown`] here = a label carrying both tags: it
     /// still decides, before the wallet's default.
     origins: HashMap<String, (Origin, OriginFrom)>,
+    /// `txid:vout` → it was spent in a deposit to a KYC source (D67 §2): known to that source
+    /// whatever its own origin says (a coin marked non-KYC and deposited stays non-KYC and is
+    /// known).
+    deposit_inputs: HashSet<String>,
     /// Wallet id → its default origin (Settings → Wallets), for wallets that have one (never
     /// [`Origin::Unknown`]).
     wallet_origins: HashMap<String, Origin>,
@@ -478,6 +496,7 @@ impl HistoryIndex {
             receives,
             wallet_scripts,
             origins: HashMap::new(),
+            deposit_inputs: HashSet::new(),
             wallet_origins: HashMap::new(),
             change_sides: HashMap::new(),
             next_spends: next_spend::NextSpendIndex::default(),
@@ -514,6 +533,13 @@ impl HistoryIndex {
     /// wallet's default.
     pub fn with_origins(mut self, origins: HashMap<String, (Origin, OriginFrom)>) -> Self {
         self.origins = origins;
+        self
+    }
+
+    /// The same index, with the coins spent in a deposit to a KYC source (`txid:vout`, D67 §2):
+    /// facts apart from their origin.
+    pub fn with_deposit_inputs(mut self, deposit_inputs: HashSet<String>) -> Self {
+        self.deposit_inputs = deposit_inputs;
         self
     }
 
@@ -560,6 +586,18 @@ impl HistoryIndex {
     /// Just the origin of [`HistoryIndex::coin_origin`].
     pub fn origin(&self, txid: &str, vout: u32, wallet: Option<&str>) -> Origin {
         self.coin_origin(txid, vout, wallet).origin
+    }
+
+    /// Is your coin `txid:vout` one spent in a deposit to a KYC source (D67 §2)?
+    pub fn is_deposit_input(&self, txid: &str, vout: u32) -> bool {
+        self.deposit_inputs.contains(&outpoint_ref(txid, vout))
+    }
+
+    /// Is your coin `txid:vout` **known to a KYC source** (D67 §2)? A coin whose origin is KYC,
+    /// or one spent in a deposit — whatever its own origin says. `Group.kyc`, `kyc_linked`, the
+    /// KYC link note and *Linked to KYC* use this fact; `origin` stays what the labels say.
+    pub fn coin_known_kyc(&self, txid: &str, vout: u32, wallet: Option<&str>) -> bool {
+        self.origin(txid, vout, wallet) == Origin::Kyc || self.is_deposit_input(txid, vout)
     }
 
     /// How many coins `address` received; `None` = not counted (not one of yours).

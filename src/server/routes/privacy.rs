@@ -73,12 +73,15 @@ pub(crate) async fn privacy_report(
         // The views borrow `stored` and `pending`, which live to the end of this closure; the
         // report owns its strings, so it can leave it.
         let txs = privacy::history::views(&stored, &pending);
+        // D67 §2: the deposit rule needs your node's channel funding txids as data.
+        let fundings = privacy::history::fundings(&channels);
         // D43/D59: one full fingerprint pass per report, shared by its change habits and the
         // wallets it shows.
         let wallets = privacy::fingerprint::profiles(&txs);
         let sides = privacy::fingerprint::change_sides_of(&wallets);
-        let index =
-            privacy::history::full_index_with_sides(&txs, &labels, &config, &checked, sides);
+        let index = privacy::history::full_index_with_sides(
+            &txs, &labels, &config, &checked, sides, &fundings,
+        );
         Ok::<_, String>(privacy::report_with(
             &txs,
             &index,
@@ -127,8 +130,9 @@ pub(crate) async fn coin_history(
         let (stored, labels, checked, pending) = load_privacy_rows(&db, reader)?;
         // D48: your node's channel txs, to name a channel open or close on the way.
         let channels = lightning::channels::index(&locked(&db)).map_err(|e| e.to_string())?;
+        let fundings = privacy::history::fundings(&channels);
         let txs = privacy::history::views(&stored, &pending);
-        let index = privacy::history::full_index(&txs, &labels, &config, &checked);
+        let index = privacy::history::full_index(&txs, &labels, &config, &checked, &fundings);
         Ok::<_, String>(privacy::provenance::history(
             &txs,
             &index,
