@@ -160,7 +160,8 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   channels and balance sums); `balance` sums open spendable / receivable, the HTLCs by direction
   and opening channels' two sides when their amounts are present — a missing amount adds nothing
   rather than refusing it. An opening entry without a funding point yet is skipped in the
-  pending list until the funding point is known. The field table is D62 §3. No peer alias is
+  pending list and adds nothing to the balance until the funding point is known, so the Opening
+  totals are the listed opening channels' sides. The field table is D62 §3. No peer alias is
   fetched (empty), `taproot` is `None`, and a closed channel's `time_locked` is 0 (D62's
   amendment: Core Lightning writes `delayed_to_us` only once spent).
 - **Chain moves.** `listchainmoves` is read forwards (`start = offset + 1`, inclusive;

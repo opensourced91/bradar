@@ -161,6 +161,14 @@ async fn reads_the_fake_node_through_socks_and_tls() {
     assert_eq!(f6.closing_txid, Some(txid(0xf7)));
     assert!(f6.sweeps.is_empty());
 
+    let open_sides = pending
+        .channels
+        .iter()
+        .filter(|c| c.kind == "opening")
+        .fold((0u64, 0u64), |(local, remote), c| {
+            (local + c.local, remote + c.remote)
+        });
+    assert_eq!(open_sides, (740_000, 10_000));
     let balance = node.balance().await.unwrap();
     assert_eq!(
         balance,
@@ -169,10 +177,14 @@ async fn reads_the_fake_node_through_socks_and_tls() {
             remote: 1_560_000,
             unsettled_local: 4_000,
             unsettled_remote: 2_000,
-            // DUALOPEND_AWAITING_LOCKIN's 740,000 + the uncommitted OPENINGD's 500,000.
-            pending_open_local: 1_240_000,
+            pending_open_local: 740_000,
             pending_open_remote: 10_000,
         }
+    );
+    assert_eq!(
+        (balance.pending_open_local, balance.pending_open_remote),
+        open_sides,
+        "the Opening totals equal the listed opening channels' sides"
     );
 
     let requests = fake.requests();
@@ -618,8 +630,8 @@ async fn a_second_step_is_followed_only_from_an_htlc_transaction() {
 
 /// Both uncommitted/unsaved opening entries in the fake's ledger (OPENINGD with amounts and
 /// no funding point, DUALOPEND_OPEN_INIT with nothing yet) leave the snapshot readable: the
-/// known channels and pending list are unchanged, the present amount counts as pending-open,
-/// and the missing amount adds nothing to the balance.
+/// known channels and pending list are unchanged, and neither adds anything to the balance
+/// before its funding point exists.
 #[tokio::test]
 async fn opening_entries_without_a_funding_point_do_not_refuse_the_snapshot() {
     let fake = FakeCln::start(Mode::Normal).await;
@@ -638,8 +650,8 @@ async fn opening_entries_without_a_funding_point_do_not_refuse_the_snapshot() {
     let balance = node.balance().await.unwrap();
     assert_eq!(
         (balance.pending_open_local, balance.pending_open_remote),
-        (1_240_000, 10_000),
-        "OPENINGD's 500,000 adds; DUALOPEND_OPEN_INIT's missing amounts add nothing"
+        (740_000, 10_000),
+        "only the listed DUALOPEND_AWAITING_LOCKIN opening channel counts"
     );
 }
 
@@ -677,7 +689,7 @@ async fn a_channel_awaiting_splice_is_an_open_channel() {
             remote: 1_560_000,
             unsettled_local: 4_000,
             unsettled_remote: 2_000,
-            pending_open_local: 1_240_000,
+            pending_open_local: 740_000,
             pending_open_remote: 10_000,
         },
         "its sendable/receivable stays in the open-channel totals"
@@ -716,7 +728,7 @@ async fn an_unknown_state_is_a_pending_channel_outside_the_balance() {
             remote: 830_000,
             unsettled_local: 0,
             unsettled_remote: 2_000,
-            pending_open_local: 1_240_000,
+            pending_open_local: 740_000,
             pending_open_remote: 10_000,
         },
         "the unknown-state channel is out of every balance sum"

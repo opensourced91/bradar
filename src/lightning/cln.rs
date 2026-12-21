@@ -33,10 +33,11 @@
 //!   `spendable_msat` / `receivable_msat` as local / remote; no peer alias is fetched (empty),
 //!   and `taproot` is `None` (clnrest has no Taproot marker). Pending states
 //!   map as D62 §3 lists; an opening entry without a funding point yet (`OPENINGD`, an unsaved
-//!   `DUALOPEND_OPEN_*`) is skipped in the pending list until its point is known, and a state
-//!   this version doesn't know is a pending channel of kind `unknown` with its state name
-//!   (D62 §5), outside the open channels and the balance sums. An opening channel with no
-//!   amounts adds nothing to the balance instead of refusing it. `scratch_txid` is never a
+//!   `DUALOPEND_OPEN_*`) is skipped in the pending list and adds nothing to the balance until
+//!   its point is known, and a state this version doesn't know is a pending channel of kind
+//!   `unknown` with its state name (D62 §5), outside the open channels and the balance sums. An
+//!   opening channel with no amounts also adds nothing to the balance instead of refusing it.
+//!   `scratch_txid` is never a
 //!   closing txid — a `channel_close` chain move names the actual close transaction when it
 //!   exists. Closed channels come from `listclosedchannels`; one with no `channel_close` move
 //!   yet is still listed, with its close height and closing txid unknown. `listchainmoves` gives
@@ -420,8 +421,8 @@ impl LightningNode for Cln {
             let Some(kind) = channel_kind(&c.state) else {
                 continue;
             };
-            if kind == "opening" && c.funding_txid.is_none() && c.funding_outnum.is_none() {
-                continue; // no funding point yet: nothing to place on the tab
+            if kind == "opening" && c.funding_point("channel list")?.is_none() {
+                continue; // no funding point yet: not listed and not counted
             }
             pending.push((c, kind));
         }
@@ -590,8 +591,11 @@ impl LightningNode for Cln {
                     }
                 }
                 Some("opening") => {
-                    // A missing amount adds nothing to the balance instead of refusing it.
-                    if let (Some(total), Some(to_us)) = (c.total_msat, c.to_us_msat) {
+                    // The same rule as the pending list: an opening entry with no funding point
+                    // yet adds nothing; a missing amount also adds nothing instead of refusing.
+                    if c.funding_point(what)?.is_some()
+                        && let (Some(total), Some(to_us)) = (c.total_msat, c.to_us_msat)
+                    {
                         let total = checked(what, history::check_msat(total))?;
                         let to_us = checked(what, history::check_msat(to_us))?;
                         let their = total.checked_sub(to_us).ok_or_else(|| bad_amount(what))?;

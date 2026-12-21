@@ -506,9 +506,8 @@ kept, or one not reached yet) is still listed with its close height and closing 
 (`None`), sorted last. A `listpeerchannels` state this version does not know is shown as a
 pending channel of kind `unknown` with its state name, outside the open channels and the
 balance sums, never refusing the channel lists. An opening entry with no funding point yet is
-skipped in the pending list until its funding point is known; its amounts, when present, count
-as pending-open in the balance, and a missing amount adds nothing there rather than refusing the
-balance. Only `htlc_timeout` and `htlc_fulfill` transactions have their output followed one more
+skipped in the pending list and adds nothing to the balance until its funding point is known;
+a missing amount also adds nothing there rather than refusing the balance. Only `htlc_timeout` and `htlc_fulfill` transactions have their output followed one more
 step as a sweep (the 2026-12-20 amendment's "HTLC transaction"); a `to_wallet` or `penalty`
 sweep's output is not followed.
 
