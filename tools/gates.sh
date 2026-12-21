@@ -13,7 +13,7 @@
 # Builds go to $CARGO_TARGET_DIR if the caller set it (else cargo's default), and the tests'
 # scratch files to $TMPDIR if set (else the repo's git-ignored tmp/test-tmp — never the system
 # temp folder). Nothing here binds a port; the tests use their own fakes on ephemeral ports and
-# screenshots.sh uses only the fixed 47610–47612 port trio.
+# screenshots.sh uses only the fixed 47610–47613 ports.
 #
 # Usage: tools/gates.sh [--shots]
 set -u

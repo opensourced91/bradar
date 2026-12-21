@@ -99,6 +99,21 @@
     G.location.hash = "#lightning"; fire("hashchange"); await settle();
     const esc2 = $("ln-body").innerHTML;
     check(!esc1.includes("<img") && !esc2.includes("<img") && !esc2.includes("<b>peer") && esc2.includes("&lt;b&gt;peer"), "aliases are escaped");
+    // A Core Lightning force close by us: the locked amount is approximate and marked so,
+    // with when it unlocks — LND's exact amount above keeps its wording (no note).
+    check(!lb.includes("approximate"), "LND's force-close amount is exact");
+    const clnFx = JSON.parse(JSON.stringify(lnFx));
+    const forcedCln = clnFx.pending.channels.find(c => c.kind === "force_closing");
+    forcedCln.approximate = true;
+    BT = boot({ hash: "#lightning", ln: clnFx }); await settle();
+    const clnLb = $("ln-body").innerHTML;
+    check(clnLb.includes("swept in 42 blocks") && clnLb.includes("On its way back</span>") &&
+          clnLb.includes("(approximate — fees and pending HTLCs aren't counted)"),
+      "CLN force close: the locked amount is marked approximate, with its wait");
+    forcedCln.blocks_til_maturity = 0;
+    BT = boot({ hash: "#lightning", ln: clnFx }); await settle();
+    check($("ln-body").innerHTML.includes("your funds can be swept now") && !$("ln-body").innerHTML.includes("in 0 blocks"),
+      "an unlock height already passed: sweepable now");
 
     // ---- Lightning payments (D46) in the Activity feed (D58): one home for payments ----
     const feedLn = fx("feed_lightning");

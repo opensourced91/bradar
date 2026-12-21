@@ -35,11 +35,13 @@
 //!   that same lock, so the running commit precedes the purge. Lock or session replacement may
 //!   return while that one step finishes, but no later step starts and its DB/hub clones die with it.
 //!
-//! Files: `accounts`, `history`, `kind`, `lnd`, `macaroon`, `tls` (above); `store` — payments
-//! and invoices in `history.db`; `channels` — your channels' on-chain transactions (D48).
+//! Files: `accounts`, `history`, `kind`, `lnd`, `macaroon`, `rune`, `tls`, `transport` (above);
+//! `cln` — the Core Lightning client (D62); `store` — payments and invoices in `history.db`;
+//! `channels` — your channels' on-chain transactions (D48).
 
 pub mod accounts;
 pub mod channels;
+pub mod cln;
 pub mod history;
 pub mod kind;
 pub mod lnd;
@@ -47,6 +49,7 @@ pub mod macaroon;
 pub mod rune;
 pub mod store;
 pub mod tls;
+pub mod transport;
 
 pub use kind::{AccountsError, Allowed, Call, NodeKind};
 
@@ -186,6 +189,9 @@ pub struct PendingChannel {
     pub limbo: u64,
     /// Force-closing: blocks until your funds can be swept; `None` otherwise.
     pub blocks_til_maturity: Option<i32>,
+    /// The locked amount (`limbo`) is approximate — fees and pending HTLCs aren't counted
+    /// (Core Lightning's `to_us_msat`); `false` for LND's exact balance (D62).
+    pub approximate: bool,
     /// Closing: the closing transaction's id, when the node names it (D48: tagged in Activity).
     pub closing_txid: Option<String>,
     /// Not announced to the network; `None` when the node doesn't say (D50).

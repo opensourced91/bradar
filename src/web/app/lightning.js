@@ -133,8 +133,12 @@
   function lnPendingHTML(c) {
     const kind = esc(PENDING_KINDS[c.kind] ?? c.kind);
     const wait = c.kind === "force_closing" && known(c.blocks_til_maturity)
-      ? ` · your funds can be swept in ${fmtNum(c.blocks_til_maturity)} block${c.blocks_til_maturity === 1 ? "" : "s"}` : "";
-    const back = c.limbo ? `<span><span class="k">On its way back</span> ${satsAmt(c.limbo)}</span>` : "";
+      ? (c.blocks_til_maturity <= 0
+        ? " · your funds can be swept now"
+        : ` · your funds can be swept in ${fmtNum(c.blocks_til_maturity)} block${c.blocks_til_maturity === 1 ? "" : "s"}`) : "";
+    const approx = c.approximate
+      ? ` <span class="muted">(approximate — fees and pending HTLCs aren't counted)</span>` : "";
+    const back = c.limbo ? `<span><span class="k">On its way back</span> ${satsAmt(c.limbo)}${approx}</span>` : "";
     return `<li class="ln-ch">
         <div class="ln-ch-head"><span class="wname">${lnPeer(c)}</span><span class="ln-flags"><span class="pending">${kind}</span>${wait}</span><span class="ln-cap">${satsAmt(c.capacity)}</span></div>
         <div class="ln-ch-amts"><span><span class="k">Yours</span> ${satsAmt(c.local)}</span>${back}</div>

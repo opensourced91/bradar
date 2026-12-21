@@ -132,6 +132,7 @@
   "pending": {
     "channels": [
       {
+        "approximate": false,
         "blocks_til_maturity": null,
         "capacity": 750000,
         "channel_point": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4:1",
@@ -145,6 +146,7 @@
         "taproot": false
       },
       {
+        "approximate": false,
         "blocks_til_maturity": 42,
         "capacity": 300000,
         "channel_point": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5:0",

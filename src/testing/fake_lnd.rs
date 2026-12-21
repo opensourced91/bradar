@@ -1091,6 +1091,7 @@ mod expected {
                         closing_txid: None,
                         private: Some(false),
                         taproot: Some(false),
+                        approximate: false,
                     },
                     PendingChannel {
                         kind: "force_closing",
@@ -1104,6 +1105,7 @@ mod expected {
                         closing_txid: Some(hex(&[0xe6; 32])),
                         private: None,
                         taproot: None,
+                        approximate: false,
                     },
                 ],
                 total_limbo: 120_000,

@@ -58,7 +58,7 @@ flowchart LR
   end
   subgraph tornet["Tor network — end-to-end to the onion"]
     electrum["Your Electrum server<br/>v3 .onion"]
-    lnd["Your LND — REST<br/>v3 .onion (optional)"]
+    lnd["Your Lightning node<br/>LND REST or Core Lightning clnrest<br/>v3 .onion (optional)"]
   end
   node["Your Bitcoin full node"]
   page -- "HTTP + SSE, session cookie" --> http
@@ -72,7 +72,7 @@ flowchart LR
   tor --> electrum
   electrum --> node
   http -- "start / abort; reads the snapshot" --> ln
-  ln -- "TLS + HTTP/1.1 GET over SOCKS5,<br/>a macaroon for eight reads" --> tor
+  ln -- "TLS + HTTP/1.1 over SOCKS5,<br/>a credential for the reads" --> tor
   tor -.-> lnd
 ```
 
@@ -81,9 +81,11 @@ cookie unlocks (the guards stop other sites and DNS-rebinding pages — see
 [Security model](architecture/security.md#security-model)). The **process** holds the decrypted config and the keyed DB
 connection only while unlocked. The **files** are useless without the passphrase. The
 **Electrum server** is trusted for data (that's why it must be yours), but every transaction it
-sends is verified against its txid and every history against its status hash. **Your LND**, if
-connected, is reached with a macaroon that can only make the app's eight reads (D45, D46, D48); its channel
-snapshot stays in memory, its payments, invoices and channel transactions are stored encrypted.
+sends is verified against its txid and every history against its status hash. **Your Lightning
+node** (LND or Core Lightning), if connected, is reached with a credential that can only make the
+app's reads — an LND macaroon (D45, D46, D48; eight reads) or a Core Lightning rune with the seven
+reads (D62); its channel snapshot stays in memory, and LND's payments, invoices and channel
+transactions are stored encrypted.
 
 <details>
 <summary>The same picture as text, with the main calls (the original sketch)</summary>
