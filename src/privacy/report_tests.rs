@@ -884,8 +884,102 @@ fn every_coin_of_the_large_fixture_has_a_source_exactly_when_it_is_linked_to_kyc
             outputs,
         });
     }
+    // A two-output deposit whose change carries its own non-KYC tag and no address (alone in
+    // its set): the deposit's source knows the spent coin, never the tagged change directly.
+    let extra_group = tier.groups() + 10;
+    let extra_addr =
+        crate::testing::fake_electrum::address(&descriptor, 0, extra_group).to_string();
+    let foreign_addr = crate::testing::fake_electrum::foreign_address(0xa5).to_string();
+    let fund_txid = "fa".repeat(32);
+    let deposit_txid = "fb".repeat(32);
+    let path = Some((0, extra_group));
+    stored.push(history::StoredRows {
+        txid: fund_txid.clone(),
+        height: Some(10_000),
+        time: None,
+        fee: Some(1_000),
+        vsize: Some(100),
+        version: Some(2),
+        locktime: Some(0),
+        inputs: vec![InputView {
+            vin: 0,
+            prev_txid: "00".repeat(32),
+            prev_vout: 0,
+            value: Some(51_000),
+            address: Some(foreign_addr.clone()),
+            owner: None,
+            change: false,
+            path: None,
+            chain: 0,
+            from_your_spend: false,
+            sequence: None,
+            low_r: None,
+        }],
+        outputs: vec![OutputView {
+            vout: 0,
+            value: 50_000,
+            address: Some(extra_addr.clone()),
+            owner: Some(W.to_string()),
+            change: false,
+            path,
+            chain: 0,
+        }],
+    });
+    stored.push(history::StoredRows {
+        txid: deposit_txid.clone(),
+        height: Some(10_001),
+        time: None,
+        fee: Some(1_000),
+        vsize: Some(100),
+        version: Some(2),
+        locktime: Some(0),
+        inputs: vec![InputView {
+            vin: 0,
+            prev_txid: fund_txid.clone(),
+            prev_vout: 0,
+            value: Some(50_000),
+            address: Some(extra_addr),
+            owner: Some(W.to_string()),
+            change: false,
+            path,
+            chain: 0,
+            from_your_spend: false,
+            sequence: None,
+            low_r: None,
+        }],
+        outputs: vec![
+            OutputView {
+                vout: 0,
+                value: 11_234,
+                address: Some(foreign_addr),
+                owner: None,
+                change: false,
+                path: None,
+                chain: 0,
+            },
+            OutputView {
+                vout: 1,
+                value: 37_766,
+                address: None,
+                owner: Some(W.to_string()),
+                change: false,
+                path,
+                chain: 0,
+            },
+        ],
+    });
     let per_group = (tier.spends_per_group() + 1) as usize;
     let mut labels = LabelIndex::default();
+    labels.insert(
+        LabelType::Tx,
+        deposit_txid.clone(),
+        "#kyc:exchange-a".into(),
+    );
+    labels.insert(
+        LabelType::Output,
+        format!("{deposit_txid}:1"),
+        "cash #nokyc".into(),
+    );
     labels.insert(
         LabelType::Tx,
         honest.wallet_txids[0].to_string(),
@@ -913,25 +1007,40 @@ fn every_coin_of_the_large_fixture_has_a_source_exactly_when_it_is_linked_to_kyc
             None
         ]
     );
+    let group_kyc: HashMap<String, bool> = r
+        .groups
+        .iter()
+        .flat_map(|g| g.coins.iter().map(move |c| (c.clone(), g.kyc)))
+        .collect();
     let mut linked = 0;
     let mut unlinked = 0;
     for coin in &r.coins {
+        let coin_ref = format!("{}:{}", coin.txid, coin.vout);
+        let kyc = *group_kyc
+            .get(&coin_ref)
+            .unwrap_or_else(|| panic!("{coin_ref} is in no Privacy group"));
         assert_eq!(
-            coin.kyc_linked,
             !coin.sources.is_empty(),
-            "{}:{} has sources {:?} but kyc_linked is {}",
-            coin.txid,
-            coin.vout,
-            coin.sources,
-            coin.kyc_linked
+            kyc,
+            "{coin_ref} has sources {:?} but its Privacy group kyc is {kyc}",
+            coin.sources
         );
+        assert_eq!(coin.kyc_linked, kyc, "{coin_ref}");
         assert!(coin.sources.iter().all(|&i| i < r.sources.len()));
-        if coin.kyc_linked {
+        if kyc {
             linked += 1;
         } else {
             unlinked += 1;
         }
     }
+    let change = r
+        .coins
+        .iter()
+        .find(|c| c.txid == deposit_txid && c.vout == 1)
+        .expect("the tagged change is in the report");
+    assert_eq!(change.origin, Origin::NonKyc);
+    assert!(change.sources.is_empty(), "its own #nokyc tag decides");
+    assert!(!change.kyc_linked);
     assert!(
         linked > 0 && unlinked > 0,
         "both sides of the property appear"

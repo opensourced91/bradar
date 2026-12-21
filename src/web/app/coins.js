@@ -255,10 +255,10 @@
   function renderCoins() {
     const box = $("coins-table");
     renderCoinGroup();
+    renderPvFilter();
     if (!S.p) { box.innerHTML = `<p class="msg">Loading…</p>`; return; }
     showError("coins-error", S.coins.q ? S.coins.error : "");
     showError("coins-pv-error", S.privacy.error && `Couldn't work out the coins' privacy: ${S.privacy.error}`);
-    renderPvFilter();
     if (S.coins.q && S.coins.error) { box.innerHTML = ""; return; }
     const pv = { map: S.privacy.coins, filter: S.coins.pvFilter, group: S.coins.group, sources: S.privacy.sources };
     const rows = coinRows(S.p, S.coins.wallet, S.coins.sort, S.coins.q ? S.coins.matches : null, pv);

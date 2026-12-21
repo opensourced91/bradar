@@ -136,8 +136,9 @@ flowchart LR
    tag on to its owned outputs), records the coins spent in a deposit to a KYC source (the pure
    `is_deposit` over each tx, with the node's channel funding txids passed in as data), records
    the KYC sources that directly know each coin (D67 §2–3: a withdrawal's or deposit's label
-   names, or *Source not named*; a deposit's spent coins and its two-output change; a wallet's
-   default origin), and takes the wallets' default origins from the config (wallet id → origin).
+   names, or *Source not named*; a deposit's spent coins; the change of a two-output deposit when
+   its transaction tag decides the change; a wallet's default origin), and takes the wallets'
+   default origins from the config (wallet id → origin).
    Its change habits come from
    `fingerprint::change_sides`, a focused pass that counts only where each wallet's change sits.
    The full `fingerprint::profiles` runs **once** per report, for the `wallets` it shows; the
@@ -215,7 +216,8 @@ facts apart:
 - **direct sources** (`HistoryIndex::coin_sources`) — the KYC sources that directly know a coin
   and how (`sources::KnownSource { source, how }`, D67 §2): `paid_you` (a withdrawal, or a KYC
   tag deciding the coin), `deposit` (a coin spent in a deposit), `deposit_change` (the change
-  of a two-output deposit) or `wallet_default`; `source` is the lower-cased `#kyc:<name>` name,
+  of a two-output deposit whose transaction tag decides it) or `wallet_default`; `source` is the
+  lower-cased `#kyc:<name>` name,
   or `None` for plain `#kyc` and a wallet default. A coin marked non-KYC and deposited stays
   non-KYC and is known to that source. `HistoryIndex::with_direct_sources` carries the
   whole-history map; a hand-built or one-transaction index falls back to its origins, deposit
@@ -293,9 +295,10 @@ arrives, with the facts it has. One coin is open at a time (`S.coins.open`); the
 its button. Each coin is its own `<tbody>`, so the first 25 show and the rest fold together with
 their open rows (`foldMore`). `pvKeeps` applies the Privacy filter
 (`caution`, `exposed`, `kyc`, `source:<name>` and `source:*` for *Source not named*; without
-data a filter keeps nothing). `renderPvFilter` builds one `<option>` *Linked to <source>* per
-report source (escaped text and value), keeps a chosen source across a live update while it is
-still in the report, and sends the choice back to *All* when it disappears. Opening a coin asks
+data a filter keeps nothing). `renderPvFilter` fills the empty `#coins-pv` select with the
+fixed choices and one `<option>` *Linked to <source>* per report source (escaped text and
+value), keeps a chosen source across a live update while it is still in the report, and sends
+the choice back to *All* when it disappears. Opening a coin asks
 `GET /api/privacy/sources` (`loadCoinReasons`, gated through `api`); a live privacy reload asks
 it again for the open coin. *Hide amounts* hides labels, not a source or its reason. The panel
 is `position: sticky` so it stays in view in the horizontally scrolling table at phone width

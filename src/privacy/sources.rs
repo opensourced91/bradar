@@ -4,8 +4,8 @@
 //! **One level.** A source is linked to every coin of a group (D40, D41) in which it directly
 //! knows at least one coin, spent or not. A source directly knows a coin when it paid it to you
 //! (a withdrawal or a tag on the coin, its address or its transaction), when you paid it (a
-//! coin spent in a deposit), when the coin is the change of a two-output deposit, or when it
-//! is the wallet's default origin ([`Knows`], D67 §2). Plain `#kyc` and a wallet's default
+//! coin spent in a deposit), when the coin takes the transaction tag of its two-output deposit
+//! as its change, or when it is the wallet's default origin ([`Knows`], D67 §2). Plain `#kyc` and a wallet's default
 //! name no source: their source is `None` (*Source not named*). The index carries each coin's
 //! direct sources ([`HistoryIndex::coin_sources`]); the report carries the distinct names once
 //! ([`SourceTable`], [`super::Report::sources`]) and each coin its indexes, so a name is never
@@ -33,7 +33,8 @@ pub enum Knows {
     PaidYou,
     /// You paid it: the coin was spent in a deposit to it.
     Deposit,
-    /// The coin is the change of a two-output deposit to it.
+    /// The coin is the change of a two-output deposit to it and takes its transaction tag
+    /// (its own or its address's tag still decides first).
     DepositChange,
     /// Its wallet's default origin is KYC (the source is not named).
     WalletDefault,

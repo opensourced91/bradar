@@ -117,7 +117,9 @@
       return ($("coins-table").innerHTML.match(/<tr data-coin="/g) || []).length; };
     eq([await pvCount("caution"), await pvCount("exposed"), await pvCount("kyc"), await pvCount("")], [4, 1, 3, portfolio.utxos.length],
        "Privacy filter: Caution or worse · Exposed · Linked to KYC · All");
-    check(readFile(`${root}/src/web/index.html`).includes('<option value="caution">Caution or worse</option>'), "the filter's options");
+    check($("coins-pv").innerHTML.includes('<option value="caution">Caution or worse</option>') &&
+          readFile(`${root}/src/web/index.html`).includes('<select id="coins-pv"></select>'),
+          "the filter's fixed options are built once by the page (the markup select is empty)");
     eq([BT.pvKeeps({ map: null, filter: "exposed" }, "x"), BT.pvKeeps({ map: null, filter: "" }, "x")], [false, true],
        "without privacy data a filter keeps nothing, no filter keeps everything");
     // Empty states and a failed fetch.

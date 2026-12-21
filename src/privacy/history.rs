@@ -572,18 +572,6 @@ pub fn coins_index_with_sides(
                     }
                 }
             }
-            // The change of a deposit with exactly two outputs is directly known to the
-            // deposit's sources, whatever the coin's own label says (D67 §2).
-            if let Some(facts) = &deposit
-                && !facts.narrows
-            {
-                push_direct(
-                    &mut direct_sources,
-                    &key,
-                    &facts.sources,
-                    Knows::DepositChange,
-                );
-            }
         }
     }
     for (outpoint, sources) in deposit_entries {

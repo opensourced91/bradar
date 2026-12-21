@@ -1170,7 +1170,7 @@ fn a_named_source_and_an_unnamed_one_are_both_linked() {
 }
 
 #[test]
-fn a_deposits_change_is_known_to_its_source_whatever_its_own_label_says() {
+fn a_two_output_deposits_change_follows_its_own_label_and_agrees_with_its_group() {
     let (a1, a2) = (addr('w', 1), addr('w', 2));
     let fund = funding(1, 50_000, &a1);
     let deposit = tx(2)
@@ -1184,21 +1184,30 @@ fn a_deposits_change_is_known_to_its_source_whatever_its_own_label_says() {
         deposit.txid.clone(),
         "#kyc:exchange-a".into(),
     );
-    labels.insert(
-        LabelType::Output,
-        change_ref.clone(),
-        "#nokyc savings".into(),
-    );
+    labels.insert(LabelType::Output, change_ref.clone(), "cash #nokyc".into());
     let rows = [fund, deposit];
     let r = source_report(&rows, &labels);
     let change = coin(&r.coins, &change_ref);
     assert_eq!(change.origin, Origin::NonKyc);
-    assert!(change.kyc_linked);
+    assert!(change.kyc_linked, "its group holds the spent deposit input");
     assert_eq!(names_of(&r, change), [Some("exchange-a".to_string())]);
+    assert!(
+        change.notes.contains(&coins::CoinNote {
+            kind: FindingKind::KycLink { kyc_coins: 1 },
+            level: Level::Exposed,
+        }),
+        "{change:?}"
+    );
+    let group = r
+        .groups
+        .iter()
+        .find(|g| g.coins.iter().any(|c| c == &change_ref))
+        .unwrap();
+    assert_eq!((group.kyc, group.kyc_spent_only), (true, true));
     let reason = reasons_of(&rows, &labels, &change_ref);
     assert_eq!(reason.sources[0].source, Some("exchange-a".to_string()));
-    assert_eq!(reason.sources[0].how, Knows::DepositChange);
-    assert_eq!(reason.sources[0].nearest, change_ref);
+    assert_eq!(reason.sources[0].how, Knows::Deposit);
+    assert_eq!(reason.sources[0].nearest, rows[0].at(0));
 }
 
 #[test]

@@ -614,6 +614,7 @@ impl HistoryIndex {
     }
 
     /// Is your coin `txid:vout` one spent in a deposit to a KYC source (D67 §2)?
+    #[cfg(test)]
     pub fn is_deposit_input(&self, txid: &str, vout: u32) -> bool {
         self.deposit_inputs.contains(&outpoint_ref(txid, vout))
     }
