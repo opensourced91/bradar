@@ -547,6 +547,33 @@ impl LabelIndex {
             .map(|(origin, _)| origin)
     }
 
+    /// The origin tags a coin's **labels** give it, inherited in the order labels are shown —
+    /// the coin's own label, else its address's, else its creating transaction's — where the
+    /// **first label that carries a tag** decides ([`origin_tag`]): a label without a tag
+    /// doesn't hide its address's or transaction's tag. `None` = no tag anywhere. With the
+    /// tags (including their valid source names): whose label decided it (D44: the label editor
+    /// shows where a coin's effective origin comes from).
+    pub fn tagged_origin_tags_from(
+        &self,
+        txid: &str,
+        vout: u32,
+        address: Option<&str>,
+    ) -> Option<(OriginTags, OriginFrom)> {
+        let own = self.output.get(&outpoint_ref(txid, vout));
+        let at_address = address.and_then(|a| self.addr.get(a));
+        [
+            (own, OriginFrom::Coin),
+            (at_address, OriginFrom::Address),
+            (self.tx.get(txid), OriginFrom::Transaction),
+        ]
+        .into_iter()
+        .find_map(|(label, from)| {
+            let tags = origin_tags(label?);
+            tags.origin?;
+            Some((tags, from))
+        })
+    }
+
     /// The origin a coin's **labels** give it, inherited in the order labels are shown — the
     /// coin's own label, else its address's, else its creating transaction's — where the
     /// **first label that carries a tag** decides ([`origin_tag`]): a label without a tag
@@ -561,15 +588,8 @@ impl LabelIndex {
         vout: u32,
         address: Option<&str>,
     ) -> Option<(Origin, OriginFrom)> {
-        let own = self.output.get(&outpoint_ref(txid, vout));
-        let at_address = address.and_then(|a| self.addr.get(a));
-        [
-            (own, OriginFrom::Coin),
-            (at_address, OriginFrom::Address),
-            (self.tx.get(txid), OriginFrom::Transaction),
-        ]
-        .into_iter()
-        .find_map(|(label, from)| Some((origin_tag(label?)?, from)))
+        let (tags, from) = self.tagged_origin_tags_from(txid, vout, address)?;
+        Some((tags.origin?, from))
     }
 }
 

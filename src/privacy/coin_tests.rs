@@ -4,7 +4,9 @@
 //! pipeline from a real (temporary) store.
 
 use super::coins::{self, CoinPrivacy, KeyVisible, PEEL_CHAIN_MIN};
-use super::graph::{self, Graph};
+use super::graph::{self, Graph, LinkKind};
+use super::groups::LinkStep;
+use super::sources::{self, Knows};
 use super::tests::{EXT, MINE, MY_CHANGE, W, Who, addr, settings};
 use super::*;
 use crate::labels::{LabelIndex, LabelType, Origin, OriginFrom, outpoint_ref};
@@ -182,6 +184,30 @@ fn report(rows: &[Rows], labels: &LabelIndex) -> Vec<CoinPrivacy> {
     let txs = history(rows);
     let ix = history::coins_index(&txs, labels, &config(), &Default::default());
     coins::analyze(&txs, &ix, &settings())
+}
+
+/// The full report of `rows` with `labels` (including the report's source list).
+fn source_report(rows: &[Rows], labels: &LabelIndex) -> Report {
+    let txs = history(rows);
+    let ix = history::coins_index(&txs, labels, &config(), &Default::default());
+    super::report(&txs, &ix, &settings())
+}
+
+/// The source names linked to coin `c`, resolved through the report's source list.
+fn names_of(r: &Report, c: &CoinPrivacy) -> Vec<Option<String>> {
+    c.sources
+        .iter()
+        .filter_map(|&i| r.sources.get(i).cloned())
+        .collect()
+}
+
+/// The reason route's answer for `outpoint` over `rows` with `labels`.
+fn reasons_of(rows: &[Rows], labels: &LabelIndex, outpoint: &str) -> sources::CoinSources {
+    let (txid, vout) = outpoint.split_once(':').unwrap();
+    let txs = history(rows);
+    let ix = history::coins_index(&txs, labels, &config(), &Default::default());
+    let graph = graph::build(&txs, &ix, &settings());
+    sources::reasons(&txs, &graph, &ix, (txid, vout.parse().unwrap())).unwrap()
 }
 
 /// The entry of coin `outpoint` in `report`.
@@ -1015,6 +1041,257 @@ fn spending_a_defaulted_kyc_coin_with_a_non_kyc_one_is_a_kyc_merge() {
     assert_eq!(merges(&ix.with_wallet_origins(kyc_default())), 1);
 }
 
+// ---------- KYC sources of each coin (D67 §3) ----------
+
+#[test]
+fn a_group_links_one_or_two_sources_to_every_coin_in_it() {
+    let a1 = addr('w', 1);
+    let a2 = addr('w', 2);
+    // Two coins at one address are in one group. One names a source; the other adds a second.
+    let f1 = funding(1, 50_000, &a1);
+    let f2 = funding(2, 40_000, &a1);
+    let (f1_ref, f2_ref) = (f1.at(0), f2.at(0));
+    let mut labels = LabelIndex::default();
+    labels.insert(
+        LabelType::Output,
+        f1_ref.clone(),
+        "Exchange #kyc:Alpha".into(),
+    );
+    let rows = [f1, f2];
+    let r = source_report(&rows, &labels);
+    assert_eq!(r.sources, [Some("alpha".to_string())]);
+    for coin_ref in [&f1_ref, &f2_ref] {
+        let c = coin(&r.coins, coin_ref);
+        assert!(c.kyc_linked);
+        assert_eq!(names_of(&r, c), [Some("alpha".to_string())]);
+    }
+    // A second named source on the other coin links both sources to the group's coins.
+    labels.insert(LabelType::Output, f2_ref.clone(), "#kyc:Beta".into());
+    let r = source_report(&rows, &labels);
+    assert_eq!(
+        r.sources,
+        [Some("alpha".to_string()), Some("beta".to_string())]
+    );
+    for coin_ref in [rows[0].at(0), rows[1].at(0)] {
+        let c = coin(&r.coins, &coin_ref);
+        assert_eq!(c.sources, [0, 1]);
+        assert_eq!(
+            names_of(&r, c),
+            [Some("alpha".to_string()), Some("beta".to_string())]
+        );
+    }
+    // A plain #kyc beside a named tag adds nothing.
+    let f3 = funding(3, 30_000, &a2);
+    let mut labels = LabelIndex::default();
+    labels.insert(LabelType::Output, f3.at(0), "#kyc:alpha #kyc".into());
+    let r = source_report(&[f3], &labels);
+    assert_eq!(names_of(&r, &r.coins[0]), [Some("alpha".to_string())]);
+}
+
+#[test]
+fn a_spent_known_coin_links_its_group_and_explains_the_path() {
+    let (a1, a2) = (addr('w', 1), addr('w', 2));
+    let fund = funding(1, 50_000, &a1);
+    let spend = tx(2)
+        .spend(&fund, 0)
+        .out(20_000, Some(addr('w', 0xaa)), EXT)
+        .out(29_000, Some(a2.clone()), MY_CHANGE);
+    let mut labels = LabelIndex::default();
+    labels.insert(
+        LabelType::Tx,
+        fund.txid.clone(),
+        "Exchange #kyc:exchange-a".into(),
+    );
+    let rows = [fund, spend];
+    let r = source_report(&rows, &labels);
+    assert_eq!(r.coins.len(), 1, "only the change is unspent");
+    let change = &r.coins[0];
+    assert!(change.kyc_linked);
+    assert_eq!(names_of(&r, change), [Some("exchange-a".to_string())]);
+    let reason = reasons_of(&rows, &labels, &rows[1].at(1));
+    assert_eq!(reason.sources.len(), 1);
+    let entry = &reason.sources[0];
+    assert_eq!(entry.source, Some("exchange-a".to_string()));
+    assert_eq!(entry.nearest, rows[0].at(0), "the spent coin it came from");
+    assert_eq!(entry.how, Knows::PaidYou);
+    assert_eq!(
+        entry.links,
+        [LinkStep {
+            kind: LinkKind::Change,
+            txid: Some(rows[1].txid.clone()),
+        }]
+    );
+}
+
+#[test]
+fn a_named_source_and_an_unnamed_one_are_both_linked() {
+    let (a1, a2) = (addr('w', 1), addr('w', 2));
+    let named = funding(1, 50_000, &a1);
+    let plain = funding(2, 40_000, &a1);
+    let alone = funding(3, 30_000, &a2);
+    let (named_ref, plain_ref, alone_ref) = (named.at(0), plain.at(0), alone.at(0));
+    let mut labels = LabelIndex::default();
+    labels.insert(
+        LabelType::Output,
+        named_ref.clone(),
+        "#kyc:exchange-a".into(),
+    );
+    labels.insert(LabelType::Output, plain_ref.clone(), "Savings #kyc".into());
+    labels.insert(LabelType::Output, alone_ref.clone(), "Cash #kyc:".into());
+    let rows = [named, plain, alone];
+    let r = source_report(&rows, &labels);
+    assert_eq!(r.sources, [Some("exchange-a".to_string()), None]);
+    for outpoint in [&named_ref, &plain_ref] {
+        let c = coin(&r.coins, outpoint);
+        assert!(c.kyc_linked);
+        assert_eq!(names_of(&r, c), [Some("exchange-a".to_string()), None]);
+    }
+    // An invalid name counts as plain KYC: no named source, just the unnamed one.
+    let c = coin(&r.coins, &alone_ref);
+    assert_eq!(names_of(&r, c), [None]);
+    // Opening the plain coin: the named source reaches it through the shared address; the
+    // unnamed source directly paid it.
+    let reason = reasons_of(&rows, &labels, &plain_ref);
+    assert_eq!(reason.sources.len(), 2);
+    assert_eq!(reason.sources[0].source, Some("exchange-a".to_string()));
+    assert_eq!(reason.sources[0].nearest, named_ref);
+    assert_eq!(reason.sources[0].how, Knows::PaidYou);
+    assert_eq!(
+        reason.sources[0].links,
+        [LinkStep {
+            kind: LinkKind::SameAddress,
+            txid: None,
+        }]
+    );
+    assert_eq!(reason.sources[1].source, None);
+    assert_eq!(reason.sources[1].nearest, plain_ref);
+    assert_eq!(reason.sources[1].how, Knows::PaidYou);
+    assert!(reason.sources[1].links.is_empty());
+}
+
+#[test]
+fn a_deposits_change_is_known_to_its_source_whatever_its_own_label_says() {
+    let (a1, a2) = (addr('w', 1), addr('w', 2));
+    let fund = funding(1, 50_000, &a1);
+    let deposit = tx(2)
+        .spend(&fund, 0)
+        .out(30_000, Some(addr('w', 0xaa)), EXT)
+        .out(19_000, Some(a2.clone()), MY_CHANGE);
+    let change_ref = deposit.at(1);
+    let mut labels = LabelIndex::default();
+    labels.insert(
+        LabelType::Tx,
+        deposit.txid.clone(),
+        "#kyc:exchange-a".into(),
+    );
+    labels.insert(
+        LabelType::Output,
+        change_ref.clone(),
+        "#nokyc savings".into(),
+    );
+    let rows = [fund, deposit];
+    let r = source_report(&rows, &labels);
+    let change = coin(&r.coins, &change_ref);
+    assert_eq!(change.origin, Origin::NonKyc);
+    assert!(change.kyc_linked);
+    assert_eq!(names_of(&r, change), [Some("exchange-a".to_string())]);
+    let reason = reasons_of(&rows, &labels, &change_ref);
+    assert_eq!(reason.sources[0].source, Some("exchange-a".to_string()));
+    assert_eq!(reason.sources[0].how, Knows::DepositChange);
+    assert_eq!(reason.sources[0].nearest, change_ref);
+}
+
+#[test]
+fn a_coin_without_an_address_carries_its_own_sources() {
+    let untagged = tx(1).foreign(Some(9_000)).out(8_000, None, MINE);
+    let tagged = tx(2).foreign(Some(9_000)).out(8_000, None, MINE);
+    let mut labels = LabelIndex::default();
+    labels.insert(LabelType::Tx, tagged.txid.clone(), "#kyc:exchange-a".into());
+    let rows = [untagged, tagged];
+    let r = source_report(&rows, &labels);
+    assert_eq!(r.sources, [Some("exchange-a".to_string())]);
+    let tagged_coin = coin(&r.coins, &rows[1].at(0));
+    assert!(tagged_coin.kyc_linked);
+    assert_eq!(names_of(&r, tagged_coin), [Some("exchange-a".to_string())]);
+    let untagged_coin = coin(&r.coins, &rows[0].at(0));
+    assert!(!untagged_coin.kyc_linked);
+    assert!(untagged_coin.sources.is_empty());
+    let reason = reasons_of(&rows, &labels, &rows[1].at(0));
+    assert_eq!(reason.sources.len(), 1);
+    assert_eq!(reason.sources[0].source, Some("exchange-a".to_string()));
+    assert_eq!(reason.sources[0].nearest, rows[1].at(0));
+    assert_eq!(reason.sources[0].how, Knows::PaidYou);
+    assert!(reason.sources[0].links.is_empty());
+}
+
+#[test]
+fn a_mixed_coinjoin_output_is_linked_to_nothing() {
+    let (a1, a2, a3) = (addr('w', 1), addr('w', 2), addr('w', 3));
+    let fund = funding(1, 60_000, &a1);
+    // A generic coinjoin: one coin of yours and three of others, four × 40,000 out (one
+    // yours), your unmixed change and someone else's.
+    let mut join = tx(2).spend(&fund, 0);
+    for _ in 0..3 {
+        join = join.foreign(Some(50_000));
+    }
+    join = join.out(40_000, Some(a2.clone()), MINE);
+    for n in 0..3 {
+        join = join.out(40_000, Some(addr('w', 0xb0 + n)), EXT);
+    }
+    join = join
+        .out(19_000, Some(a3.clone()), MY_CHANGE)
+        .out(9_000, Some(addr('w', 0xbf)), EXT);
+    let mut labels = LabelIndex::default();
+    labels.insert(LabelType::Output, fund.at(0), "#kyc:exchange-a".into());
+    let rows = [fund, join];
+    let r = source_report(&rows, &labels);
+    let mixed = coin(&r.coins, &rows[1].at(0));
+    assert!(!mixed.kyc_linked);
+    assert!(mixed.sources.is_empty(), "a mixed output links to nothing");
+    let toxic = coin(&r.coins, &rows[1].at(4));
+    assert!(toxic.kyc_linked);
+    assert_eq!(names_of(&r, toxic), [Some("exchange-a".to_string())]);
+}
+
+#[test]
+fn a_deposit_and_its_change_carry_their_sources_and_how_they_know() {
+    let (a1, a2) = (addr('w', 1), addr('w', 2));
+    let fund = funding(1, 50_000, &a1);
+    let deposit = tx(2)
+        .spend(&fund, 0)
+        .out(30_000, Some(addr('w', 0xaa)), EXT)
+        .out(19_000, Some(a2.clone()), MY_CHANGE);
+    let mut labels = LabelIndex::default();
+    labels.insert(
+        LabelType::Tx,
+        deposit.txid.clone(),
+        "Sold #kyc:exchange-a".into(),
+    );
+    let rows = [fund, deposit];
+    let r = source_report(&rows, &labels);
+    let change = coin(&r.coins, &rows[1].at(1));
+    assert_eq!(names_of(&r, change), [Some("exchange-a".to_string())]);
+    let change_reason = reasons_of(&rows, &labels, &rows[1].at(1));
+    assert_eq!(change_reason.sources[0].nearest, rows[1].at(1));
+    assert_eq!(change_reason.sources[0].how, Knows::DepositChange);
+    let spent_reason = reasons_of(&rows, &labels, &rows[0].at(0));
+    assert_eq!(spent_reason.sources[0].nearest, rows[0].at(0));
+    assert_eq!(spent_reason.sources[0].how, Knows::Deposit);
+    // A wallet's default origin is an unnamed source, and its reason says so.
+    let alone = funding(3, 10_000, &a1);
+    let alone_rows = [alone];
+    let txs = history(&alone_rows);
+    let ix = history::coins_index(&txs, &LabelIndex::default(), &config(), &Default::default())
+        .with_wallet_origins(kyc_default());
+    let r = super::report(&txs, &ix, &settings());
+    assert_eq!(r.sources, [None]);
+    assert!(r.coins[0].kyc_linked);
+    let graph = graph::build(&txs, &ix, &settings());
+    let reason = sources::reasons(&txs, &graph, &ix, (txs[0].txid, 0)).unwrap();
+    assert_eq!(reason.sources[0].source, None);
+    assert_eq!(reason.sources[0].how, Knows::WalletDefault);
+}
+
 // ---------- unknowns, the unspent set, the JSON ----------
 
 #[test]
@@ -1044,7 +1321,15 @@ fn unknown_values_and_addresses_never_make_a_note() {
         Origin::Kyc,
         "the tx's tag still names its origin"
     );
-    assert!(lost.notes.is_empty() && lost.linked.is_empty() && !lost.kyc_linked);
+    assert!(
+        lost.notes.is_empty() && lost.linked.is_empty() && lost.kyc_linked,
+        "its own tag links it to a source; with no address it is a group of its own"
+    );
+    assert_eq!(
+        lost.sources,
+        [0],
+        "its unnamed source is the report's first"
+    );
     assert!(
         graph_of(&rows).group(&a1).is_some(),
         "the dust's address is still a node"
@@ -1107,6 +1392,7 @@ fn a_coin_serializes_with_its_notes_level_links_and_origin() {
         origin_default: true,
         origin_from: None,
         kyc_linked: true,
+        sources: vec![0],
         key_visible: Some(KeyVisible::Taproot),
     };
     assert_eq!(
@@ -1117,7 +1403,7 @@ fn a_coin_serializes_with_its_notes_level_links_and_origin() {
                           "level": "caution"}],
                "linked": [format!("{}:0", "cd".repeat(32))],
                "origin": "non_kyc", "origin_default": true, "kyc_linked": true,
-               "key_visible": "taproot"})
+               "sources": [0], "key_visible": "taproot"})
     );
     // D44: whose label decided the origin, when a tag did.
     let tagged = CoinPrivacy {
@@ -1140,6 +1426,7 @@ fn a_coin_serializes_with_its_notes_level_links_and_origin() {
         linked: vec![],
         origin: Origin::Unknown,
         kyc_linked: false,
+        sources: vec![],
         key_visible: None,
         ..c
     };

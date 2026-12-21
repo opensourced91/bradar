@@ -1,4 +1,4 @@
-//! The Privacy routes (D41): the report and a coin's history.
+//! The Privacy routes (D41): the report, a coin's history and the sources linked to a coin.
 
 use crate::server::blocking::run_history;
 use crate::server::gate::{Creds, session_full};
@@ -139,6 +139,61 @@ pub(crate) async fn coin_history(
             &settings,
             &labels,
             &channels,
+            (&txid, vout),
+        ))
+    })
+    .await?
+    .map_err(|e| AppError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    found.map(Json).ok_or_else(|| {
+        AppError(
+            StatusCode::NOT_FOUND,
+            "not a coin of yours in your history".into(),
+        )
+    })
+}
+
+/// `GET /api/privacy/sources` query parameters: the same strict `coin` reference as
+/// [`coin_history`], checked in [`coin_sources`] so a bad value is a readable 400.
+#[derive(Deserialize)]
+pub(crate) struct CoinSourcesParams {
+    pub(crate) coin: Option<String>,
+}
+
+/// The KYC sources linked to one coin and the reason for each (D67 §3):
+/// `?coin=<txid>:<vout>` — [`privacy::sources::reasons`] over the same rows as
+/// [`privacy_report`] (stored and pending), computed on request, nothing persisted, no network
+/// request. Gated (401); a missing or malformed reference → 400
+/// ([`privacy::provenance::parse_coin`]: 64 lowercase hex, `:`, a `u32`); a coin that isn't yours,
+/// or isn't in your history → 404. Read-only.
+pub(crate) async fn coin_sources(
+    State(state): State<Arc<AppState>>,
+    creds: Creds,
+    params: Result<Query<CoinSourcesParams>, QueryRejection>,
+) -> Result<Json<privacy::sources::CoinSources>, AppError> {
+    let (config, db) = session_full(&state, &creds).ok_or_else(AppError::locked)?;
+    let Query(params) = params.map_err(|e| AppError::bad(e.body_text()))?;
+    let raw = params
+        .coin
+        .ok_or_else(|| AppError::bad("coin is required"))?;
+    // `parse_coin` borrows the txid from `raw`; the blocking task needs its own copy.
+    let (txid, vout) = privacy::provenance::parse_coin(&raw)
+        .map(|(txid, vout)| (txid.to_string(), vout))
+        .map_err(AppError::bad)?;
+    let reader = pending_reader(&state);
+    let settings = privacy::Settings {
+        dust_threshold_sats: config.dust_threshold_sats,
+    };
+    let found = run_history(&state, move || {
+        let (stored, labels, checked, pending) = load_privacy_rows(&db, reader)?;
+        let channels = lightning::channels::index(&locked(&db)).map_err(|e| e.to_string())?;
+        let fundings = privacy::history::fundings(&channels);
+        let txs = privacy::history::views(&stored, &pending);
+        let index = privacy::history::full_index(&txs, &labels, &config, &checked, &fundings);
+        let graph = privacy::graph::build(&txs, &index, &settings);
+        Ok::<_, String>(privacy::sources::reasons(
+            &txs,
+            &graph,
+            &index,
             (&txid, vout),
         ))
     })

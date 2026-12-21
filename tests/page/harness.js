@@ -228,6 +228,11 @@
       ["/api/lightning", () => [200, ln]],
       // Hand-built over the portfolio fixture's coins (the shape the Rust tests pin down).
       ["/api/privacy", [200, fx("privacy")]],
+      [/^\/api\/privacy\/sources\?coin=/, url => {
+        const ref = decodeURIComponent(url.split("coin=")[1]);
+        const all = fx("privacy_sources");
+        return [200, all[ref] || { sources: [] }];
+      }],
       [/^\/api\/receive\?wallet=sg6uwpvu/, [200, fx("receive_ms")]],
       [/^\/api\/receive\?wallet=3r0wrtd9&index=25/, [409, fxText("receive_409.txt")]],
       [/^\/api\/receive\?wallet=3r0wrtd9&index=(\d+)/, url => {

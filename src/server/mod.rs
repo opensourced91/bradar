@@ -26,7 +26,7 @@ use crate::server::routes::activity::{
 };
 use crate::server::routes::config::{change_passphrase, get_config, save_config, wallet_id_of};
 use crate::server::routes::lightning::{lightning_accounts, lightning_status};
-use crate::server::routes::privacy::{coin_history, privacy_report};
+use crate::server::routes::privacy::{coin_history, coin_sources, privacy_report};
 use crate::server::routes::receive::{receive_address, receive_qr};
 use crate::server::session::{activity, logout, setup, unlock};
 use crate::storage::access::AccessError;
@@ -189,6 +189,7 @@ const GATED_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/transactions/00"),
     ("GET", "/api/privacy"),
     ("GET", "/api/privacy/history"),
+    ("GET", "/api/privacy/sources"),
     ("GET", "/api/receive"),
     ("GET", "/api/receive/qr"),
     ("GET", "/api/labels"),
@@ -396,6 +397,7 @@ pub(super) fn router(state: Arc<AppState>, loopback: Arc<Loopback>) -> Router {
         .route("/api/transactions/{txid}", get(transaction_detail))
         .route("/api/privacy", get(privacy_report))
         .route("/api/privacy/history", get(coin_history))
+        .route("/api/privacy/sources", get(coin_sources))
         .route("/api/receive", get(receive_address))
         .route("/api/receive/qr", get(receive_qr))
         // Labels (D34): small JSON bodies, except the import (the file itself, ≤ 10 MB).

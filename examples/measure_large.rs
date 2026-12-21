@@ -717,6 +717,10 @@ async fn run(tier: Tier, sync_only: bool, http_only: bool) -> AnyResult<()> {
             format!("/api/privacy/history?coin={history_coin}"),
         ),
         (
+            "privacy-sources",
+            format!("/api/privacy/sources?coin={history_coin}"),
+        ),
+        (
             "transaction-detail",
             format!("/api/transactions/{detail_txid}"),
         ),

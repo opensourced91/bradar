@@ -10,6 +10,9 @@
       ? (a, b) => age(a) - age(b) || b.value - a.value
       : (a, b) => b.value - a.value || age(a) - age(b));
   }
+  // A KYC source's name in words (pure): the name, or "Source not named" for null.
+  const sourceText = s => s === null ? "Source not named" : String(s);
+  const sourceValue = s => `source:${s === null ? "*" : s}`;
   // Does the privacy filter keep coin `ref`? (pure) Without privacy data, a filter keeps nothing.
   function pvKeeps(pv, ref) {
     if (!pv) return true;
@@ -21,7 +24,84 @@
     if (pv.filter === "exposed") return c.level === "exposed";
     if (pv.filter === "kyc") return c.kyc_linked === true;
     if (pv.filter === "payout") return (Array.isArray(c.notes) ? c.notes : []).some(n => n?.kind === "exchange_payout");
+    if (String(pv.filter).startsWith("source:")) {
+      const want = pv.filter.slice(7);
+      const names = Array.isArray(pv.sources) ? pv.sources : [];
+      const indexes = Array.isArray(c.sources) ? c.sources : [];
+      return indexes.some(i => Number.isInteger(i) && i >= 0 && i < names.length &&
+        (want === "*" ? names[i] === null : names[i] === want));
+    }
     return true;
+  }
+  // The Coins privacy filter's options: the fixed choices, then one "Linked to <source>" for
+  // each source linked to a coin you hold (rebuilt from the report; a choice whose source
+  // disappeared goes back to All, and a live update keeps a choice that is still there).
+  const PV_BASE_OPTIONS = [
+    ["", "All"],
+    ["caution", "Caution or worse"],
+    ["exposed", "Exposed"],
+    ["kyc", "Linked to KYC"],
+    ["payout", "Looks like an exchange payout"],
+  ];
+  function renderPvFilter() {
+    const names = Array.isArray(S.privacy.sources) ? S.privacy.sources : [];
+    const valid = new Set(names.map(sourceValue));
+    if (String(S.coins.pvFilter).startsWith("source:") && !valid.has(S.coins.pvFilter)) S.coins.pvFilter = "";
+    const options = PV_BASE_OPTIONS.map(([v, text]) => `<option value="${esc(v)}">${esc(text)}</option>`);
+    for (const s of names) {
+      options.push(`<option value="${esc(sourceValue(s))}">Linked to ${esc(sourceText(s))}</option>`);
+    }
+    const select = $("coins-pv");
+    select.innerHTML = options.join("");
+    select.value = S.coins.pvFilter;
+  }
+  // How a KYC source directly knows the opened coin, and how it knows the nearest coin that
+  // explains a link (D67 §3). The words live here; the route sends the enums.
+  const KNOWS_DIRECT = {
+    paid_you: "paid you this coin",
+    deposit: "you paid it with this coin",
+    deposit_change: "this coin is the change of a deposit you paid it",
+    wallet_default: "your wallet's default",
+  };
+  const KNOWS_NEAREST = {
+    paid_you: "a coin it paid you",
+    deposit: "a coin you paid it",
+    deposit_change: "the change of a deposit you paid it",
+    wallet_default: "a coin from your wallet's default",
+  };
+  // The "Linked to:" row of an opened coin (pure over S): each source with its reason, the
+  // path reusing privacy-tab.js::linkStepsHTML so it reads the same in both tabs; the source
+  // list folds with the shared helper. Names are user text and escaped everywhere.
+  function coinSourcesHTML(u, c) {
+    const ref = `${u.txid}:${u.vout}`;
+    const indexes = Array.isArray(c?.sources) ? c.sources : [];
+    if (!indexes.length) return "";
+    const names = Array.isArray(S.privacy.sources) ? S.privacy.sources : [];
+    const R = S.coins.reasons;
+    const loaded = R?.ref === ref && R.data;
+    const items = [];
+    if (loaded && Array.isArray(R.data.sources)) {
+      R.data.sources.forEach((e, i) => {
+        const how = hasOwn(KNOWS_DIRECT, e?.how) ? e.how : "";
+        if (!how) return;
+        const source = `<b>${esc(sourceText(typeof e.source === "string" ? e.source : null))}</b>`;
+        const reason = e.nearest === ref
+          ? KNOWS_DIRECT[how]
+          : `${linkStepsHTML(e.links, `csrc-${ref.replace(":", "-")}-${i}`, S.privacy.links.has(`csrc-${ref.replace(":", "-")}-${i}`))} with ${KNOWS_NEAREST[how]}`;
+        items.push(`<li>${source} — ${reason}</li>`);
+      });
+    }
+    if (items.length) {
+      const fold = foldMore(items, 3, "sources", `csrc-${ref.replace(":", "-")}`);
+      return `<ul class="pv-list cd-sources">${fold.items}</ul>${fold.more}`;
+    }
+    const fallback = indexes
+      .filter(i => Number.isInteger(i) && i >= 0 && i < names.length)
+      .map(i => `<li><b>${esc(sourceText(names[i]))}</b></li>`).join("");
+    const msg = R?.ref === ref && R.error
+      ? ` <span class="muted small">Couldn't work out why: ${esc(R.error)}</span>`
+      : loaded ? "" : ` <span class="muted small">Working out why…</span>`;
+    return `<ul class="pv-list cd-sources">${fallback}</ul>${msg}`;
   }
   function coinStatus(u) {
     if (u.spending) return `<span class="tag pend" title="A pending transaction is spending this coin">Spending</span>`;
@@ -136,6 +216,8 @@
         ? `<button type="button" class="btn-link" data-pv-group="${esc(ref)}">${esc(`${letter ? `Group ${letter} · linked` : "Linked"} with ${fmtNum(linked)} other coin${linked === 1 ? "" : "s"}`)}</button>`
         : `<span>Not linked with your other coins</span>`;
       facts.push(["Linked", linkLine]);
+      const sources = coinSourcesHTML(u, c);
+      if (sources) facts.push(["Linked to:", sources]);
     }
     const notes = !c ? `<p class="msg">${S.privacy.error ? "Privacy notes aren't available right now." : "Working out this coin's privacy…"}</p>`
       : coinNotesList(u, c, `cn-${ref.replace(":", "-")}`) || `<p class="nolvl">No notes</p>`;
@@ -176,8 +258,9 @@
     if (!S.p) { box.innerHTML = `<p class="msg">Loading…</p>`; return; }
     showError("coins-error", S.coins.q ? S.coins.error : "");
     showError("coins-pv-error", S.privacy.error && `Couldn't work out the coins' privacy: ${S.privacy.error}`);
+    renderPvFilter();
     if (S.coins.q && S.coins.error) { box.innerHTML = ""; return; }
-    const pv = { map: S.privacy.coins, filter: S.coins.pvFilter, group: S.coins.group };
+    const pv = { map: S.privacy.coins, filter: S.coins.pvFilter, group: S.coins.group, sources: S.privacy.sources };
     const rows = coinRows(S.p, S.coins.wallet, S.coins.sort, S.coins.q ? S.coins.matches : null, pv);
     if (!rows.length) {
       box.innerHTML = S.coins.q
@@ -241,8 +324,39 @@
   function toggleCoin(ref) {
     if (!(S.p?.utxos || []).some(u => `${u.txid}:${u.vout}` === ref)) return;
     S.coins.open = S.coins.open === ref ? null : ref;
+    if (S.coins.open) loadCoinReasons(S.coins.open);
+    else {
+      const R = S.coins.reasons;
+      R.gen += 1; R.ref = null; R.data = null; R.error = "";
+    }
     renderCoins();
     $(`co-${ref.replace(":", "-")}`)?.focus();
+  }
+  // The reasons of the opened coin's linked sources (/api/privacy/sources), asked only when a
+  // coin is opened (and again if a live update reloads the privacy report).
+  async function loadCoinReasons(ref) {
+    const R = S.coins.reasons;
+    const gen = ++R.gen;
+    R.ref = ref; R.data = null; R.error = "";
+    try {
+      const r = await api(`/api/privacy/sources?coin=${encodeURIComponent(ref)}`);
+      if (r.status === 401) return goHome();
+      if (!r.ok) throw new Error((await r.text()) || `error ${r.status}`);
+      const j = await r.json();
+      if (gen !== R.gen || S.coins.open !== ref) return;
+      R.data = j && typeof j === "object" && Array.isArray(j.sources) ? j : { sources: [] };
+    } catch (e) {
+      if (gen !== R.gen || S.coins.open !== ref) return;
+      R.error = e.message;
+    }
+    if (S.tab === "coins") renderCoins();
+  }
+  // Open or close the full list of transactions of one source's path on an opened coin.
+  function toggleCoinLinkList(id) {
+    const L = S.privacy.links;
+    if (L.has(id)) L.delete(id); else L.add(id);
+    renderCoins();
+    $(`${id}-btn`)?.focus();
   }
   // "Linked with N other coins": show that group only (an active filter, cleared by its button).
   function showCoinGroup(ref) {
@@ -270,6 +384,7 @@
       const j = await r.json();
       if (gen !== P.gen) return;
       const list = a => Array.isArray(a) ? a : [];
+      P.sources = list(j.sources).map(s => typeof s === "string" ? s : null);
       P.coins = new Map(list(j.coins).map(c => [`${c.txid}:${c.vout}`, c]));
       P.groups = list(j.groups).filter(g => g && Array.isArray(g.coins));
       P.advice = list(j.advice).filter(a => a && typeof a === "object");
@@ -285,6 +400,7 @@
       P.error = e.message;
     }
     refresh("coins", "privacy", "history");
+    if (!S.privacy.error && S.tab === "coins" && !S.hist.shown && S.coins.open) loadCoinReasons(S.coins.open);
   }
   // A coin's label cell (pure): own label, or inherited (muted, "from address/transaction").
   function coinLabelHTML(lab) {

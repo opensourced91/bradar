@@ -567,3 +567,128 @@
          "Receive: Save applies an edited valid name to the unchanged invalid tag");
     }
 
+
+    // D67 §3: each coin shows the KYC sources linked to it and why; Coins filters by a source.
+    {
+      BT = boot({ hash: "#coins" }); await settle();
+      const srcFx = fx("privacy");
+      eq(BT.S.privacy.sources, ["exchange-a", null], "the report's sources are listed once: named, then Source not named");
+      const pvOptions = () => ($("coins-pv").innerHTML.match(/<option value="[^"]*">[^<]*<\/option>/g) || []);
+      check(pvOptions().includes('<option value="source:exchange-a">Linked to exchange-a</option>') &&
+            pvOptions().includes('<option value="source:*">Linked to Source not named</option>'),
+            "the Privacy filter offers Linked to <source> for each source linked to a coin you hold");
+      const srcCount = async v => {
+        $("coins-pv").value = v; $("coins-pv").dispatch("change"); await settle();
+        return ($("coins-table").innerHTML.match(/<tr data-coin="/g) || []).length;
+      };
+      eq([await srcCount("source:exchange-a"), await srcCount("source:*"), await srcCount("kyc"), await srcCount("")],
+         [2, 1, 3, portfolio.utxos.length],
+         "filtering by a source keeps only its coins; Linked to KYC stays");
+      // An opened coin shows Linked to: with the reason for each source; a path reads like the Privacy tab.
+      const srcBtn = ref => tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && a["data-coin-open"] === ref)[0];
+      const expRef = `${srcFx.coins[1].txid}:${srcFx.coins[1].vout}`;
+      $("coins-table").click(targetFor(srcBtn(expRef))); await settle();
+      let CD = $("coins-table").innerHTML;
+      check(CD.includes("<dt>Linked to:</dt>") && CD.includes("<b>exchange-a</b> — spent together") &&
+            unesc(CD.replace(/<[^>]*>/g, " ")).includes("with a coin it paid you") &&
+            fetchLog.some(c => c.url === `/api/privacy/sources?coin=${encodeURIComponent(expRef)}`),
+            "an opened coin shows Linked to: with the source, the shared link steps and how the source knows the nearest coin");
+      // A direct source: paid you this coin. A wallet default: Source not named.
+      const directRef = `${srcFx.coins[2].txid}:${srcFx.coins[2].vout}`;
+      $("coins-table").click(targetFor(srcBtn(directRef))); await settle();
+      CD = $("coins-table").innerHTML;
+      check(CD.includes("<b>exchange-a</b> — paid you this coin") && !CD.includes("with a coin it paid you"),
+            "a source that directly knows the coin says paid you this coin");
+      const defaultRef = `${srcFx.coins[5].txid}:${srcFx.coins[5].vout}`;
+      $("coins-table").click(targetFor(srcBtn(defaultRef))); await settle();
+      CD = $("coins-table").innerHTML;
+      check(CD.includes("<b>Source not named</b> — your wallet's default"),
+            "a wallet's default is Source not named, with the reason");
+      // Hide amounts hides labels, never a source or its reason.
+      $("coins-table").click(targetFor(srcBtn(expRef))); await settle();
+      BT.S.hide = true; BT.renderAll(); await settle();
+      CD = $("coins-table").innerHTML;
+      check(CD.includes("<dt>Linked to:</dt>") && CD.includes("<b>exchange-a</b>") &&
+            CD.includes("with a coin it paid you") && !CD.includes('data-label-act="edit"'),
+            "Hide amounts hides labels; every source and reason stays");
+      BT = boot({ hash: "#coins" }); await settle();
+      // Long lists: the source list and the path's steps fold with the shared helpers.
+      const savedSources = BT.S.privacy.sources;
+      const savedReasons = BT.S.coins.reasons;
+      BT.S.privacy.sources = ["alpha", "beta", "gamma", "delta", null];
+      const fiveTx = [1, 2, 3, 4, 5].map(n => ({ kind: "change", txid: n.toString(16).padStart(64, "0") }));
+      const longRef = `${"ab".repeat(32)}:0`;
+      const farRef = `${"cd".repeat(32)}:0`;
+      BT.S.coins.reasons = {
+        ref: longRef, error: "", gen: 0,
+        data: { sources: BT.S.privacy.sources.map((s, i) => ({
+          source: s, nearest: farRef, how: "paid_you", links: i === 0 ? fiveTx : [],
+        })) },
+      };
+      const longHTML = BT.coinSourcesHTML({ txid: "ab".repeat(32), vout: 0 }, { sources: [0, 1, 2, 3, 4] });
+      check(longHTML.includes(">Show 2 more sources</button>") && longHTML.includes(">Show all 5 transactions</button>") &&
+            (longHTML.match(/<li id="csrc-[^"]*-\d" hidden>/g) || []).length === 2,
+            "a long source list folds with Show 2 more sources; a long path reuses linkStepsHTML's Show all 5 transactions");
+      BT.S.privacy.sources = savedSources;
+      BT.S.coins.reasons = savedReasons;
+      // The filter keeps its choice on a live update, and goes back to All when its source disappears.
+      BT = boot({ hash: "#coins" }); await settle();
+      $("coins-pv").value = "source:exchange-a"; $("coins-pv").dispatch("change"); await settle();
+      eq([BT.S.coins.pvFilter, ($("coins-table").innerHTML.match(/<tr data-coin="/g) || []).length], ["source:exchange-a", 2],
+         "a source filter keeps its choice");
+      const livePv = pvRep => {
+        BT.S.stale.pv = true;
+        G.location.hash = "#overview"; fire("hashchange");
+        G.location.hash = "#coins"; fire("hashchange");
+        return settle();
+      };
+      const px = fx("privacy");
+      const sameSources = {
+        ...px, sources: ["exchange-a", null],
+        coins: px.coins.map(c => ({ ...c, sources: (c.sources || []).filter(i => i === 0) })),
+      };
+      routes.unshift(["/api/privacy", [200, sameSources]]);
+      await livePv();
+      eq([$("coins-pv").value, BT.S.coins.pvFilter], ["source:exchange-a", "source:exchange-a"],
+         "the source filter keeps its choice on a live update");
+      const sourceGone = {
+        ...px, sources: [null],
+        coins: px.coins.map(c => ({ ...c, sources: (c.sources || []).some(i => i === 1) ? [0] : [] })),
+      };
+      routes.unshift(["/api/privacy", [200, sourceGone]]);
+      await livePv();
+      check(BT.S.coins.pvFilter === "" && $("coins-pv").value === "" &&
+            (($("coins-table").innerHTML.match(/<tr data-coin="/g) || []).length === portfolio.utxos.length) &&
+            $("coins-pv").innerHTML.includes('<option value="source:*">Linked to Source not named</option>') &&
+            !$("coins-pv").innerHTML.includes("exchange-a"),
+            "a choice whose source disappeared goes back to All and the options follow the new report");
+      // Names are user text: the tag rule refuses HTML characters, labels stay escaped, and any
+      // source text the page receives is escaped in the line and the <option> values.
+      eq([BT.sourceName("<img src=x>"), BT.sourceNames("ok #kyc:<img src=x>"), BT.originOf("ok #kyc:<img src=x>")],
+         [null, [], "kyc"], "a name with HTML characters is refused by the tag rule (the tag counts as plain KYC)");
+      const pfHtml = JSON.parse(JSON.stringify(portfolio));
+      pfHtml.utxos.forEach(u => { u.label = { text: "Kiosk <img src=x> #kyc:bad!", from: "coin" }; });
+      BT = boot({ hash: "#coins", p: pfHtml }); await settle();
+      const escapedLabel = $("coins-table").innerHTML;
+      check(escapedLabel.includes("Kiosk &lt;img src=x&gt; #kyc:bad!") && !escapedLabel.includes("<img src=x>"),
+            "a label with HTML characters stays escaped text");
+      BT = boot({ hash: "#coins" }); await settle();
+      const badName = "<img src=x onerror=alert(1)>";
+      const badPv = {
+        ...px, sources: [badName, null],
+        coins: px.coins.map((c, i) => ({ ...c, sources: i === 1 ? [0] : [] })),
+      };
+      routes.unshift(["/api/privacy", [200, badPv]]);
+      routes.unshift([/^\/api\/privacy\/sources\?coin=/, [200, { sources: [
+        { source: badName, nearest: expRef, how: "paid_you", links: [] },
+      ] }]]);
+      await livePv();
+      const badOpts = $("coins-pv").innerHTML;
+      check(badOpts.includes('value="source:&lt;img src=x onerror=alert(1)&gt;"') &&
+            badOpts.includes("Linked to &lt;img src=x onerror=alert(1)&gt;") && !badOpts.includes("<img"),
+            "a source name with HTML characters is escaped in the filter's option value and text");
+      $("coins-table").click(targetFor(srcBtn(expRef))); await settle();
+      CD = $("coins-table").innerHTML;
+      check(CD.includes("<b>&lt;img src=x onerror=alert(1)&gt;</b> — paid you this coin") && !CD.includes("<img"),
+            "a source name with HTML characters is escaped in the opened coin's Linked to line");
+    }

@@ -14,7 +14,10 @@ use super::groups::{
 use super::tests::{EXT, MINE, MY_CHANGE, W, W2, Who, addr, settings};
 use super::*;
 use crate::labels::{LabelIndex, LabelType, Origin};
+use crate::testing::large_fixtures::{Tier, fixture};
+use crate::wallet::transactions::{InputView, OutputView};
 use serde_json::json;
+use std::collections::HashMap;
 
 /// The report of `rows` with `labels`.
 fn report_of(rows: &[Rows], labels: &LabelIndex) -> Report {
@@ -328,6 +331,7 @@ fn coin(r: &str, origin: Origin, notes: &[(FindingKind, Level)]) -> CoinPrivacy 
         origin_default: false,
         origin_from: None,
         kyc_linked: false,
+        sources: vec![],
         key_visible: None,
     }
 }
@@ -811,6 +815,130 @@ fn the_large_honest_fixture_fits_the_close_in_time_budget() {
 }
 
 #[test]
+fn every_coin_of_the_large_fixture_has_a_source_exactly_when_it_is_linked_to_kyc() {
+    let tier = Tier::S;
+    let honest = fixture(tier);
+    let descriptor = crate::testing::fake_electrum::segwit_descriptor();
+    let mut owned: HashMap<String, u32> = HashMap::new();
+    for group in 0..tier.groups() {
+        let address = crate::testing::fake_electrum::address(&descriptor, 0, group);
+        owned.insert(address.to_string(), group);
+    }
+    let mut stored = Vec::new();
+    for (index, txid) in honest.wallet_txids.iter().enumerate() {
+        let tx = honest.chain.transaction(*txid).expect("wallet tx");
+        let mut inputs = Vec::new();
+        for (vin, input) in tx.input.iter().enumerate() {
+            let prev = honest.chain.transaction(input.previous_output.txid);
+            let prev_out = prev.and_then(|p| p.output.get(input.previous_output.vout as usize));
+            let value = prev_out
+                .map(|o| i64::try_from(o.value.to_sat()).unwrap_or(0))
+                .unwrap_or_default();
+            let address = prev_out
+                .and_then(|o| {
+                    bitcoin::Address::from_script(&o.script_pubkey, bitcoin::Network::Bitcoin).ok()
+                })
+                .map(|a| a.to_string());
+            let group = address.as_deref().and_then(|a| owned.get(a).copied());
+            inputs.push(InputView {
+                vin: u32::try_from(vin).unwrap(),
+                prev_txid: input.previous_output.txid.to_string(),
+                prev_vout: input.previous_output.vout,
+                value: prev_out.map(|_| value),
+                address,
+                owner: group.map(|_| W.to_string()),
+                change: false,
+                path: group.map(|g| (0, g)),
+                chain: 0,
+                from_your_spend: false,
+                sequence: None,
+                low_r: None,
+            });
+        }
+        let mut outputs = Vec::new();
+        for (vout, out) in tx.output.iter().enumerate() {
+            let address =
+                bitcoin::Address::from_script(&out.script_pubkey, bitcoin::Network::Bitcoin)
+                    .ok()
+                    .map(|a| a.to_string());
+            let group = address.as_deref().and_then(|a| owned.get(a).copied());
+            outputs.push(OutputView {
+                vout: u32::try_from(vout).unwrap(),
+                value: i64::try_from(out.value.to_sat()).unwrap_or(0),
+                address,
+                owner: group.map(|_| W.to_string()),
+                change: false,
+                path: group.map(|g| (0, g)),
+                chain: 0,
+            });
+        }
+        stored.push(history::StoredRows {
+            txid: txid.to_string(),
+            height: Some(u32::try_from(index + 1).unwrap()),
+            time: None,
+            fee: Some(1_000),
+            vsize: Some(100),
+            version: Some(2),
+            locktime: Some(0),
+            inputs,
+            outputs,
+        });
+    }
+    let per_group = (tier.spends_per_group() + 1) as usize;
+    let mut labels = LabelIndex::default();
+    labels.insert(
+        LabelType::Tx,
+        honest.wallet_txids[0].to_string(),
+        "#kyc:exchange-a".into(),
+    );
+    labels.insert(
+        LabelType::Tx,
+        honest.wallet_txids[per_group].to_string(),
+        "#kyc".into(),
+    );
+    labels.insert(
+        LabelType::Tx,
+        honest.wallet_txids[2 * per_group].to_string(),
+        "#kyc:Exchange-B #kyc".into(),
+    );
+    let pending = Vec::new();
+    let txs = history::views(&stored, &pending);
+    let ix = history::coins_index(&txs, &labels, &config(), &Default::default());
+    let r = report(&txs, &ix, &settings());
+    assert_eq!(
+        r.sources,
+        [
+            Some("exchange-a".to_string()),
+            Some("exchange-b".to_string()),
+            None
+        ]
+    );
+    let mut linked = 0;
+    let mut unlinked = 0;
+    for coin in &r.coins {
+        assert_eq!(
+            coin.kyc_linked,
+            !coin.sources.is_empty(),
+            "{}:{} has sources {:?} but kyc_linked is {}",
+            coin.txid,
+            coin.vout,
+            coin.sources,
+            coin.kyc_linked
+        );
+        assert!(coin.sources.iter().all(|&i| i < r.sources.len()));
+        if coin.kyc_linked {
+            linked += 1;
+        } else {
+            unlinked += 1;
+        }
+    }
+    assert!(
+        linked > 0 && unlinked > 0,
+        "both sides of the property appear"
+    );
+}
+
+#[test]
 fn close_in_time_comparison_work_stops_at_the_budget() {
     let tier = crate::testing::large_fixtures::Tier::L;
     // The same pairs, but 400 rather than 379 rounds: the comparison bound trips before the pair
@@ -868,8 +996,15 @@ fn the_report_agrees_with_the_coins_analysis_and_serializes_flat() {
         .collect();
     assert_eq!(
         keys,
-        ["advice", "coins", "groups", "next_spend", "wallets"],
-        "five parts (serde_json sorts keys)"
+        [
+            "advice",
+            "coins",
+            "groups",
+            "next_spend",
+            "sources",
+            "wallets"
+        ],
+        "six parts (serde_json sorts keys)"
     );
     // The other advice kinds' JSON.
     let shapes = [
@@ -998,7 +1133,7 @@ fn an_empty_history_gives_an_empty_report() {
     let r = report_of(&[], &LabelIndex::default());
     assert_eq!(
         serde_json::to_value(&r).unwrap(),
-        json!({"coins": [], "groups": [], "advice": [], "wallets": [],
+        json!({"sources": [], "coins": [], "groups": [], "advice": [], "wallets": [],
                "next_spend": {"checking": false, "unchecked": 0}})
     );
 }
