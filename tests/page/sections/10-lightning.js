@@ -114,6 +114,26 @@
     BT = boot({ hash: "#lightning", ln: clnFx }); await settle();
     check($("ln-body").innerHTML.includes("your funds can be swept now") && !$("ln-body").innerHTML.includes("in 0 blocks"),
       "an unlock height already passed: sweepable now");
+    // Core Lightning close causes are labelled as causes, an unknown height says block unknown,
+    // and an unknown pending state shows its state name.
+    const clnClosed = JSON.parse(JSON.stringify(lnFx));
+    const closedBase = clnClosed.closed[0];
+    clnClosed.closed = [
+      { ...closedBase, close_type: "CLOSED_BY_YOU" },
+      { ...closedBase, close_type: "CLOSED_BY_PEER" },
+      { ...closedBase, close_type: "CLOSED_AFTER_PROTOCOL_ERROR", close_height: null },
+      { ...closedBase, close_type: "CLOSED_ONCHAIN" },
+      { ...closedBase, close_type: "CLOSED" },
+    ];
+    clnClosed.pending.channels.push({ ...lnFx.pending.channels[1], kind: "unknown", state: "FUTURE_STATE",
+      blocks_til_maturity: null, limbo: 0, approximate: false });
+    BT = boot({ hash: "#lightning", ln: clnClosed }); await settle();
+    const clnState = $("ln-body").innerHTML;
+    check(clnState.includes("Closed by you") && clnState.includes("Closed by the peer") &&
+          clnState.includes("Closed after a protocol error") && clnState.includes("Closed on-chain while offline") &&
+          clnState.includes("ln-flags\">Closed · block") && clnState.includes("block unknown") && !clnState.includes("block null"),
+      "CLN closed channels: the cause's words and block unknown for an unknown height");
+    check(clnState.includes("Unknown (FUTURE_STATE)"), "an unknown pending state shows its state name");
 
     // ---- Lightning payments (D46) in the Activity feed (D58): one home for payments ----
     const feedLn = fx("feed_lightning");

@@ -31,12 +31,22 @@
 //! - **The mapping is D62 §3.** Open channels: `CHANNELD_NORMAL` only, `active =
 //!   peer_connected`, `spendable_msat` / `receivable_msat` as local / remote; no peer alias is
 //!   fetched (empty), and `taproot` is `None` (clnrest has no Taproot marker). Pending states
-//!   map as D62 §3 lists; `scratch_txid` is never a closing txid — a `channel_close` chain move
-//!   names the actual close transaction when it exists. Closed channels come from
-//!   `listclosedchannels` plus `listchainmoves` (close height, close txid, and sweeps: a
-//!   `to_wallet`, `htlc_timeout`, `htlc_fulfill` or `penalty` move spending a close output, and
-//!   one more step for a transaction spending that HTLC transaction's output). `graph sync` is
-//!   `None`, never invented as `true`.
+//!   map as D62 §3 lists; an opening entry without a funding point yet (`OPENINGD`, an unsaved
+//!   `DUALOPEND_OPEN_*`) is skipped in the pending list until its point is known, and a state
+//!   this version doesn't know is a pending channel of kind `unknown` with its state name
+//!   (D62 §5), outside the open channels and the balance sums. An opening channel with no
+//!   amounts adds nothing to the balance instead of refusing it. `scratch_txid` is never a
+//!   closing txid — a `channel_close` chain move names the actual close transaction when it
+//!   exists. Closed channels come from `listclosedchannels`; one with no `channel_close` move
+//!   yet is still listed, with its close height and closing txid unknown. `listchainmoves` gives
+//!   the close and sweeps (a `to_wallet`, `htlc_timeout`, `htlc_fulfill` or `penalty` move
+//!   spending a close output, and one more step only from an `htlc_timeout` / `htlc_fulfill`
+//!   move, D62's amendment). `graph sync` is `None`, never invented as `true`.
+//! - **Close cause, not close type (D62's amendment).** `close_cause` says why a channel
+//!   closed, so it maps to a Core Lightning-specific value that claims no more than that:
+//!   `user` → `CLOSED_BY_YOU`, `remote` → `CLOSED_BY_PEER`, `protocol` →
+//!   `CLOSED_AFTER_PROTOCOL_ERROR`, `onchain` → `CLOSED_ONCHAIN`, and `local`, `unknown` or
+//!   anything newer → `CLOSED`; `closer` is not used.
 //! - **Locked money after our own force close (D62 amendment).** Our side closed the channel
 //!   when the `channel_close` move's `spending_txid` equals the channel's `scratch_txid` and its
 //!   `state_changes` never reached `CLOSINGD_SIGEXCHANGE` (`closer` is not used). Then the
@@ -161,6 +171,15 @@ struct CloseEvent {
     blockheight: u32,
 }
 
+/// One sweep-tag spending move of a utxo: its transaction, and whether the move is an HTLC
+/// transaction (`htlc_timeout` / `htlc_fulfill`) — the only kind whose output is followed one
+/// more step (D62's amendment).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Spend {
+    txid: String,
+    htlc_tx: bool,
+}
+
 /// What the client keeps of the chain-move stream between snapshot calls: a bounded forward
 /// cursor and only the facts a channel snapshot needs. Unrelated `wallet` / `external` events
 /// are dropped without being kept or logged (D62 §6).
@@ -170,9 +189,9 @@ struct ChainMoves {
     seen: u64,
     /// account_id (the channel id) → its close event.
     closes: HashMap<String, CloseEvent>,
-    /// Spent utxo txid → the spending txids of sweep-tag moves (`to_wallet`, `htlc_timeout`,
+    /// Spent utxo txid → the sweep-tag moves spending it (`to_wallet`, `htlc_timeout`,
     /// `htlc_fulfill`, `penalty`).
-    spends: HashMap<String, Vec<String>>,
+    spends: HashMap<String, Vec<Spend>>,
 }
 
 impl Cln {
@@ -271,7 +290,8 @@ impl Cln {
                         return Err(bad_chain_moves());
                     }
                     previous = m.created_index;
-                    match m.primary_tag.as_str() {
+                    let tag = m.primary_tag.as_str();
+                    match tag {
                         "channel_close" => {
                             chain.closes.entry(m.account_id).or_insert(CloseEvent {
                                 spending_txid: m.spending_txid.as_deref().and_then(txid_of),
@@ -279,12 +299,16 @@ impl Cln {
                             });
                         }
                         "to_wallet" | "htlc_timeout" | "htlc_fulfill" | "penalty" => {
+                            let htlc_tx = matches!(tag, "htlc_timeout" | "htlc_fulfill");
                             if let (Some(spending), Some((spent, _))) = (
                                 m.spending_txid.as_deref().and_then(txid_of),
                                 m.utxo.trim().split_once(':'),
                             ) && let Some(spent) = txid_of(spent)
                             {
-                                chain.spends.entry(spent).or_default().push(spending);
+                                chain.spends.entry(spent).or_default().push(Spend {
+                                    txid: spending,
+                                    htlc_tx,
+                                });
                             }
                         }
                         _ => {} // unrelated event: dropped, never kept or logged (D62 §6)
@@ -307,8 +331,8 @@ impl Cln {
 }
 
 /// Keep only what the closed-channel mapping can use: the sweeps spending a known close
-/// transaction's outputs, and one step further for a transaction spending such a sweep's
-/// output (D62's amendment). Everything else (unrelated wallet moves) is dropped.
+/// transaction's outputs, and one step further only from an HTLC transaction (`htlc_timeout` /
+/// `htlc_fulfill`, D62's amendment). Everything else (unrelated wallet moves) is dropped.
 fn retain_reachable_spends(chain: &mut ChainMoves) {
     let closes: Vec<String> = chain
         .closes
@@ -318,7 +342,11 @@ fn retain_reachable_spends(chain: &mut ChainMoves) {
     let mut keep: HashSet<String> = closes.iter().cloned().collect();
     for close in &closes {
         if let Some(direct) = chain.spends.get(close) {
-            keep.extend(direct.iter().cloned());
+            for spend in direct {
+                if spend.htlc_tx {
+                    keep.insert(spend.txid.clone());
+                }
+            }
         }
     }
     chain.spends.retain(|spent, _| keep.contains(spent));
@@ -376,21 +404,25 @@ impl LightningNode for Cln {
         raw.channels
             .iter()
             .filter_map(|c| match channel_kind(&c.state) {
-                Ok(None) => Some(open_channel(c)),
-                Ok(Some(_)) => None,
-                Err(e) => Some(Err(e)),
+                None => Some(open_channel(c)),
+                Some(_) => None,
             })
             .collect()
     }
 
     async fn pending_channels(&self) -> Result<PendingChannels, NodeError> {
         let raw: RawPeerChannels = self.call(Endpoint::ListPeerChannels).await?;
-        // Pending kinds first; an unknown state refuses the list instead of being dropped.
+        // Opening entries with no funding point yet are skipped until CLN knows the point;
+        // an unknown state is a pending channel of kind "unknown" (D62 §5), never a refusal.
         let mut pending: Vec<(&RawPeerChannel, &'static str)> = Vec::new();
         for c in &raw.channels {
-            if let Some(kind) = channel_kind(&c.state)? {
-                pending.push((c, kind));
+            let Some(kind) = channel_kind(&c.state) else {
+                continue;
+            };
+            if kind == "opening" && c.funding_txid.is_none() && c.funding_outnum.is_none() {
+                continue; // no funding point yet: nothing to place on the tab
             }
+            pending.push((c, kind));
         }
         if pending
             .iter()
@@ -402,10 +434,13 @@ impl LightningNode for Cln {
         let mut items = Vec::with_capacity(pending.len());
         let mut need_height = false;
         for (c, kind) in pending {
-            let close = c
-                .channel_id
-                .as_ref()
-                .and_then(|id| locked(&self.chain).closes.get(id).cloned());
+            let close = if matches!(kind, "closing" | "force_closing") {
+                c.channel_id
+                    .as_ref()
+                    .and_then(|id| locked(&self.chain).closes.get(id).cloned())
+            } else {
+                None
+            };
             let locked_money = if kind == "force_closing" {
                 locked_money(c, close.as_ref())
             } else {
@@ -424,19 +459,24 @@ impl LightningNode for Cln {
         for (c, kind, close, locked_money) in items {
             let what = "channel list";
             let remote_pubkey = checked(what, history::check_pubkey(&c.peer_id))?;
-            let channel_point = channel_point(&c.funding_txid, c.funding_outnum, what)?;
-            let capacity = msat_to_sats(c.total_msat, what)?;
-            let total = checked(what, history::check_msat(c.total_msat))?;
-            let to_us = checked(what, history::check_msat(c.to_us_msat))?;
-            let their = total.checked_sub(to_us).ok_or_else(|| bad_amount(what))?;
-            let local = to_us / 1_000;
-            let remote = their / 1_000;
+            let channel_point = c.funding_point(what)?.unwrap_or_default();
+            let (capacity, local, remote) = match (c.total_msat, c.to_us_msat) {
+                (Some(total), Some(to_us)) => {
+                    let capacity = msat_to_sats(total, what)?;
+                    let total = checked(what, history::check_msat(total))?;
+                    let to_us = checked(what, history::check_msat(to_us))?;
+                    let their = total.checked_sub(to_us).ok_or_else(|| bad_amount(what))?;
+                    (capacity, to_us / 1_000, their / 1_000)
+                }
+                (None, None) if kind == "unknown" => (0, 0, 0),
+                _ => return Err(missing_amount("a pending channel's amount")),
+            };
             let closing_txid = close.as_ref().and_then(|e| e.spending_txid.clone());
             let (limbo, blocks_til_maturity, approximate) = if kind == "opening" {
                 (0, None, false)
             } else if kind == "closing" {
                 (local, None, true)
-            } else {
+            } else if kind == "force_closing" {
                 match locked_money {
                     Some((amount, unlock_height)) => {
                         let current = current.ok_or_else(|| {
@@ -452,12 +492,15 @@ impl LightningNode for Cln {
                     }
                     None => (0, None, false),
                 }
+            } else {
+                (0, None, false)
             };
             total_limbo = total_limbo
                 .checked_add(limbo)
                 .ok_or_else(|| bad_amount(what))?;
             channels.push(PendingChannel {
                 kind,
+                state: (kind == "unknown").then(|| c.state.clone()),
                 remote_pubkey,
                 channel_point,
                 capacity,
@@ -487,11 +530,7 @@ impl LightningNode for Cln {
         let mut closed = Vec::with_capacity(raw.closedchannels.len());
         for c in raw.closedchannels {
             let what = "closed-channel list";
-            let Some(close) = chain.closes.get(&c.channel_id) else {
-                // No channel_close move names its height or transaction yet: not shown rather
-                // than invented (the cursor reads older moves in later calls).
-                continue;
-            };
+            let close = chain.closes.get(&c.channel_id);
             let remote_pubkey = if c.peer_id.trim().is_empty() {
                 String::new() // pre-v23.05 closes may not name the peer (D62 §3)
             } else {
@@ -501,8 +540,7 @@ impl LightningNode for Cln {
             let capacity = msat_to_sats(c.total_msat, what)?;
             let settled = msat_to_sats(c.final_to_us_msat, what)?;
             let sweeps = close
-                .spending_txid
-                .as_deref()
+                .and_then(|e| e.spending_txid.as_deref())
                 .map(|txid| sweeps_of(&chain, txid))
                 .unwrap_or_default();
             closed.push(ClosedChannel {
@@ -514,13 +552,14 @@ impl LightningNode for Cln {
                 // closed channel has no outstanding time-locked output; the locked money is
                 // the pending force-close's (see `locked_money`).
                 time_locked: 0,
-                close_height: close.blockheight,
-                close_type: close_type(&c.close_cause, c.closer.as_deref()),
-                closing_txid: close.spending_txid.clone(),
+                close_height: close.map(|e| e.blockheight),
+                close_type: close_type(&c.close_cause).into(),
+                closing_txid: close.and_then(|e| e.spending_txid.clone()),
                 sweeps,
             });
         }
-        closed.sort_by_key(|c| std::cmp::Reverse(c.close_height)); // newest first
+        // Newest first; a close with no recorded chain move has no height and sorts last.
+        closed.sort_by_key(|c| std::cmp::Reverse(c.close_height));
         Ok(closed)
     }
 
@@ -531,7 +570,7 @@ impl LightningNode for Cln {
         let (mut unsettled_local, mut unsettled_remote) = (0u64, 0u64);
         let (mut pending_open_local, mut pending_open_remote) = (0u64, 0u64);
         for c in &raw.channels {
-            match channel_kind(&c.state)? {
+            match channel_kind(&c.state) {
                 None => {
                     let spendable = c
                         .spendable_msat
@@ -550,11 +589,14 @@ impl LightningNode for Cln {
                     }
                 }
                 Some("opening") => {
-                    let to_us = checked(what, history::check_msat(c.to_us_msat))?;
-                    let total = checked(what, history::check_msat(c.total_msat))?;
-                    let their = total.checked_sub(to_us).ok_or_else(|| bad_amount(what))?;
-                    add_checked(&mut pending_open_local, to_us, what)?;
-                    add_checked(&mut pending_open_remote, their, what)?;
+                    // A missing amount adds nothing to the balance instead of refusing it.
+                    if let (Some(total), Some(to_us)) = (c.total_msat, c.to_us_msat) {
+                        let total = checked(what, history::check_msat(total))?;
+                        let to_us = checked(what, history::check_msat(to_us))?;
+                        let their = total.checked_sub(to_us).ok_or_else(|| bad_amount(what))?;
+                        add_checked(&mut pending_open_local, to_us, what)?;
+                        add_checked(&mut pending_open_remote, their, what)?;
+                    }
                 }
                 Some(_) => {}
             }
@@ -631,9 +673,10 @@ fn channel_point(txid: &str, outnum: u32, what: &str) -> Result<String, NodeErro
 }
 
 /// The pending kind of a `listpeerchannels` state (D62 §3), `None` for an open channel
-/// (`CHANNELD_NORMAL`); an unknown state refuses the list.
-fn channel_kind(state: &str) -> Result<Option<&'static str>, NodeError> {
-    Ok(match state {
+/// (`CHANNELD_NORMAL`); a state this version doesn't know is `Some("unknown")` (D62 §5),
+/// never a refusal.
+fn channel_kind(state: &str) -> Option<&'static str> {
+    match state {
         "CHANNELD_NORMAL" => None,
         "OPENINGD"
         | "DUALOPEND_OPEN_INIT"
@@ -644,21 +687,24 @@ fn channel_kind(state: &str) -> Result<Option<&'static str>, NodeError> {
         | "CHANNELD_AWAITING_SPLICE" => Some("opening"),
         "CHANNELD_SHUTTING_DOWN" | "CLOSINGD_SIGEXCHANGE" | "CLOSINGD_COMPLETE" => Some("closing"),
         "AWAITING_UNILATERAL" | "FUNDING_SPEND_SEEN" | "ONCHAIN" => Some("force_closing"),
-        other => {
-            return Err(NodeError::Invalid(format!(
-                "your node reports a channel state this app doesn't know ({other:?}), so the \
-                 channel list isn't shown"
-            )));
-        }
-    })
+        _ => Some("unknown"),
+    }
 }
 
 /// One open channel (`CHANNELD_NORMAL`) as the app's [`Channel`].
 fn open_channel(c: &RawPeerChannel) -> Result<Channel, NodeError> {
     let what = "channel list";
     let remote_pubkey = checked(what, history::check_pubkey(&c.peer_id))?;
-    let channel_point = channel_point(&c.funding_txid, c.funding_outnum, what)?;
-    let capacity = msat_to_sats(c.total_msat, what)?;
+    let channel_point = c.funding_point(what)?.ok_or_else(|| {
+        NodeError::Invalid(
+            "your node's channel list has an open channel with no funding point, so it isn't shown"
+                .into(),
+        )
+    })?;
+    let total = c
+        .total_msat
+        .ok_or_else(|| missing_amount("an open channel's total amount"))?;
+    let capacity = msat_to_sats(total, what)?;
     let local = msat_to_sats(
         c.spendable_msat
             .ok_or_else(|| missing_amount("an open channel's spendable amount"))?,
@@ -716,20 +762,23 @@ fn locked_money(c: &RawPeerChannel, close: Option<&CloseEvent>) -> Option<(u64, 
     }
     let delay = c.our_to_self_delay?;
     let unlock = close.blockheight.checked_add(delay)?;
-    let amount = history::check_msat(c.to_us_msat).ok()? / 1_000;
+    let amount = history::check_msat(c.to_us_msat?).ok()? / 1_000;
     Some((amount, unlock))
 }
 
 /// The sweeps of a close transaction: a `to_wallet`, `htlc_timeout`, `htlc_fulfill` or
 /// `penalty` move with a spending txid whose utxo spends an output of `close_txid`, plus one
-/// more step for a transaction spending such an HTLC transaction's output (D62 §6).
+/// more step only for a transaction spending an `htlc_timeout` / `htlc_fulfill` transaction's
+/// output (D62's amendment). A `to_wallet` or `penalty` sweep's output is not followed.
 fn sweeps_of(chain: &ChainMoves, close_txid: &str) -> Vec<String> {
     let mut sweeps = Vec::new();
     if let Some(direct) = chain.spends.get(close_txid) {
         for spend in direct {
-            sweeps.push(spend.clone());
-            if let Some(second) = chain.spends.get(spend) {
-                sweeps.extend(second.iter().cloned());
+            sweeps.push(spend.txid.clone());
+            if spend.htlc_tx
+                && let Some(second) = chain.spends.get(&spend.txid)
+            {
+                sweeps.extend(second.iter().map(|s| s.txid.clone()));
             }
         }
     }
@@ -738,19 +787,15 @@ fn sweeps_of(chain: &ChainMoves, close_txid: &str) -> Vec<String> {
     sweeps
 }
 
-/// The app's close-type words for Core Lightning's `close_cause` (+ `closer` when present).
-fn close_type(cause: &str, closer: Option<&str>) -> String {
+/// The Core Lightning-specific close value for `close_cause` (D62's amendment): the cause is a
+/// reason, not a close type, so it never claims a breach, a force close or a cooperative close.
+fn close_type(cause: &str) -> &'static str {
     match cause {
-        "user" => "COOPERATIVE_CLOSE".into(),
-        "local" => "LOCAL_FORCE_CLOSE".into(),
-        "remote" => "REMOTE_FORCE_CLOSE".into(),
-        "protocol" => "BREACH_CLOSE".into(),
-        "onchain" => match closer {
-            Some("local") => "LOCAL_FORCE_CLOSE".into(),
-            Some("remote") => "REMOTE_FORCE_CLOSE".into(),
-            _ => "ONCHAIN_CLOSE".into(),
-        },
-        other => other.to_string(),
+        "user" => "CLOSED_BY_YOU",
+        "remote" => "CLOSED_BY_PEER",
+        "protocol" => "CLOSED_AFTER_PROTOCOL_ERROR",
+        "onchain" => "CLOSED_ONCHAIN",
+        _ => "CLOSED", // "local", "unknown" and anything newer
     }
 }
 
@@ -848,10 +893,14 @@ struct RawPeerChannel {
     state: String,
     #[serde(default)]
     channel_id: Option<String>,
-    funding_txid: String,
-    funding_outnum: u32,
-    total_msat: u64,
-    to_us_msat: u64,
+    #[serde(default)]
+    funding_txid: Option<String>,
+    #[serde(default)]
+    funding_outnum: Option<u32>,
+    #[serde(default)]
+    total_msat: Option<u64>,
+    #[serde(default)]
+    to_us_msat: Option<u64>,
     #[serde(default)]
     private: Option<bool>,
     #[serde(default)]
@@ -866,6 +915,20 @@ struct RawPeerChannel {
     htlcs: Vec<RawHtlc>,
     #[serde(default)]
     state_changes: Option<Vec<RawStateChange>>,
+}
+
+impl RawPeerChannel {
+    /// The funding outpoint (`txid:vout`), `None` when CLN hasn't assigned one yet (an
+    /// opening entry before lock-in); a half-present or invalid point is unreadable.
+    fn funding_point(&self, what: &str) -> Result<Option<String>, NodeError> {
+        match (&self.funding_txid, self.funding_outnum) {
+            (None, None) => Ok(None),
+            (Some(txid), Some(outnum)) => channel_point(txid, outnum, what).map(Some),
+            _ => Err(NodeError::Invalid(format!(
+                "your node's {what} has a channel with no complete funding point, so it isn't shown"
+            ))),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -897,8 +960,6 @@ struct RawClosedChannel {
     total_msat: u64,
     final_to_us_msat: u64,
     close_cause: String,
-    #[serde(default)]
-    closer: Option<String>,
 }
 
 #[derive(Deserialize)]

@@ -137,7 +137,7 @@ async fn reads_the_fake_node_through_socks_and_tls() {
     let closed = node.closed_channels().await.unwrap();
     assert_eq!(
         closed.iter().map(|c| c.close_height).collect::<Vec<_>>(),
-        [120, 110, 100],
+        [Some(120), Some(110), Some(100)],
         "newest first"
     );
     let a7 = &closed[0];
@@ -145,11 +145,11 @@ async fn reads_the_fake_node_through_socks_and_tls() {
     assert_eq!(a7.channel_point, format!("{}:1", txid(0xa7)));
     assert_eq!((a7.capacity, a7.settled), (500_000, 400_000));
     assert_eq!(a7.time_locked, 0);
-    assert_eq!(a7.close_type, "COOPERATIVE_CLOSE");
+    assert_eq!(a7.close_type, "CLOSED_BY_YOU");
     assert_eq!(a7.closing_txid, Some(txid(0xa8)));
     assert!(a7.sweeps.is_empty());
     let d8 = &closed[1];
-    assert_eq!(d8.close_type, "LOCAL_FORCE_CLOSE");
+    assert_eq!(d8.close_type, "CLOSED");
     assert_eq!(d8.closing_txid, Some(txid(0xd9)));
     assert_eq!(
         d8.sweeps,
@@ -157,7 +157,7 @@ async fn reads_the_fake_node_through_socks_and_tls() {
         "a direct sweep, the HTLC transaction, and its one follow-up sweep"
     );
     let f6 = &closed[2];
-    assert_eq!(f6.close_type, "REMOTE_FORCE_CLOSE");
+    assert_eq!(f6.close_type, "CLOSED_BY_PEER");
     assert_eq!(f6.closing_txid, Some(txid(0xf7)));
     assert!(f6.sweeps.is_empty());
 
@@ -169,7 +169,8 @@ async fn reads_the_fake_node_through_socks_and_tls() {
             remote: 1_560_000,
             unsettled_local: 4_000,
             unsettled_remote: 2_000,
-            pending_open_local: 740_000,
+            // DUALOPEND_AWAITING_LOCKIN's 740,000 + the uncommitted OPENINGD's 500,000.
+            pending_open_local: 1_240_000,
             pending_open_remote: 10_000,
         }
     );
@@ -474,7 +475,6 @@ async fn a_channel_with_a_value_out_of_range_is_refused() {
     with("missing private", &|c| {
         c.as_object_mut().unwrap().remove("private");
     });
-    with("unknown state", &|c| c["state"] = json!("FUTURE_STATE"));
     with("wrong state type", &|c| c["state"] = json!(42));
     for (what, hostile) in cases {
         {
@@ -575,6 +575,164 @@ async fn unrelated_wallet_moves_are_dropped_from_the_chain_cursor() {
         chain.spends.contains_key(&"d9".repeat(32)) && chain.spends.contains_key(&"dc".repeat(32)),
         "a close's direct and follow-up sweeps are kept"
     );
+}
+
+/// The second step is followed only from an HTLC transaction (`htlc_timeout` /
+/// `htlc_fulfill`): a `to_wallet` sweep's output spent again is not a sweep and its spend is
+/// not kept.
+#[tokio::test]
+async fn a_second_step_is_followed_only_from_an_htlc_transaction() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let spent = format!("{}:0", "da".repeat(32));
+    let spending = "fa".repeat(32);
+    fake.ledger().chain_moves.push(fake_cln::chain_move_json(
+        20,
+        "wallet",
+        "to_wallet",
+        0,
+        100_000,
+        1_700_000_000,
+        &spent,
+        Some(&spending),
+        100_000,
+        140,
+    ));
+    let node = cln(&fake, None);
+    let closed = node.closed_channels().await.unwrap();
+    let d8 = closed
+        .iter()
+        .find(|c| c.channel_point == format!("{}:0", "d8".repeat(32)))
+        .expect("the local force close");
+    assert_eq!(
+        d8.sweeps,
+        vec!["da".repeat(32), "dc".repeat(32), "dd".repeat(32)],
+        "the to_wallet sweep da is not followed to fa"
+    );
+    let chain = crate::util::locked(&node.chain);
+    assert!(
+        !chain.spends.contains_key(&"da".repeat(32)),
+        "a to_wallet sweep's output spend is not kept"
+    );
+    assert!(chain.spends.contains_key(&"dc".repeat(32)));
+}
+
+/// Both uncommitted/unsaved opening entries in the fake's ledger (OPENINGD with amounts and
+/// no funding point, DUALOPEND_OPEN_INIT with nothing yet) leave the snapshot readable: the
+/// known channels and pending list are unchanged, the present amount counts as pending-open,
+/// and the missing amount adds nothing to the balance.
+#[tokio::test]
+async fn opening_entries_without_a_funding_point_do_not_refuse_the_snapshot() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let node = cln(&fake, None);
+    assert_eq!(node.channels().await.unwrap().len(), 3);
+    let pending = node.pending_channels().await.unwrap();
+    assert_eq!(
+        pending.channels.len(),
+        3,
+        "no funding point: not listed yet"
+    );
+    assert!(
+        pending.channels.iter().all(|c| c.kind != "unknown"),
+        "{pending:?}"
+    );
+    let balance = node.balance().await.unwrap();
+    assert_eq!(
+        (balance.pending_open_local, balance.pending_open_remote),
+        (1_240_000, 10_000),
+        "OPENINGD's 500,000 adds; DUALOPEND_OPEN_INIT's missing amounts add nothing"
+    );
+}
+
+/// An unknown channel state is a pending channel of kind "unknown" with its state name,
+/// stays out of the open channels and the balance sums, and never hides the rest.
+#[tokio::test]
+async fn an_unknown_state_is_a_pending_channel_outside_the_balance() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    fake.ledger().peer_channels[0]["state"] = json!("FUTURE_STATE");
+    let node = cln(&fake, None);
+    let channels = node.channels().await.unwrap();
+    assert_eq!(channels.len(), 2, "not an open channel");
+    let pending = node.pending_channels().await.unwrap();
+    let unknown = pending
+        .channels
+        .iter()
+        .find(|c| c.kind == "unknown")
+        .expect("the unknown state is pending");
+    assert_eq!(unknown.state.as_deref(), Some("FUTURE_STATE"));
+    assert_eq!(unknown.remote_pubkey, format!("02{}", "a1".repeat(32)));
+    assert_eq!(unknown.channel_point, format!("{}:0", "a1".repeat(32)));
+    assert_eq!(
+        (unknown.capacity, unknown.local, unknown.remote),
+        (2_000_000, 1_250_000, 750_000)
+    );
+    assert_eq!(unknown.limbo, 0);
+    assert!(!unknown.approximate);
+    let balance = node.balance().await.unwrap();
+    assert_eq!(
+        balance,
+        ChannelBalance {
+            local: 630_000,
+            remote: 830_000,
+            unsettled_local: 0,
+            unsettled_remote: 2_000,
+            pending_open_local: 1_240_000,
+            pending_open_remote: 10_000,
+        },
+        "the unknown-state channel is out of every balance sum"
+    );
+    // An unknown state without any funding point or amounts is still shown, with empty/zero
+    // facts, and doesn't refuse the list either.
+    fake.ledger().peer_channels.push(json!({
+        "peer_id": format!("02{}", "b9".repeat(32)),
+        "peer_connected": false,
+        "state": "FUTURE_OPENING",
+        "opener": "remote",
+        "features": [],
+    }));
+    let pending = node.pending_channels().await.unwrap();
+    let bare = pending
+        .channels
+        .iter()
+        .find(|c| c.state.as_deref() == Some("FUTURE_OPENING"))
+        .expect("the bare unknown state is pending");
+    assert_eq!(bare.channel_point, "");
+    assert_eq!((bare.capacity, bare.local, bare.remote), (0, 0, 0));
+}
+
+/// Each Core Lightning close cause maps to a value stating only that cause — never a breach,
+/// force or cooperative close — and anything unknown falls back to the plain "CLOSED".
+#[test]
+fn close_cause_is_a_reason_not_a_close_type() {
+    assert_eq!(close_type("user"), "CLOSED_BY_YOU");
+    assert_eq!(close_type("remote"), "CLOSED_BY_PEER");
+    assert_eq!(close_type("protocol"), "CLOSED_AFTER_PROTOCOL_ERROR");
+    assert_eq!(close_type("onchain"), "CLOSED_ONCHAIN");
+    assert_eq!(close_type("local"), "CLOSED");
+    assert_eq!(close_type("unknown"), "CLOSED");
+    assert_eq!(close_type("something-new"), "CLOSED");
+}
+
+/// A closed channel with no `channel_close` move is still listed: its height and closing txid
+/// are unknown, its sweeps are empty, and it sorts last.
+#[tokio::test]
+async fn a_closed_channel_without_a_close_move_is_listed_unknown() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let mut orphan = fake.ledger().closed_channels[0].clone();
+    orphan["channel_id"] = json!("ee".repeat(32));
+    orphan["peer_id"] = json!(format!("02{}", "ee".repeat(32)));
+    orphan["funding_txid"] = json!("ef".repeat(32));
+    fake.ledger().closed_channels.push(orphan);
+    let closed = cln(&fake, None).closed_channels().await.unwrap();
+    assert_eq!(closed.len(), 4);
+    assert_eq!(
+        closed.iter().map(|c| c.close_height).collect::<Vec<_>>(),
+        [Some(120), Some(110), Some(100), None]
+    );
+    let last = &closed[3];
+    assert_eq!(last.remote_pubkey, format!("02{}", "ee".repeat(32)));
+    assert_eq!(last.closing_txid, None);
+    assert!(last.sweeps.is_empty());
+    assert_eq!(last.close_type, "CLOSED_BY_YOU");
 }
 
 /// One owned peer-channel edit on the fake's ledger.

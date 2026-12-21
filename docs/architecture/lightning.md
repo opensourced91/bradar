@@ -155,21 +155,28 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   before any other call); `synced_to_chain` is true only when both `warning_bitcoind_sync` and
   `warning_lightningd_sync` are absent, `synced_to_graph` is `None`, and the announced addresses
   are counted by kind and dropped. `channels` reads `listpeerchannels`' `CHANNELD_NORMAL`
-  channels (`active = peer_connected`); `pending_channels` maps the opening, cooperative-closing
-  and force-closing states; `balance` sums open spendable / receivable, the HTLCs by direction
-  and opening channels' two sides. The field table is D62 §3. No peer alias is fetched (empty),
-  `taproot` is `None`, and a closed channel's `time_locked` is 0 (D62's amendment: Core
-  Lightning writes `delayed_to_us` only once spent). A channel in a state this app doesn't know
-  refuses the answer rather than being dropped.
+  channels (`active = peer_connected`); `pending_channels` maps the opening, cooperative-closing,
+  force-closing and unknown states (`unknown` keeps the node's state name, outside the open
+  channels and balance sums); `balance` sums open spendable / receivable, the HTLCs by direction
+  and opening channels' two sides when their amounts are present — a missing amount adds nothing
+  rather than refusing it. An opening entry without a funding point yet is skipped in the
+  pending list until the funding point is known. The field table is D62 §3. No peer alias is
+  fetched (empty), `taproot` is `None`, and a closed channel's `time_locked` is 0 (D62's
+  amendment: Core Lightning writes `delayed_to_us` only once spent).
 - **Chain moves.** `listchainmoves` is read forwards (`start = offset + 1`, inclusive;
   `limit = PAGE_MAX`), at most `CHAIN_MOVE_PAGES` pages per snapshot call, keeping only the
   `channel_close` move per channel account and the sweep-tag moves (`to_wallet`, `htlc_timeout`,
   `htlc_fulfill`, `penalty`) keyed by their spent utxo; unrelated `wallet` / `external` events
   are dropped. The cursor (`seen`, the highest created index processed) stays in the client for
-  the poll task's life, so each later call asks only for newer moves. A closed channel is shown
-  once its `channel_close` move gives its close height; its closing txid and sweeps (one more
-  step for a transaction spending an HTLC transaction's output, D62's amendment) come from the
-  same stream.
+  the poll task's life, so each later call asks only for newer moves. Every closed channel is
+  listed from `listclosedchannels`; when its `channel_close` move is missing, its close height
+  and closing txid are unknown and it sorts last. The move gives its close height and closing
+  txid, and sweeps: a direct sweep of a close output, plus one more step only from an
+  `htlc_timeout` / `htlc_fulfill` transaction (D62's amendment).
+- **Close cause.** `listclosedchannels`'s `close_cause` is a reason, not a close type (D62's
+  amendment): `user` → `CLOSED_BY_YOU`, `remote` → `CLOSED_BY_PEER`, `protocol` →
+  `CLOSED_AFTER_PROTOCOL_ERROR`, `onchain` → `CLOSED_ONCHAIN`, and `local` / `unknown` / anything
+  newer → `CLOSED`; the page has words for each. `closer` is not used.
 - **Locked money after our own force close (D62's amendment).** Our side closed a channel when
   the `channel_close` move's `spending_txid` equals the channel's `scratch_txid` AND its
   `state_changes` never reached `CLOSINGD_SIGEXCHANGE`; `closer` is not used. Then the locked

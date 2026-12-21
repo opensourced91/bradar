@@ -38,10 +38,15 @@ one, see [Connect your Lightning node](settings.md#connect-your-lightning-node).
   or *inactive* when so, the capacity, and a bar of your side (orange) against theirs. Inactive
   channels come first, then the largest; beyond five, **Show N more channels** lists the rest.
 - **Opening and closing** — channels being opened or closed: what is yours, what is on its way
-  back on-chain, and for a force-close how many blocks until you can sweep it. Core Lightning's
-  locked amount is approximate — fees and pending HTLCs aren't counted — and the page says so.
+  back on-chain, and for a force-close how many blocks until you can sweep it (or that you can
+  sweep it now). Core Lightning's locked amount is approximate — fees and pending HTLCs aren't
+  counted — and the page says so. A pending state Core Lightning adds later is shown as
+  *Unknown (STATE)* until the app knows it.
 - **Closed channels** — click to open: how each one was closed (*Closed together*,
-  *Force-closed by you* / *by the peer*, …), at which block, and what came back to you.
+  *Force-closed by you* / *by the peer* for LND; *Closed by you*, *Closed by the peer*, *Closed
+  after a protocol error*, *Closed on-chain while offline* or *Closed* when Core Lightning states
+  the cause), at which block (or *block unknown* when the node doesn't record it), and what came
+  back to you.
 
 **Lightning amounts are in sats**, here and on Overview's Lightning card, whatever the BTC /
 sats switch says — Lightning works in sats (and fractions of a sat). Only

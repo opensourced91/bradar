@@ -729,6 +729,7 @@ fn checked<R, T>(
 fn pending_channel(kind: &'static str, e: RawPendingEntry) -> PendingChannel {
     PendingChannel {
         kind,
+        state: None,
         remote_pubkey: e.channel.remote_node_pub,
         channel_point: e.channel.channel_point,
         capacity: e.channel.capacity,
@@ -916,7 +917,7 @@ impl LightningNode for Lnd {
                 capacity: c.capacity,
                 settled: c.settled_balance,
                 time_locked: c.time_locked_balance,
-                close_height: c.close_height,
+                close_height: Some(c.close_height),
                 close_type: c.close_type,
                 closing_txid: txid_of(&c.closing_tx_hash),
                 sweeps: {

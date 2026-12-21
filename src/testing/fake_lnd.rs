@@ -1081,6 +1081,7 @@ mod expected {
                 channels: vec![
                     PendingChannel {
                         kind: "opening",
+                        state: None,
                         remote_pubkey: pubkey(0xd4),
                         channel_point: outpoint(0xd4, 1),
                         capacity: 750_000,
@@ -1095,6 +1096,7 @@ mod expected {
                     },
                     PendingChannel {
                         kind: "force_closing",
+                        state: None,
                         remote_pubkey: pubkey(0xe5),
                         channel_point: outpoint(0xe5, 0),
                         capacity: 300_000,
@@ -1117,7 +1119,7 @@ mod expected {
                     capacity: 500_000,
                     settled: 400_000,
                     time_locked: 0,
-                    close_height: 120,
+                    close_height: Some(120),
                     close_type: "COOPERATIVE_CLOSE".into(),
                     closing_txid: Some(hex(&[0xa8; 32])),
                     sweeps: Vec::new(),
@@ -1128,7 +1130,7 @@ mod expected {
                     capacity: 1_000_000,
                     settled: 0,
                     time_locked: 0,
-                    close_height: 95,
+                    close_height: Some(95),
                     close_type: "REMOTE_FORCE_CLOSE".into(),
                     closing_txid: Some(hex(&[0xf7; 32])),
                     sweeps: vec![hex(&[0xf8; 32])],
