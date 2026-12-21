@@ -109,9 +109,9 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 ## `src/lightning/` — your Lightning node, read-only
 
 - `mod.rs` — `LightningNode` (the trait, with `payments_page`, `seed_invoice_metadata` and
-  `caches_invoice_metadata`), `LightningView`, `Hub`, `Lightning`, `Poll`;
-  test-only `Lightning::history_db` and `Lightning::hub_weak` for teardown interleavings and
-  idle-task release checks.
+  `caches_invoice_metadata`), `LightningView`, `Hub`, `Lightning`, `Poll`,
+  `ClosedChannel.private`; test-only `Lightning::history_db` and `Lightning::hub_weak` for
+  teardown interleavings and idle-task release checks.
 - `kind.rs` — the neutral node-kind / credential seam (D62): `NodeKind` (`lnd`, `cln`; the
   config's kind), `Call`, `Allowed` (what a credential allows, with its kind's own names and
   error words), `AccountsError`; the kind's match picks the credential check, the poll task and
@@ -160,7 +160,8 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `next_spend.rs` — `assess` → `Assessment`, `NextSpendIndex`, `load`, `save`.
 - `provenance.rs` — `history` (a worklist over the arena, D58) → `CoinHistory`, `Step`
   (`parents`, `end`), `largest_first`, `parse_coin`.
-- `lightning.rs` — `NodeFacts`, `node_findings`, `coin_notes`, `report`.
+- `lightning.rs` — `NodeFacts`, `NodeFindingKind`, `NodeFindingKind::tag`, `UnavailableFinding`,
+  `ChannelCounts`, `node_findings`, `coin_notes`, `report`.
 - Tests: `privacy/tests.rs` (the heuristics), `coin_tests.rs`, `report_tests.rs`,
   `provenance_tests.rs`, `fingerprint_tests.rs`, `lightning_tests.rs`, `next_spend_tests.rs`,
   `graph/tests.rs`.

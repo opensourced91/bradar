@@ -589,3 +589,15 @@ round for genuinely new invoices (one per new invoice, bounded by the 5-page cat
 plus at most one reread page reaching past the last new one); a new task decodes only invoices
 that are not stored yet. An ordinary node with 1–10 invoices a day decodes 1–10 requests a day
 (each ≤ 64 KiB string and a few KB response).
+
+**2026-12-22 — D50 on Core Lightning: closed-list publicity, stored hints, unavailable findings.**
+For §6, `listclosedchannels`'s `private` records publicity on closed channels too. Core
+Lightning's D50 invoice-hint count comes from the stored invoices' `route_hints`, the same as
+LND (filled when §3's invoice history decodes each invoice); when the live invoices read is
+unavailable and stored hints don't produce a finding, `ln_invoice_hints` is reported unavailable
+with its reason. A D50 finding whose source is missing or not allowed is listed as unavailable,
+never silently dropped as "nothing found" and never shown together with a finding from stored
+data; Core Lightning's unknown Taproot type leaves the Taproot count out rather than reporting
+zero. Chain-move facts are pruned only once the stream is caught up, so a follow-up sweep split
+across pages or calls and out-of-order heights stays linked. These add no new credential
+permission and no schema change.

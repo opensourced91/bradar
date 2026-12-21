@@ -275,6 +275,69 @@ fn fact_spread_is_set_based_and_uses_the_channel_point_index() {
     assert!(plan.contains("idx_ln_channel_txs_node_point"), "{plan}");
 }
 
+/// D50/D62 §6: Core Lightning's closed-channel list says `private`, so a channel never seen
+/// open still records its publicity on its funding, close and sweep rows; `None` (LND) stays
+/// unknown and never clears a value learnt while open.
+#[test]
+fn a_closed_channel_that_says_private_records_its_publicity() {
+    let (_p, mut conn) = open_db("closed_publicity");
+    let node = peer(0x11);
+    let closed = vec![
+        ClosedChannel {
+            remote_pubkey: peer(0xa1),
+            channel_point: format!("{}:0", id(1)),
+            capacity: 1_000,
+            closing_txid: Some(id(2)),
+            sweeps: vec![id(3)],
+            private: Some(true),
+            ..ClosedChannel::default()
+        },
+        ClosedChannel {
+            remote_pubkey: peer(0xa2),
+            channel_point: format!("{}:0", id(4)),
+            capacity: 2_000,
+            closing_txid: Some(id(5)),
+            private: Some(false),
+            ..ClosedChannel::default()
+        },
+        ClosedChannel {
+            remote_pubkey: peer(0xa3),
+            channel_point: format!("{}:0", id(6)),
+            capacity: 3_000,
+            closing_txid: Some(id(7)),
+            private: None,
+            ..ClosedChannel::default()
+        },
+    ];
+    let rows = from_node(None, None, Some(&closed));
+    let got: Vec<_> = rows
+        .iter()
+        .map(|r| (r.txid.clone(), r.role, r.public))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (id(1), Role::Open, Some(false)),
+            (id(2), Role::Close, Some(false)),
+            (id(3), Role::Sweep, Some(false)),
+            (id(4), Role::Open, Some(true)),
+            (id(5), Role::Close, Some(true)),
+            (id(6), Role::Open, None),
+            (id(7), Role::Close, None),
+        ]
+    );
+    store(&mut conn, &node, &rows).unwrap();
+    let ix = index(&conn).unwrap();
+    assert_eq!(
+        (
+            ix.public(&format!("{}:0", id(1))),
+            ix.public(&format!("{}:0", id(4)))
+        ),
+        (Some(false), Some(true))
+    );
+    assert_eq!(ix.public(&format!("{}:0", id(6))), None);
+}
+
 #[test]
 fn outpoints_are_checked() {
     assert_eq!(

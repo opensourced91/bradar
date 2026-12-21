@@ -751,6 +751,27 @@
       `<p class="adv-title">${esc(k.title(a))}</p><p class="adv-d">${k.text(a)}</p>` +
       `${chips.length ? `<span class="chips">${chips.map(chipHTML).join("")}</span>` : ""}</div></div></li>`;
   }
+  // "Your Lightning node" (pure over S): only with a node.
+  const LN_FINDING_NAMES = {
+    ln_clearnet_address: "announced addresses",
+    ln_hybrid: "announced addresses",
+    ln_leaf_node: "the open channels",
+    ln_invoice_hints: "invoice route hints",
+    ln_kyc_link: "KYC-funded public channels",
+  };
+  // Findings that couldn't be checked, with why: never shown as "nothing to see" (D62).
+  // Kinds that share a name (clearnet and hybrid are both announced addresses) print once.
+  function lnUnavailableHTML(L) {
+    const seen = new Set(), items = [];
+    for (const u of asList(L.unavailable)) {
+      if (!u || !hasOwn(LN_FINDING_NAMES, u.kind) || typeof u.reason !== "string" || !u.reason) continue;
+      const name = LN_FINDING_NAMES[u.kind];
+      if (seen.has(name)) continue;
+      seen.add(name);
+      items.push(`${name} — ${esc(u.reason)}`);
+    }
+    return items.length ? `<p class="note">Not checked: ${items.join("; ")}</p>` : "";
+  }
   // The node's addresses and channels in one line (pure): kinds and counts only, never an address.
   function lnFactsText(L) {
     const parts = [];
@@ -762,21 +783,24 @@
     }
     const c = L.channels;
     if (c && typeof c === "object") {
-      parts.push(`Open channels: ${fmtNum(c.public)} public · ${fmtNum(c.private)} private · ${fmtNum(c.taproot)} Taproot.`);
+      const open = `Open channels: ${fmtNum(c.public)} public · ${fmtNum(c.private)} private`;
+      if (c.taproot == null) parts.push(`${open}. Your node does not report whether its channels are Taproot.`);
+      else parts.push(`${open} · ${fmtNum(c.taproot)} Taproot.`);
     }
     return parts;
   }
-  // "Your Lightning node" (pure over S): only with a node.
   function lnPrivacyHTML(L, all) {
     if (!L || typeof L !== "object") return "";
     const findings = asList(L.findings).map(lnFindingHTML).filter(Boolean);
     const advice = asList(L.advice).map(a => lnAdviceHTML(a, all)).filter(Boolean);
     const facts = lnFactsText(L).map(t => `<p class="stat-line">${esc(t)}</p>`).join("");
+    const notChecked = lnUnavailableHTML(L);
     const unchecked = Number(L.invoices_unchecked) || 0;
     return `<section aria-labelledby="h-pv-ln"><h2 id="h-pv-ln">Your Lightning node</h2>
       <p class="hint">What someone watching the Lightning network or the chain could learn about your node — worked out on this device from what your node already shares with this app.</p>
       ${facts}
-      ${findings.length ? `<ul class="pv-list">${findings.join("")}</ul>` : `<p class="msg">Nothing an observer could learn about your node stands out.</p>`}
+      ${findings.length ? `<ul class="pv-list">${findings.join("")}</ul>` : (notChecked ? "" : `<p class="msg">Nothing an observer could learn about your node stands out.</p>`)}
+      ${notChecked}
       ${unchecked ? `<p class="note">${esc(lnPlural(unchecked, "older invoice"))} ${unchecked === 1 ? "hasn't" : "haven't"} been checked for route hints yet. <b>Rescan from scratch</b> (Settings → Data) fetches ${unchecked === 1 ? "it" : "them"} again.</p>` : ""}
       ${advice.length ? `<h3>What you can do</h3><ol class="pv-list advice">${advice.join("")}</ol>` : ""}</section>`;
   }

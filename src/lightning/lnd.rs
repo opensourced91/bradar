@@ -933,6 +933,7 @@ impl LightningNode for Lnd {
                     sweeps.dedup();
                     sweeps
                 },
+                private: None, // LND's closed-channel list says neither (D50)
             })
             .collect();
         closed.sort_by_key(|c| std::cmp::Reverse(c.close_height)); // newest first

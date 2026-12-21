@@ -167,17 +167,21 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   pending list and adds nothing to the balance until the funding point is known, so the Opening
   totals are the listed opening channels' sides. The field table is D62 §3. No peer alias is
   fetched (empty), `taproot` is `None`, and a closed channel's `time_locked` is 0 (D62's
-  amendment: Core Lightning writes `delayed_to_us` only once spent).
+  amendment: Core Lightning writes `delayed_to_us` only once spent). Closed channels carry
+  `listclosedchannels`' `private`, so publicity is recorded even for a channel never seen open;
+  `ClosedChannel.private` is `None` for LND (its closed list says neither).
 - **Chain moves.** `listchainmoves` is read forwards (`start = offset + 1`, inclusive;
   `limit = PAGE_MAX`), at most `CHAIN_MOVE_PAGES` pages per snapshot call, keeping only the
   `channel_close` move per channel account and the sweep-tag moves (`to_wallet`, `htlc_timeout`,
   `htlc_fulfill`, `penalty`) keyed by their spent utxo; unrelated `wallet` / `external` events
-  are dropped. The cursor (`seen`, the highest created index processed) stays in the client for
-  the poll task's life, so each later call asks only for newer moves. Every closed channel is
-  listed from `listclosedchannels`; when its `channel_close` move is missing, its close height
-  and closing txid are unknown and it sorts last. The move gives its close height and closing
-  txid, and sweeps: a direct sweep of a close output, plus one more step only from an
-  `htlc_timeout` / `htlc_fulfill` transaction (D62's amendment).
+  and unknown tags are dropped at once, never stored or logged. The cursor (`seen`, the highest
+  created index processed) stays in the client for the poll task's life, so each later call asks
+  only for newer moves; the link needs nothing from block heights or page order, and unneeded
+  spends are pruned only once the stream is caught up, so a link spanning pages or calls survives.
+  Every closed channel is listed from `listclosedchannels`; when its `channel_close` move is
+  missing, its close height and closing txid are unknown and it sorts last. The move gives its
+  close height and closing txid, and sweeps: a direct sweep of a close output, plus one more step
+  only from an `htlc_timeout` / `htlc_fulfill` transaction (D62's amendment).
 - **Close cause.** `listclosedchannels`'s `close_cause` is a reason, not a close type (D62's
   amendment): `user` → `CLOSED_BY_YOU`, `remote` → `CLOSED_BY_PEER`, `protocol` →
   `CLOSED_AFTER_PROTOCOL_ERROR`, `onchain` → `CLOSED_ONCHAIN`, and `local` / `unknown` / anything
@@ -526,7 +530,12 @@ sequenceDiagram
 - **Filled from what the poll already reads**: `lightning::channels::from_node` over this round's
   `ListChannels` (channel point → *open*), `PendingChannels` (*open*; `closing_txid` of waiting
   and force closes → *close*) and `ClosedChannels` (*open*; `closing_tx_hash` → *close*;
-  `resolutions[].sweep_txid` → *sweep*). Checked (txid 64 hex, `txid:vout`, peer 66 hex,
+  `resolutions[].sweep_txid` → *sweep*). For Core Lightning the same function takes the channel
+  lists mapped from D62 §3/§6: funding points → *open*; actual close txids from the
+  `listchainmoves` `channel_close` move → *close*; a direct sweep plus one follow-up from an
+  HTLC transaction (`htlc_timeout` / `htlc_fulfill`) → *sweep*; `listclosedchannels`' `private`
+  → publicity. Unknown chain-move tags are not guessed and unrelated `wallet` / `external`
+  events are dropped (never stored or logged). Checked (txid 64 hex, `txid:vout`, peer 66 hex,
   capacity ≤ 21 M BTC) or left out; `bind_node` then `store` (upsert) through the write gate,
   before `history::sync` — also with a credential that reads no payments.
 - **Activity** (`transactions::channel_of` → `lightning::channels::tag_of`): a tx's own row (open,
@@ -554,10 +563,10 @@ and no new request**: everything comes from what the poll already reads and the 
 ```mermaid
 flowchart LR
   GI["GetInfo uris"] -- "AddressKind::of_uri<br/>(std::net, D29's onion rule)" --> AC["AddressCounts<br/>(kinds only, in the view)"]
-  LC["ListChannels / PendingChannels<br/>private · commitment_type"] -- "from_node → store (learn, spread)" --> CT[("ln_channel_txs<br/>public · taproot (v13)")]
-  LI["ListInvoices route_hints"] -- "count" --> IV[("ln_invoices.route_hints (v13)")]
+  LC["ListChannels / PendingChannels<br/>private · commitment_type<br/>CLN listclosedchannels private"] -- "from_node → store (learn, spread)" --> CT[("ln_channel_txs<br/>public · taproot (v13)")]
+  LI["ListInvoices route_hints<br/>(LND and stored CLN invoices)"] -- "count" --> IV[("ln_invoices.route_hints (v13)")]
   AC & CT & IV --> F["history::lightning_facts<br/>(+ funding txs' owned inputs → origins)"]
-  F --> NF["node_findings · advice"]
+  F --> NF["node_findings · unavailable · advice"]
   CT --> CN["coin_notes → merged into each coin's notes<br/>(Coins, groups, a coin's history)"]
   NF --> R["GET /api/privacy · lightning"]
   NF --> C["GET /api/lightning · privacy_findings"]
@@ -592,3 +601,17 @@ Bounded: the report path reads the channel index (a few rows per channel), one p
 node's invoices and one indexed input query per funding tx; `GET /api/lightning` does the same
 without the history, so its count never scans the history. Only kinds and counts of the node's
 addresses ever leave the node client: the uris themselves are dropped as they are parsed.
+
+**Core Lightning's missing or unknown sources.** `ln_clearnet_address`, `ln_hybrid`,
+`ln_leaf_node`, `ln_invoice_hints` and `ln_kyc_link` all map from the CLN facts above
+(announced-address counts, open-channel `private`, the stored invoices' `route_hints`, and
+publicity on closed channels too). `Channel.taproot` stays `None` (CLN's `channel_type` has no
+Taproot marker), so a close's classic-or-Taproot note uses D50's chain-first P2WSH / P2TR rule
+and a coin whose script type is unknown says nothing; `ChannelCounts.taproot` is `None` instead
+of `0` (the page says the node doesn't report it), never "unsupported" or definitely classic. If
+a source is missing (a call the rune doesn't allow, a failed read, or before the node first
+answers), `lightning_facts` records the finding in `NodeFacts.unavailable` with the reason;
+`LightningReport.unavailable` sends it to the page, which lists *Not checked* once per finding
+name instead of saying nothing stands out. A finding sourced from stored data (invoice hints,
+KYC link) is never also listed as unavailable, and a finding with no data is never emitted as
+"fine".

@@ -833,4 +833,39 @@ fn the_facts_come_from_the_store_with_each_origin_source() {
     let early = history::lightning_facts(&conn, &view, &cfg, &labels, &channels).unwrap();
     assert_eq!((early.announced, early.channels), (None, None));
     assert_eq!(early.fundings.len(), 5);
+
+    // With a node configured but not answered yet, the findings stored data supports (invoice
+    // hints, KYC link) are shown and never also listed as Not checked; the node-only ones are.
+    cfg.lightning = Some(crate::wallet::config::LightningConfig {
+        kind: crate::lightning::NodeKind::Lnd,
+        onion: crate::testing::fake_electrum::FAKE_ONION.into(),
+        port: 8080,
+        macaroon: zeroize::Zeroizing::new(String::new()),
+        rune: None,
+        cert: None,
+    });
+    view.unavailable.push(crate::lightning::Unavailable {
+        feature: "invoices",
+        reason: "Your macaroon doesn't allow ListInvoices, so your invoices aren't shown.".into(),
+    });
+    let waiting = history::lightning_facts(&conn, &view, &cfg, &labels, &channels).unwrap();
+    let shown: Vec<&str> = node_findings(&waiting)
+        .iter()
+        .map(|f| f.kind.tag())
+        .collect();
+    assert!(
+        shown.contains(&"ln_invoice_hints") && shown.contains(&"ln_kyc_link"),
+        "{shown:?}"
+    );
+    let not_checked: Vec<&str> = waiting.unavailable.iter().map(|u| u.kind).collect();
+    assert!(
+        !not_checked.contains(&"ln_invoice_hints") && !not_checked.contains(&"ln_kyc_link"),
+        "{not_checked:?}"
+    );
+    assert!(
+        not_checked.contains(&"ln_clearnet_address")
+            && not_checked.contains(&"ln_hybrid")
+            && not_checked.contains(&"ln_leaf_node"),
+        "{not_checked:?}"
+    );
 }

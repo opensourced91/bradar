@@ -235,6 +235,10 @@ pub struct ClosedChannel {
     /// The transactions that swept this channel's outputs back to your wallet, when the node names
     /// them (D48).
     pub sweeps: Vec<String>,
+    /// Not announced to the network; `None` when the node's closed-channel list doesn't say
+    /// (LND, D50) and Core Lightning's list does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private: Option<bool>,
 }
 
 /// The channel totals, in sats.
