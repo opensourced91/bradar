@@ -1,9 +1,11 @@
 #!/bin/sh
 # Rebuild every screenshot in docs/images/ from the REAL app, run against the in-process fake
-# Electrum node (examples/fake_electrum) and the fake LND (examples/fake_lnd, reached through
-# the fake node's proxy) — public BIP84 test-vector keys and made-up channels only, no Tor, no
-# node. The fake LND lists made-up payments and invoices (its demo ledger), and announces a
-# made-up onion and a documentation-range IP (203.0.113.7) — the page shows only their kinds.
+# Electrum node (examples/fake_electrum), the fake LND (examples/fake_lnd) and the fake Core
+# Lightning node (examples/fake_cln), reached through the fakes' proxy — public BIP84 test-vector
+# keys and made-up channels only, no Tor, no node. The fake LND lists made-up payments and
+# invoices (its demo ledger), and announces a made-up onion and a documentation-range IP
+# (203.0.113.7) — the page shows only their kinds; the Lightning tab itself is captured with a
+# Core Lightning node (the fake CLN), then the fake LND is put back for the LND-backed shots.
 #
 #   tools/screenshots.sh              # macOS only (WKWebView via JXA, sips)
 #   SHOTS_OUT=tmp/shots-try tools/screenshots.sh   # install into a scratch folder instead
@@ -26,15 +28,15 @@
 #
 # Safety: everything runs in a fresh scratch folder the script creates under the repo's
 # git-ignored tmp/ (tmp/shots.XXXXXX — never /tmp or $TMPDIR, which a reboot empties; the app's
-# --data-dir is inside it), on fixed loopback ports 47610 (app), 47611 (fake Electrum) and 47612
-# (fake LND). APP_PORT may be set only to 47610; any other value is refused, so the Settings pages
+# --data-dir is inside it), on fixed loopback ports 47610 (app), 47611 (fake Electrum), 47612
+# (fake LND) and 47613 (fake CLN). APP_PORT may be set only to 47610; any other value is refused, so the Settings pages
 # and their images are identical on every run. The fixed ports mean two captures cannot run at
 # once, so after their builds (which run in parallel) they queue on one lock shared by every
 # worktree: <main checkout>/tmp/screenshots.lock, the tmp/ beside the git common dir. A waiting
 # run prints the holder's PID and worktree, then waits up to SHOTS_LOCK_WAIT seconds (default
 # 1800) before stopping and naming the holder. A lock whose PID is not a running screenshots.sh is
 # stale and is taken over, as is one with no PID file that is older than the wait limit. Once the
-# lock is held, an occupied canonical port still fails at once: something else is on the trio.
+# lock is held, an occupied canonical port still fails at once: something else is on the ports.
 # The script refuses port 3000 or a scratch path that is not that fresh folder once resolved, so it
 # can never touch your real vault or a running copy of the app.
 # It stops everything it started and deletes the scratch folder on exit, however it exits, and
@@ -49,6 +51,7 @@ case $TARGET in /*) ;; *) TARGET="$ROOT/$TARGET";; esac
 APP_PORT=${APP_PORT:-47610}
 FAKE_PORT=$((APP_PORT + 1))
 LND_PORT=$((APP_PORT + 2))
+CLN_PORT=$((APP_PORT + 3))
 # Above the largest clock-only residual (6,201 pixels) in the final two-run comparisons, with 29% headroom.
 # SHOTS_FORCE installs an intentional change smaller than this; a dimension change always installs.
 PIXEL_TOLERANCE=8000
@@ -75,7 +78,7 @@ for tool in jq sips osascript curl lsof python3; do command -v "$tool" >/dev/nul
 case $APP_PORT in *[!0-9]*|'') die "APP_PORT must be a number";; esac
 [ "$APP_PORT" -ge 1024 ] && [ "$LND_PORT" -le 65535 ] || die "APP_PORT must be 1024-65533"
 [ "$APP_PORT" = 47610 ] || die "APP_PORT must be 47610: screenshots use fixed ports so their images do not depend on the runner"
-for p in "$APP_PORT" "$FAKE_PORT" "$LND_PORT"; do
+for p in "$APP_PORT" "$FAKE_PORT" "$LND_PORT" "$CLN_PORT"; do
   [ "$p" != 3000 ] || die "refusing port 3000 (the default app port)"
 done
 
@@ -89,7 +92,7 @@ LOCK="$MAIN/tmp/screenshots.lock"
 
 # The scratch folder: always a NEW folder under the repo's tmp/ — never the default data dir.
 # tmp/ is resolved (pwd -P) and must be the repo's own, not a symlink to somewhere else.
-APP_PID= FAKE_PID= LND_PID= SCRATCH= SHOTS_ROOT= LOCKED= TOOK_PORTS=
+APP_PID= FAKE_PID= LND_PID= CLN_PID= SCRATCH= SHOTS_ROOT= LOCKED= TOOK_PORTS=
 release_lock() {
   [ -n "$LOCKED" ] || return 0
   if [ "$(cat "$LOCK/pid" 2>/dev/null || true)" = "$$" ]; then
@@ -100,11 +103,11 @@ release_lock() {
 cleanup() {
   status=$?
   exec 3>&- 2>/dev/null || true
-  for pid in $APP_PID $FAKE_PID $LND_PID; do kill "$pid" 2>/dev/null || true; done
-  for pid in $APP_PID $FAKE_PID $LND_PID; do wait "$pid" 2>/dev/null || true; done
+  for pid in $APP_PID $FAKE_PID $LND_PID $CLN_PID; do kill "$pid" 2>/dev/null || true; done
+  for pid in $APP_PID $FAKE_PID $LND_PID $CLN_PID; do wait "$pid" 2>/dev/null || true; done
   case $SCRATCH in "$SHOTS_ROOT"/shots.??????) rm -rf "$SCRATCH";; esac # only the folder it made
-  if [ -n "$TOOK_PORTS" ]; then # a run that never took the trio must not blame another capture's ports
-    for p in "$APP_PORT" "$FAKE_PORT" "$LND_PORT"; do
+  if [ -n "$TOOK_PORTS" ]; then # a run that never took the ports must not blame another capture's ports
+    for p in "$APP_PORT" "$FAKE_PORT" "$LND_PORT" "$CLN_PORT"; do
       if lsof -nP -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1; then echo "screenshots: port $p still listening!" >&2; status=1; fi
     done
   fi
@@ -210,11 +213,11 @@ acquire_lock() {
 echo "== build"
 export CARGO_TARGET_DIR="$TARGET" # build where the binaries are run from
 (cd "$ROOT" && cargo build --release --quiet && cargo build --release --quiet --example fake_electrum \
-  && cargo build --release --quiet --example fake_lnd)
+  && cargo build --release --quiet --example fake_lnd && cargo build --release --quiet --example fake_cln)
 
 # Builds run in parallel; the lock queues only the part that uses the canonical ports.
 acquire_lock
-for p in "$APP_PORT" "$FAKE_PORT" "$LND_PORT"; do
+for p in "$APP_PORT" "$FAKE_PORT" "$LND_PORT" "$CLN_PORT"; do
   if lsof -nP -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1; then die "port $p is already in use"; fi
 done
 TOOK_PORTS=1
@@ -593,13 +596,6 @@ cat >"$SCRATCH/plan-lightning.json" <<EOF
   {"shot": "overview-total-lightning", "clip": ".hero", "pad": 8},
   {"js": "\$('ln-overview').scrollIntoView()", "wait": 0.5},
   {"shot": "overview-lightning", "clip": "#ln-overview", "pad": 8},
-  {"js": "location.hash = '#lightning'", "wait": 1.5},
-  {"until": "!!document.querySelector('#ln-body .ln-pay-link')", "timeout": 30, "wait": 0.5},
-  {"js": "document.querySelector('#ln-body .ln-closed').open = true", "wait": 0.5},
-  {"shot": "lightning", "height": "full"},
-  {"js": "click(\$('hide-toggle'))", "wait": 1},
-  {"shot": "lightning-hidden", "height": 900},
-  {"js": "click(\$('hide-toggle'))", "wait": 0.5},
   {"js": "location.hash = '#activity?source=lightning'", "wait": 2},
   {"until": "!!document.querySelector('#tx-list .ln-tx') && !\$('act-source').hidden", "timeout": 30, "wait": 0.5},
   {"js": "click(\$('tx-failed-btn'))", "wait": 1.5},
@@ -646,6 +642,59 @@ cat >"$SCRATCH/plan-lightning.json" <<EOF
   {"shot": "receive-node-wallet", "height": "full"} ]
 EOF
 capture "$SCRATCH/plan-lightning.json"
+
+echo "== Lightning tab with a Core Lightning node: the fake CLN, connected in Settings → Node"
+"$TARGET/release/examples/fake_cln" "$CLN_PORT" >"$SCRATCH/cln.log" 2>&1 &
+CLN_PID=$!
+wait_for "$SCRATCH/cln.log" "^ready"
+fake forward 3010 "127.0.0.1:$CLN_PORT"     # the tor_proxy also reaches the fake CLN on its port
+RUNE=$(awk '$1 == "rune" {print $3}' "$SCRATCH/cln.log")
+[ -n "$RUNE" ] || die "the fake CLN printed no rune"
+code=$(curl -s -o "$SCRATCH/unlock.out" -w '%{http_code}' -c "$SCRATCH/jar" -H "Origin: $BASE" \
+  --data-urlencode "passphrase=$PASS" "$BASE/unlock")
+[ "$code" = 200 ] || die "unlock for the Core Lightning scenario: HTTP $code $(cat "$SCRATCH/unlock.out")"
+KEY=$(jq -r .key "$SCRATCH/unlock.out")
+CONFIG=$(get "/api/config")
+post /config "$(printf "%s" "$CONFIG" | jq --arg p "$PASS" --arg rune "$RUNE" --arg onion "$ONION" \
+  '{passphrase:$p, wallets:[.wallets[] | {name, descriptor, origin, source, chain}], tor_proxy, electrum_onion,
+    electrum_port, gap_limit, auto_lock_minutes, dust_threshold_sats, check_next_spends,
+    lightning:{kind:"cln", onion:$onion, port:3010, rune:$rune}}')" >/dev/null
+i=0
+until [ "$(get "/api/lightning" | jq -r .state)" = connected ]; do
+  i=$((i + 1)); [ $i -le 150 ] || die "the app never connected to the fake CLN"; sleep 0.2
+done
+post /logout '{}' >/dev/null || true
+
+cat >"$SCRATCH/plan-lightning-cln.json" <<EOF
+[ {"load": "$BASE/", "wait": 1},
+  {"js": "document.getElementById('pass').value = '$PASS'; document.getElementById('unlock-form').requestSubmit();", "wait": 3},
+  {"until": "$ready", "timeout": 60, "wait": 1},
+  {"js": "location.hash = '#lightning'", "wait": 1.5},
+  {"until": "!!document.querySelector('#ln-body .ln-closed') && \$('ln-body').textContent.includes('approximate')", "timeout": 30, "wait": 0.5},
+  {"js": "document.querySelector('#ln-body .ln-closed').open = true", "wait": 0.5},
+  {"shot": "lightning", "height": "full"},
+  {"js": "click(\$('hide-toggle'))", "wait": 1},
+  {"shot": "lightning-hidden", "height": 900},
+  {"js": "click(\$('hide-toggle'))", "wait": 0.5} ]
+EOF
+capture "$SCRATCH/plan-lightning-cln.json"
+
+# Put the fake LND back for the scenarios after this: their error and privacy shots expect it.
+code=$(curl -s -o "$SCRATCH/unlock.out" -w '%{http_code}' -c "$SCRATCH/jar" -H "Origin: $BASE" \
+  --data-urlencode "passphrase=$PASS" "$BASE/unlock")
+[ "$code" = 200 ] || die "unlock to restore the LND node: HTTP $code $(cat "$SCRATCH/unlock.out")"
+KEY=$(jq -r .key "$SCRATCH/unlock.out")
+CONFIG=$(get "/api/config")
+post /config "$(printf "%s" "$CONFIG" | jq --arg p "$PASS" --arg mac "$MAC" --arg onion "$ONION" \
+  '{passphrase:$p, wallets:[.wallets[] | {name, descriptor, origin, source, chain}], tor_proxy, electrum_onion,
+    electrum_port, gap_limit, auto_lock_minutes, dust_threshold_sats, check_next_spends,
+    lightning:{kind:"lnd", onion:$onion, port:8080, macaroon:$mac}}')" >/dev/null
+i=0
+until [ "$(get "/api/lightning" | jq -r .state)" = connected ]; do
+  i=$((i + 1)); [ $i -le 150 ] || die "the app never reconnected to the fake LND"; sleep 0.2
+done
+post /logout '{}' >/dev/null || true
+kill "$CLN_PID" 2>/dev/null || true; wait "$CLN_PID" 2>/dev/null || true; CLN_PID=
 
 echo "== what published chain analysis adds: an exchange's payout, oldest coins first at 10 sat/vB, close in time, change found by its next spend"
 code=$(curl -s -o "$SCRATCH/unlock.out" -w '%{http_code}' -c "$SCRATCH/jar" -H "Origin: $BASE" \

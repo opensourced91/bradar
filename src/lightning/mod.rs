@@ -35,11 +35,13 @@
 //!   that same lock, so the running commit precedes the purge. Lock or session replacement may
 //!   return while that one step finishes, but no later step starts and its DB/hub clones die with it.
 //!
-//! Files: `accounts`, `history`, `kind`, `lnd`, `macaroon`, `tls` (above); `store` — payments
-//! and invoices in `history.db`; `channels` — your channels' on-chain transactions (D48).
+//! Files: `accounts`, `history`, `kind`, `lnd`, `macaroon`, `rune`, `tls`, `transport` (above);
+//! `cln` — the Core Lightning client (D62); `store` — payments and invoices in `history.db`;
+//! `channels` — your channels' on-chain transactions (D48).
 
 pub mod accounts;
 pub mod channels;
+pub mod cln;
 pub mod history;
 pub mod kind;
 pub mod lnd;
@@ -47,6 +49,7 @@ pub mod macaroon;
 pub mod rune;
 pub mod store;
 pub mod tls;
+pub mod transport;
 
 pub use kind::{AccountsError, Allowed, Call, NodeKind};
 
@@ -172,12 +175,21 @@ pub struct Channel {
 }
 
 /// A channel being opened or closed.
+///
+/// `ChannelBalance` excludes `kind: "unknown"` (a Core Lightning state a later release added,
+/// D62 §5): the node still has the channel, but since the app doesn't know what the state
+/// means it stays out of the open channels and the balance sums.
 #[derive(Serialize, Clone, Debug, PartialEq, Default)]
 pub struct PendingChannel {
-    /// "opening", "closing" (cooperative, waiting for its transaction to confirm) or
-    /// "force_closing" (funds time-locked until maturity).
+    /// "opening", "closing" (cooperative, waiting for its transaction to confirm),
+    /// "force_closing" (funds time-locked until maturity), or "unknown" (the node's state
+    /// isn't known to this app; `state` carries its name).
     pub kind: &'static str,
+    /// The node's own state name when `kind` is `"unknown"` (D62 §5); `None` otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
     pub remote_pubkey: String,
+    /// The funding outpoint, or empty while a Core Lightning open has no funding point yet.
     pub channel_point: String,
     pub capacity: u64,
     pub local: u64,
@@ -186,6 +198,9 @@ pub struct PendingChannel {
     pub limbo: u64,
     /// Force-closing: blocks until your funds can be swept; `None` otherwise.
     pub blocks_til_maturity: Option<i32>,
+    /// The locked amount (`limbo`) is approximate — fees and pending HTLCs aren't counted
+    /// (Core Lightning's `to_us_msat`); `false` for LND's exact balance (D62).
+    pub approximate: bool,
     /// Closing: the closing transaction's id, when the node names it (D48: tagged in Activity).
     pub closing_txid: Option<String>,
     /// Not announced to the network; `None` when the node doesn't say (D50).
@@ -210,7 +225,9 @@ pub struct ClosedChannel {
     /// What came back to you on-chain.
     pub settled: u64,
     pub time_locked: u64,
-    pub close_height: u32,
+    /// Block height the close confirmed at; `None` when the node doesn't know (a Core Lightning
+    /// close with no recorded `channel_close` move, D62).
+    pub close_height: Option<u32>,
     /// The node's close type, e.g. "COOPERATIVE_CLOSE", "LOCAL_FORCE_CLOSE".
     pub close_type: String,
     /// The closing transaction's id (D48), when the node names one.

@@ -8,11 +8,11 @@ Read-only access to **your own Lightning node**, over Tor: the node, its channel
 balances — and your payments and invoices ([Lightning payments](#lightning-payments-d46)). The app
 never sends, pays, opens or closes anything. Which node implementation runs comes from the
 config's `kind` (D62, `lightning/kind.rs::NodeKind`): `lnd` is the implementation in `lnd.rs` and
-`macaroon.rs`, `cln` is Core Lightning with its rune credential checked in `rune.rs`, and
-everything outside those files uses the neutral seam. The channel and balance
-snapshot lives in memory; the node's settings are in the vault, and its payments, invoices and
-channel transactions are stored encrypted in `history.db` (payments and invoices v10, memo index
-v11, channel transactions v12).
+`macaroon.rs`, `cln` is Core Lightning (`cln.rs`) with its rune credential checked in `rune.rs`,
+and everything outside those files uses the neutral seam. The channel and balance
+snapshot lives in memory; the node's settings are in the vault; LND's payments and invoices and
+the channel transactions are stored encrypted in `history.db` (payments and invoices v10, memo
+index v11, channel transactions v12).
 
 ```mermaid
 flowchart LR
@@ -25,10 +25,10 @@ flowchart LR
   P -- "update(generation, …)" --> H
   H -- "watch&lt;u64&gt;" --> E["GET /api/events<br/>event: lightning"]
   H -- "view()" --> A["GET /api/lightning"]
-  P -- "info · balance · channels ·<br/>pending · closed" --> L["node for the config's kind<br/>(kind.rs → lnd.rs)"]
+  P -- "info · balance · channels ·<br/>pending · closed" --> L["node for the config's kind<br/>(kind.rs → lnd.rs / cln.rs)"]
   L -- "spawn_blocking: SOCKS5 by name" --> T["Tor proxy"]
-  L -- "tokio-rustls (tls.rs) → hyper http1 GET<br/>Grpc-Metadata-macaroon" --> T
-  T ==> N["Your LND REST<br/>v3 .onion"]
+  L -- "transport.rs: tokio-rustls (tls.rs) → hyper http1<br/>LND: GET + Grpc-Metadata-macaroon<br/>CLN: POST /v1/&lt;method&gt; + rune" --> T
+  T ==> N["Your LND REST or Core Lightning clnrest<br/>v3 .onion"]
 ```
 
 ### The neutral seams (D62)
@@ -42,10 +42,10 @@ flowchart LR
   (`Info`, `Channels`, `PendingChannels`, `ClosedChannels`, `Balance`, `Payments`, `Invoices`,
   `Accounts`); `Allowed` is what a checked credential allows, carrying its kind so the call names
   and error words (`credential_noun`, `call_label`, `renew_hint`) are the kind's own. LND's
-  `Lnd` type and macaroon format stay in `lnd.rs` and `macaroon.rs`; Core Lightning's rune check
-  stays in `rune.rs`. There is no generic multi-node abstraction: one node is configured at a
-  time, and each seam is a match on the kind. The config holds exactly one credential, the
-  selected kind's (`LightningConfig`).
+  `Lnd` type and macaroon format stay in `lnd.rs` and `macaroon.rs`; Core Lightning's `Cln` type
+  is in `cln.rs` and its rune check stays in `rune.rs`. There is no generic multi-node
+  abstraction: one node is configured at a time, and each seam is a match on the kind. The config
+  holds exactly one credential, the selected kind's (`LightningConfig`).
 - **Graph sync is optional.** `NodeInfo::synced_to_graph` is `Option<bool>`: `None` means the node
   has no such state, never invented as `true`.
 - **History per backend.** `LightningNode::history_mode()` returns a `HistoryMode`:
@@ -55,7 +55,7 @@ flowchart LR
   `cancel_absent`.
 - **Neutral shared wording.** `mod.rs`, `history.rs`, `tls.rs` and the routes speak of the
   credential, a call, an index and the node; the per-kind seam supplies LND's own names and words
-  (TLS included: `lnd.rs::PIN_MISMATCH`), so its messages stay the same.
+  (TLS included: `lnd.rs::PIN_MISMATCH`, `cln.rs::PIN_MISMATCH`), so its messages stay the same.
 
 ### The credential check (LND)
 
@@ -106,7 +106,7 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
 
 ### Transport and TLS
 
-- **Path.** `Lnd::connect`: TCP to the Tor proxy + SOCKS5 `CONNECT <onion>:<port>` by name
+- **Path.** `transport.rs::Transport::connect`: TCP to the Tor proxy + SOCKS5 `CONNECT <onion>:<port>` by name
   (`chain/socks5.rs`, blocking — on the blocking pool, with a 10 s proxy-connect limit) →
   `set_nonblocking` → `tokio::net::TcpStream::from_std` → `tokio_rustls::TlsConnector` → hyper 1
   `client::conn::http1::handshake` (its connection future driven by a spawned task, aborted
@@ -114,31 +114,81 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   TLS and HTTP setup: `DeadlineStream` gives each blocking read/write the smaller of its 60 s
   per-operation limit and the time left, so the blocking pool's work ends at the deadline even
   when the async caller has gone away; the async TLS and HTTP handshakes use the same deadline.
-- **Requests.** `GET` of an `Endpoint` only: `/v1/getinfo`, `/v1/channels?peer_alias_lookup=true`,
+- **Requests.** The shared transport sends only a kind's enumerated endpoints. **LND:** `GET`
+  of `lnd.rs::Endpoint` — `/v1/getinfo`, `/v1/channels?peer_alias_lookup=true`,
   `/v1/channels/pending`, `/v1/channels/closed`, `/v1/balance/channels`, the paged
   `/v1/payments?include_incomplete=true&index_offset=N&max_payments=M[&reversed=true]` and
   `/v1/invoices?index_offset=N&num_max_invoices=M[&reversed=true]`, and `/v2/wallet/accounts`
-  (asked only when you choose to watch the node's on-chain wallet). Every request carries `Host`,
-  `Accept: application/json` and `Grpc-Metadata-macaroon: <hex>` (marked sensitive). Each
-  request — connect included — is bounded by `REQUEST_TIMEOUT` (90 s); the body by
-  `http_body_util::Limited` (2 MiB).
+  (asked only when you choose to watch the node's on-chain wallet) — each with `Host`,
+  `Accept: application/json` and `Grpc-Metadata-macaroon: <hex>` (marked sensitive). **Core
+  Lightning:** `POST` of `cln.rs::Endpoint` — `/v1/getinfo`, `/v1/listpeerchannels`,
+  `/v1/listclosedchannels`, and the forward-paged `/v1/listchainmoves` with the body
+  `{"index":"created","start":N,"limit":M}` — each with `Host`, `Accept: application/json`,
+  `Content-Type: application/json` and `rune: <rune>` (marked sensitive). No URL, method or RPC
+  name supplied by the node or the page is forwarded. Each request — connect included — is
+  bounded by `REQUEST_TIMEOUT` (90 s); the body by `http_body_util::Limited` (2 MiB).
 - **One connection per fetch.** The connection is taken out of its slot for a request and put
   back only after a complete exchange (an error simply drops it); one idle > 30 s, or closed by
-  the node, is replaced. So a fetch's GETs share one Tor stream, and each minute's fetch
+  the node, is replaced. So a fetch's requests share one Tor stream, and each minute's fetch
   starts a fresh one.
 - **TLS** (`tls.rs`): the `ring` provider only, TLS 1.3 and 1.2 (LND's certificate is ECDSA
   P-256), ALPN `http/1.1`. `NodeVerifier::verify_server_cert` accepts the server name only if it
   is the configured `.onion`; then a **pinned** certificate must equal the presented one byte
-  for byte (else `lnd.rs::PIN_MISMATCH`, shown as such), and **without a pin** any well-formed
-  certificate is accepted — the onion address is the hash of the service's key, so Tor already
-  authenticated the node. `verify_tls12_signature` / `verify_tls13_signature` are rustls' own
-  with the provider's algorithms: the handshake proves the server holds the certificate's key
-  (tested with a fake node that presents a certificate but signs with another key).
+  for byte (else the kind's own wording: `lnd.rs::PIN_MISMATCH` or `cln.rs::PIN_MISMATCH`,
+  shown as such), and **without a pin** any well-formed certificate is accepted — the onion
+  address is the hash of the service's key, so Tor already authenticated the node.
+  `verify_tls12_signature` / `verify_tls13_signature` are rustls' own with the provider's
+  algorithms: the handshake proves the server holds the certificate's key (tested with a fake
+  node that presents a certificate but signs with another key).
 - **Errors.** LND answers errors as `{code, message}` with HTTP 500: *permission denied* →
   `Denied` (that feature unavailable; for `GetInfo`, refused); *verification failed*, *root key*,
   *macaroon*, 401/403 → `Refused`; anything else → `Invalid` (≤ 200 characters of the node's
-  text). Tor, TLS and timeouts → `Unreachable`. 64-bit numbers arrive as JSON strings (a plain
-  number is accepted too; negative or fractional → the answer is refused).
+  text). clnrest answers errors as `{code, message}`: 401/403, or a message about the rune or
+  authorization → `Refused`; anything else → `Invalid` (also ≤ 200 characters). Tor, TLS and
+  timeouts → `Unreachable`. LND's 64-bit numbers arrive as JSON strings (a plain number is
+  accepted too; negative or fractional → the answer is refused); Core Lightning's are JSON
+  numbers.
+
+### The Core Lightning client (`cln.rs`, D62)
+
+- **The snapshot.** `info` requires `getinfo.network = "bitcoin"` (anything else is `Invalid`
+  before any other call); `synced_to_chain` is true only when both `warning_bitcoind_sync` and
+  `warning_lightningd_sync` are absent, `synced_to_graph` is `None`, and the announced addresses
+  are counted by kind and dropped. `channels` reads `listpeerchannels`' `CHANNELD_NORMAL` and
+  `CHANNELD_AWAITING_SPLICE` channels (`active = peer_connected`); `pending_channels` maps the opening, cooperative-closing,
+  force-closing and unknown states (`unknown` keeps the node's state name, outside the open
+  channels and balance sums); `balance` sums open spendable / receivable, the HTLCs by direction
+  and opening channels' two sides when their amounts are present — a missing amount adds nothing
+  rather than refusing it. An opening entry without a funding point yet is skipped in the
+  pending list and adds nothing to the balance until the funding point is known, so the Opening
+  totals are the listed opening channels' sides. The field table is D62 §3. No peer alias is
+  fetched (empty), `taproot` is `None`, and a closed channel's `time_locked` is 0 (D62's
+  amendment: Core Lightning writes `delayed_to_us` only once spent).
+- **Chain moves.** `listchainmoves` is read forwards (`start = offset + 1`, inclusive;
+  `limit = PAGE_MAX`), at most `CHAIN_MOVE_PAGES` pages per snapshot call, keeping only the
+  `channel_close` move per channel account and the sweep-tag moves (`to_wallet`, `htlc_timeout`,
+  `htlc_fulfill`, `penalty`) keyed by their spent utxo; unrelated `wallet` / `external` events
+  are dropped. The cursor (`seen`, the highest created index processed) stays in the client for
+  the poll task's life, so each later call asks only for newer moves. Every closed channel is
+  listed from `listclosedchannels`; when its `channel_close` move is missing, its close height
+  and closing txid are unknown and it sorts last. The move gives its close height and closing
+  txid, and sweeps: a direct sweep of a close output, plus one more step only from an
+  `htlc_timeout` / `htlc_fulfill` transaction (D62's amendment).
+- **Close cause.** `listclosedchannels`'s `close_cause` is a reason, not a close type (D62's
+  amendment): `user` → `CLOSED_BY_YOU`, `remote` → `CLOSED_BY_PEER`, `protocol` →
+  `CLOSED_AFTER_PROTOCOL_ERROR`, `onchain` → `CLOSED_ONCHAIN`, and `local` / `unknown` / anything
+  newer → `CLOSED`; the page has words for each. `closer` is not used.
+- **Locked money after our own force close (D62's amendment).** Our side closed a channel when
+  the `channel_close` move's `spending_txid` equals the channel's `scratch_txid` AND its
+  `state_changes` never reached `CLOSINGD_SIGEXCHANGE`; `closer` is not used. Then the locked
+  amount is the channel's `to_us_msat` (sats, with `PendingChannel::approximate` set — fees and
+  pending HTLCs aren't counted) and its unlock height is the `channel_close` move's `blockheight`
+  plus `our_to_self_delay`; `blocks_til_maturity` is the blocks left from the last
+  `getinfo.blockheight` (0 when the height has passed). Any other case or a missing field shows
+  no locked money: `limbo` is 0 and `blocks_til_maturity` is `None`, never a guess.
+- **History.** `Cln::history_mode` is forward-only and `absence_is_canceled = false` (D62 §4).
+  `payments` and `invoices` return `Denied` with a plain reason: the history lists are not read
+  by this client, so the poll loop records both features in `unavailable` and makes no request.
 
 ### The task and the snapshot
 
@@ -149,9 +199,10 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   `update(generation, …)` drops a write from an older generation, so an aborted task that was
   mid-publish can't bring old data back. A version moves only when something other than
   `last_contact` changed.
-- **`poll`** (generic over `N: LightningNode`): the node's `info` first: the LND backend accepts
-  exactly `chains[0].network = "mainnet"`; a missing, empty or other value is `Invalid`,
-  ending the round before any balance/channel call, `store::bind_node` or history sync. Then each
+- **`poll`** (generic over `N: LightningNode`): the node's `info` first: LND accepts exactly
+  `chains[0].network = "mainnet"`, Core Lightning `getinfo.network = "bitcoin"`; a missing, empty
+  or other value is `Invalid`, ending the round before any balance/channel call,
+  `store::bind_node` or history sync. Then each
   allowed call runs in turn; success → `connected` (or `syncing` while `synced_to_chain` is
   false), next fetch in 60 s; unreachable or an unsupported network → `offline` with `retry_at`,
   backoff 15 s → 5 min, the last data kept; refused by the node → `refused`, retried after 10 min.

@@ -25,9 +25,10 @@
 //! `limit` returned. `index=updated`, `reversed`, `start=0`, `limit=0`, a missing `start` or
 //! `index`, or any other parameter is refused (`-32602`). This fake never serves a reversed page.
 //!
-//! **The made-up ledger** ([`Ledger`]) a test can change: open, pending and closed channels
-//! (each `listpeerchannels` entry with CLN's `state_changes` history starting once the channel
-//! is saved and ending in its state), payments and invoices of every status (MPP parts grouped
+//! **The made-up ledger** ([`Ledger`]) a test can change: open, pending, uncommitted/unsaved
+//! opening and closed channels (a saved `listpeerchannels` entry with CLN's `state_changes`
+//! history starting once the channel is saved and ending in its state; an `OPENINGD` or unsaved
+//! `DUALOPEND_OPEN_*` entry has no funding point, amounts or history yet), payments and invoices of every status (MPP parts grouped
 //! by `payment_hash` + `groupid`, BOLT11 and BOLT12 invoices with route hints), and chain moves
 //! with funding, close, sweep and `delayed_to_us` transactions plus unrelated wallet moves to
 //! ignore. [`Ledger::demo_at`] anchors every date to one unix time, so the standalone example's
@@ -770,6 +771,32 @@ impl Ledger {
                 ],
             }
             .json(),
+            // Uncommitted local open (OPENINGD): no funding point or channel id yet, and no
+            // state history; the local opener knows its amounts.
+            json!({
+                "peer_id": pubkey(0x71),
+                "peer_connected": true,
+                "channel_type": { "bits": [12, 22], "names": ["static_remotekey/even", "anchors/even"] },
+                "state": "OPENINGD",
+                "owner": "lightning_openingd",
+                "opener": "local",
+                "to_us_msat": 500_000_000u64,
+                "total_msat": 500_000_000u64,
+                "features": ["option_static_remotekey"],
+            }),
+            // Unsaved dual-funded open (DUALOPEND_OPEN_INIT) started by the peer: no funding
+            // point and no amounts at all yet, and no state history.
+            json!({
+                "peer_id": pubkey(0x72),
+                "peer_connected": true,
+                "channel_type": { "bits": [12, 22], "names": ["static_remotekey/even", "anchors/even"] },
+                "state": "DUALOPEND_OPEN_INIT",
+                "owner": "lightning_dualopend",
+                "opener": "remote",
+                "lost_state": false,
+                "status": [],
+                "features": ["option_static_remotekey"],
+            }),
         ];
 
         let closed_channels = vec![
@@ -2084,7 +2111,8 @@ mod tests {
         let now = DEMO_NOW;
         let (h, d) = (3_600u64, 86_400u64);
 
-        // Channels: open, pending (opening, closing, force closing) and closed.
+        // Channels: open, saved pending (opening, closing, force closing), uncommitted/unsaved
+        // opens and closed.
         let channels = post(&fake, "/v1/listpeerchannels", json!({})).await.json();
         let channels = channels["channels"].as_array().expect("channels").clone();
         let states: HashSet<&str> = channels
@@ -2096,10 +2124,30 @@ mod tests {
             "DUALOPEND_AWAITING_LOCKIN",
             "CHANNELD_SHUTTING_DOWN",
             "ONCHAIN",
+            "OPENINGD",
+            "DUALOPEND_OPEN_INIT",
         ] {
             assert!(states.contains(state), "{state} missing");
         }
-        assert_eq!(channels.len(), 6, "3 open + 3 pending");
+        assert_eq!(
+            channels.len(),
+            8,
+            "3 open + 3 saved pending + 2 uncommitted/unsaved"
+        );
+        let uncommitted = channels
+            .iter()
+            .find(|c| c["state"] == "OPENINGD")
+            .expect("uncommitted open");
+        assert!(uncommitted.get("funding_txid").is_none(), "{uncommitted}");
+        assert!(uncommitted.get("channel_id").is_none(), "{uncommitted}");
+        assert_eq!(uncommitted["to_us_msat"], 500_000_000);
+        let unsaved = channels
+            .iter()
+            .find(|c| c["state"] == "DUALOPEND_OPEN_INIT")
+            .expect("unsaved open");
+        assert!(unsaved.get("funding_txid").is_none(), "{unsaved}");
+        assert!(unsaved.get("total_msat").is_none(), "{unsaved}");
+        assert!(unsaved.get("to_us_msat").is_none(), "{unsaved}");
         assert_eq!(
             channels
                 .iter()
@@ -2589,9 +2637,11 @@ mod tests {
     fn every_peer_channel_has_its_state_history() {
         let l = Ledger::demo_at(DEMO_NOW);
         for c in &l.peer_channels {
-            let changes = c["state_changes"]
-                .as_array()
-                .unwrap_or_else(|| panic!("state_changes array: {c}"));
+            let Some(changes) = c.get("state_changes").and_then(Value::as_array) else {
+                // An uncommitted/unsaved opening entry has no funding point or history yet.
+                assert!(c.get("funding_txid").is_none(), "{c}");
+                continue;
+            };
             assert!(!changes.is_empty(), "{c}");
             let mut previous: Option<&str> = None;
             for change in changes {
@@ -2641,7 +2691,10 @@ mod tests {
     fn a_history_starts_once_the_channel_is_saved() {
         let ledger = Ledger::demo_at(DEMO_NOW);
         for c in &ledger.peer_channels {
-            for change in c["state_changes"].as_array().expect("state_changes") {
+            let Some(changes) = c.get("state_changes").and_then(Value::as_array) else {
+                continue; // an uncommitted/unsaved opening entry
+            };
+            for change in changes {
                 let old = change["old_state"].as_str().expect("old_state");
                 assert!(
                     !matches!(old, "DUALOPEND_OPEN_INIT" | "DUALOPEND_OPEN_COMMIT_READY"),

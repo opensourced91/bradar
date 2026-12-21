@@ -1574,8 +1574,15 @@ async fn core_lightning_settings_save_and_never_return_the_rune() {
         serde_json::json!(["unavailable on Core Lightning"])
     );
 
-    // No client for CLN in this build: refused, and the view carries no secret either.
-    let live = wait_lightning(&state, &creds, "refused").await;
+    // The saved Core Lightning node is polled: through the fake LND's proxy only the LND port
+    // answers, so clnrest is unreachable — offline, and the view carries no secret either.
+    let live = wait_lightning(&state, &creds, "offline").await;
+    assert!(
+        live["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("could not reach your Lightning node")),
+        "{live}"
+    );
     let live_text = live.to_string();
     for secret in [rune.as_str(), der_hex.as_str()] {
         assert!(

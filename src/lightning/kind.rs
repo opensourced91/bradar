@@ -9,11 +9,11 @@
 //!
 //! There is no generic multi-node abstraction: one kind is configured at a time, and each
 //! operation is a `match` on the kind whose arm calls that kind's own code (`lnd.rs`,
-//! `macaroon.rs`; `rune.rs`).
+//! `macaroon.rs`; `cln.rs`, `rune.rs`).
 
 use super::history::HistoryDb;
 use super::{Hub, NodeError, Poll, Timing};
-use super::{lnd, rune};
+use super::{cln, lnd, rune};
 use crate::wallet::config::LightningConfig;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,7 @@ pub enum NodeKind {
     /// LND's REST interface (`lnd.rs`, `macaroon.rs`).
     #[default]
     Lnd,
-    /// Core Lightning's clnrest interface (`rune.rs`).
+    /// Core Lightning's clnrest interface (`cln.rs`, `rune.rs`).
     Cln,
 }
 
@@ -117,7 +117,20 @@ impl NodeKind {
                 };
                 Ok(tokio::spawn(task.run()))
             }
-            NodeKind::Cln => Err("Core Lightning nodes can't be connected in this version".into()),
+            NodeKind::Cln => {
+                let (node, allowed) = cln::connect(ln, proxy)?;
+                let db = HistoryDb::new(db, Arc::clone(&hub), generation);
+                let task = Poll {
+                    node,
+                    allowed,
+                    hub,
+                    generation,
+                    timing: Timing::default(),
+                    db,
+                    fresh,
+                };
+                Ok(tokio::spawn(task.run()))
+            }
         }
     }
 

@@ -11,7 +11,7 @@ said last; your payments, invoices and channel transactions are stored in the en
 `history.db`, so [Activity](everyday-use.md#activity) lists them without asking your node each time. To connect
 one, see [Connect your Lightning node](settings.md#connect-your-lightning-node).
 
-![The Lightning tab: "Connected · block N · last contact a few seconds ago"; the node's card (name, key, version, network, active/inactive/pending channels, synced); Balance with Can send and Can receive in sats, a bar and the line "Payments and invoices → Activity"; three channels — the inactive one first, then by capacity — each with its peer, its capacity, a bar and Can send / Can receive (one private); Opening and closing with an opening channel and a force-closing one; Closed channels](../images/lightning.png)
+![The Lightning tab with a Core Lightning node: "Connected · block N · last contact a few seconds ago"; the node's card (name, shortened key, version, network, active/inactive/pending channels, synced with the chain); Balance with Can send and Can receive in sats, a bar, what is opening and in flight, and the line "Payments and invoices → Activity"; three channels — the inactive one first, then by capacity — each with its shortened peer key, its capacity, a bar and Can send / Can receive (one private); Opening and closing with an opening, a closing and a force-closing channel, the locked amounts marked approximate and the force-close's sweep wait; Closed channels](../images/lightning.png)
 
 **What you see**
 
@@ -26,8 +26,9 @@ one, see [Connect your Lightning node](settings.md#connect-your-lightning-node).
   | **No Lightning node connected** | Nothing to show yet: **Open Settings → Node**. |
 
 - **Your node** — its name (alias), key, version, network, how many channels are active,
-  inactive and pending, and whether it is synced with the chain and the network graph; then
-  *N privacy findings · see Privacy*, a link to [Your Lightning node](privacy.md#your-lightning-node).
+  inactive and pending, and whether it is synced with the chain and — when the node reports it —
+  the network graph; then *N privacy findings · see Privacy*, a link to
+  [Your Lightning node](privacy.md#your-lightning-node).
 - **Balance** — **Can send** (outbound: your side of all your channels) and **Can receive**
   (inbound: the other side), with a bar showing the split; channels still opening and payments
   in flight are listed under it when there are any. Under it, *Payments and invoices →
@@ -37,9 +38,15 @@ one, see [Connect your Lightning node](settings.md#connect-your-lightning-node).
   or *inactive* when so, the capacity, and a bar of your side (orange) against theirs. Inactive
   channels come first, then the largest; beyond five, **Show N more channels** lists the rest.
 - **Opening and closing** — channels being opened or closed: what is yours, what is on its way
-  back on-chain, and for a force-close how many blocks until you can sweep it.
+  back on-chain, and for a force-close how many blocks until you can sweep it (or that you can
+  sweep it now). Core Lightning's locked amount is approximate — fees and pending HTLCs aren't
+  counted — and the page says so. A pending state Core Lightning adds later is shown as
+  *Unknown (STATE)* until the app knows it.
 - **Closed channels** — click to open: how each one was closed (*Closed together*,
-  *Force-closed by you* / *by the peer*, …), at which block, and what came back to you.
+  *Force-closed by you* / *by the peer* for LND; *Closed by you*, *Closed by the peer*, *Closed
+  after a protocol error*, *Closed on-chain while offline* or *Closed* when Core Lightning states
+  the cause), at which block (or *block unknown* when the node doesn't record it), and what came
+  back to you.
 
 **Lightning amounts are in sats**, here and on Overview's Lightning card, whatever the BTC /
 sats switch says — Lightning works in sats (and fractions of a sat). Only

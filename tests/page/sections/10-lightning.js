@@ -99,6 +99,41 @@
     G.location.hash = "#lightning"; fire("hashchange"); await settle();
     const esc2 = $("ln-body").innerHTML;
     check(!esc1.includes("<img") && !esc2.includes("<img") && !esc2.includes("<b>peer") && esc2.includes("&lt;b&gt;peer"), "aliases are escaped");
+    // A Core Lightning force close by us: the locked amount is approximate and marked so,
+    // with when it unlocks — LND's exact amount above keeps its wording (no note).
+    check(!lb.includes("approximate"), "LND's force-close amount is exact");
+    const clnFx = JSON.parse(JSON.stringify(lnFx));
+    const forcedCln = clnFx.pending.channels.find(c => c.kind === "force_closing");
+    forcedCln.approximate = true;
+    BT = boot({ hash: "#lightning", ln: clnFx }); await settle();
+    const clnLb = $("ln-body").innerHTML;
+    check(clnLb.includes("swept in 42 blocks") && clnLb.includes("On its way back</span>") &&
+          clnLb.includes("(approximate — fees and pending HTLCs aren't counted)"),
+      "CLN force close: the locked amount is marked approximate, with its wait");
+    forcedCln.blocks_til_maturity = 0;
+    BT = boot({ hash: "#lightning", ln: clnFx }); await settle();
+    check($("ln-body").innerHTML.includes("your funds can be swept now") && !$("ln-body").innerHTML.includes("in 0 blocks"),
+      "an unlock height already passed: sweepable now");
+    // Core Lightning close causes are labelled as causes, an unknown height says block unknown,
+    // and an unknown pending state shows its state name.
+    const clnClosed = JSON.parse(JSON.stringify(lnFx));
+    const closedBase = clnClosed.closed[0];
+    clnClosed.closed = [
+      { ...closedBase, close_type: "CLOSED_BY_YOU" },
+      { ...closedBase, close_type: "CLOSED_BY_PEER" },
+      { ...closedBase, close_type: "CLOSED_AFTER_PROTOCOL_ERROR", close_height: null },
+      { ...closedBase, close_type: "CLOSED_ONCHAIN" },
+      { ...closedBase, close_type: "CLOSED" },
+    ];
+    clnClosed.pending.channels.push({ ...lnFx.pending.channels[1], kind: "unknown", state: "FUTURE_STATE",
+      blocks_til_maturity: null, limbo: 0, approximate: false });
+    BT = boot({ hash: "#lightning", ln: clnClosed }); await settle();
+    const clnState = $("ln-body").innerHTML;
+    check(clnState.includes("Closed by you") && clnState.includes("Closed by the peer") &&
+          clnState.includes("Closed after a protocol error") && clnState.includes("Closed on-chain while offline") &&
+          clnState.includes("ln-flags\">Closed · block") && clnState.includes("block unknown") && !clnState.includes("block null"),
+      "CLN closed channels: the cause's words and block unknown for an unknown height");
+    check(clnState.includes("Unknown (FUTURE_STATE)"), "an unknown pending state shows its state name");
 
     // ---- Lightning payments (D46) in the Activity feed (D58): one home for payments ----
     const feedLn = fx("feed_lightning");

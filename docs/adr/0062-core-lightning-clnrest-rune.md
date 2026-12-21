@@ -491,3 +491,29 @@ the closing transaction itself. This adds no request.
 For §6, a transaction that spends the output of an HTLC transaction, itself a spend of the
 channel's close transaction, is a sweep too. Both are in the same `listchainmoves` stream, so it
 costs no request. Only that one step is followed.
+
+**2026-12-21 — close cause is a reason, not a close type; incomplete channel facts stay visible.**
+`listclosedchannels`'s `close_cause` is Core Lightning's `state_change` reason
+([`lightningd/channel_state.h`](https://github.com/ElementsProject/lightning/blob/v26.06.10/lightningd/channel_state.h#L55-L75)),
+not an LND close type: `remote` includes a cooperative close the peer started, `user` includes a
+close that later times out into a unilateral close, and `protocol` is a bad-signature/protocol
+error, not a breach. Map only what it states: `user` → `CLOSED_BY_YOU` ("Closed by you"),
+`remote` → `CLOSED_BY_PEER` ("Closed by the peer"), `protocol` → `CLOSED_AFTER_PROTOCOL_ERROR`
+("Closed after a protocol error"), `onchain` → `CLOSED_ONCHAIN` ("Closed on-chain while
+offline"); `local`, `unknown` and any newer value → `CLOSED` ("Closed"). `closer` is not used.
+A closed channel whose `channel_close` move is missing (a close from before chain moves were
+kept, or one not reached yet) is still listed with its close height and closing txid unknown
+(`None`), sorted last. A `listpeerchannels` state this version does not know is shown as a
+pending channel of kind `unknown` with its state name, outside the open channels and the
+balance sums, never refusing the channel lists. An opening entry with no funding point yet is
+skipped in the pending list and adds nothing to the balance until its funding point is known;
+a missing amount also adds nothing there rather than refusing the balance. Only `htlc_timeout` and `htlc_fulfill` transactions have their output followed one more
+step as a sweep (the 2026-12-20 amendment's "HTLC transaction"); a `to_wallet` or `penalty`
+sweep's output is not followed.
+
+**2026-12-21 — a channel awaiting splice is an open channel.** In §3, `CHANNELD_AWAITING_SPLICE`
+is read as an open channel like `CHANNELD_NORMAL`, not as `opening`. Core Lightning's
+[`channel_state_can_add_htlc`](https://github.com/ElementsProject/lightning/blob/v26.06.10/lightningd/channel.h#L523-L544)
+returns true for it: the channel still sends and receives HTLCs while the splice confirms. It
+stays in Channels and its spendable / receivable balances stay in the balance totals; it is not
+listed under Pending channels.

@@ -115,8 +115,14 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
   config's kind), `Call`, `Allowed` (what a credential allows, with its kind's own names and
   error words), `AccountsError`; the kind's match picks the credential check, the poll task and
   the accounts read.
-- `lnd.rs` — `Lnd` (the real node over Tor), `Endpoint`, the LND arm of the seam (credential
+- `lnd.rs` — `Lnd` (the real LND node over Tor), `Endpoint`, the LND arm of the seam (credential
   check and normalization, call names, accounts, poll construction).
+- `cln.rs` — `Cln` (the Core Lightning node over Tor, D62 §3), `Endpoint` (the four fixed
+  snapshot reads), `PIN_MISMATCH`, `CHAIN_MOVE_PAGES`; the Core Lightning snapshot mapping, the
+  forward chain-move cursor and the locked-money rule of D62's amendment.
+- `transport.rs` — `Transport` (the Tor HTTPS client the node kinds share: SOCKS5 by name, TLS,
+  one keep-alive HTTP/1.1 connection), `MAX_RESPONSE_BYTES`, `REQUEST_TIMEOUT`, `IDLE_REUSE`,
+  `MAX_NODE_MESSAGE`.
 - `macaroon.rs` — `check` → `Allowed` / `Refusal`; `CALLS`, `BAKE_COMMAND`, `MAX_MACAROON_BYTES`
   (`MAX_MACAROON_HEX`).
 - `rune.rs` — the Core Lightning arm of the seam (D62 §2): `check` → `Allowed` / `Refusal`,
@@ -261,12 +267,13 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 
 **A Lightning endpoint** (a new read from the node)
 - `src/lightning/kind.rs::{Call, NodeKind}` (the neutral call), `src/lightning/macaroon.rs::{CALLS, BAKE_COMMAND}` (LND: the macaroon must allow it), `src/lightning/rune.rs::{METHODS, CREATE_COMMAND}` (Core Lightning: the rune must allow it)
-- `src/lightning/mod.rs::LightningNode`, `src/lightning/lnd.rs::Endpoint`
+- `src/lightning/mod.rs::LightningNode`, `src/lightning/lnd.rs::Endpoint`,
+  `src/lightning/cln.rs::Endpoint`
 - `src/testing/fake_lnd.rs::FakeLnd`, `src/testing/fake_cln.rs::FakeCln`,
   `src/server/routes/lightning.rs::lightning_status`
 - Tests: `src/lightning/macaroon/tests.rs`, `src/lightning/rune/tests.rs`,
-  `src/lightning/lnd/tests.rs`, `src/server/tests/lightning_routes.rs`,
-  `tests/page/sections/10-lightning.js`
+  `src/lightning/lnd/tests.rs`, `src/lightning/cln/tests.rs`,
+  `src/server/tests/lightning_routes.rs`, `tests/page/sections/10-lightning.js`
 
 **A schema change**
 - `src/storage/store/migrations.rs::MIGRATIONS` (read its rules), `src/storage/store.rs::open`

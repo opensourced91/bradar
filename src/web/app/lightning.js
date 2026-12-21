@@ -118,10 +118,13 @@
     const u = UNAVAILABLE(v, feature);
     return u ? `<p class="msg">${esc(u.reason)}</p>` : "";
   };
-  const PENDING_KINDS = { opening: "Opening", closing: "Closing", force_closing: "Force-closing" };
+  const PENDING_KINDS = { opening: "Opening", closing: "Closing", force_closing: "Force-closing", unknown: "Unknown" };
   const CLOSE_TYPES = { COOPERATIVE_CLOSE: "Closed together", LOCAL_FORCE_CLOSE: "Force-closed by you",
     REMOTE_FORCE_CLOSE: "Force-closed by the peer", BREACH_CLOSE: "Breach closed",
-    FUNDING_CANCELED: "Funding canceled", ABANDONED: "Abandoned" };
+    FUNDING_CANCELED: "Funding canceled", ABANDONED: "Abandoned",
+    CLOSED_BY_YOU: "Closed by you", CLOSED_BY_PEER: "Closed by the peer",
+    CLOSED_AFTER_PROTOCOL_ERROR: "Closed after a protocol error",
+    CLOSED_ONCHAIN: "Closed on-chain while offline", CLOSED: "Closed" };
   function lnChannelHTML(c) {
     const flags = [c.active ? "" : `<span class="warn-inline">inactive</span>`, c.private ? `<span class="kind">private</span>` : ""].filter(Boolean).join(" ");
     return `<li class="ln-ch">
@@ -131,18 +134,23 @@
       </li>`;
   }
   function lnPendingHTML(c) {
-    const kind = esc(PENDING_KINDS[c.kind] ?? c.kind);
+    const kind = c.state ? `Unknown (${esc(c.state)})` : esc(PENDING_KINDS[c.kind] ?? c.kind);
     const wait = c.kind === "force_closing" && known(c.blocks_til_maturity)
-      ? ` · your funds can be swept in ${fmtNum(c.blocks_til_maturity)} block${c.blocks_til_maturity === 1 ? "" : "s"}` : "";
-    const back = c.limbo ? `<span><span class="k">On its way back</span> ${satsAmt(c.limbo)}</span>` : "";
+      ? (c.blocks_til_maturity <= 0
+        ? " · your funds can be swept now"
+        : ` · your funds can be swept in ${fmtNum(c.blocks_til_maturity)} block${c.blocks_til_maturity === 1 ? "" : "s"}`) : "";
+    const approx = c.approximate
+      ? ` <span class="muted">(approximate — fees and pending HTLCs aren't counted)</span>` : "";
+    const back = c.limbo ? `<span><span class="k">On its way back</span> ${satsAmt(c.limbo)}${approx}</span>` : "";
     return `<li class="ln-ch">
         <div class="ln-ch-head"><span class="wname">${lnPeer(c)}</span><span class="ln-flags"><span class="pending">${kind}</span>${wait}</span><span class="ln-cap">${satsAmt(c.capacity)}</span></div>
         <div class="ln-ch-amts"><span><span class="k">Yours</span> ${satsAmt(c.local)}</span>${back}</div>
       </li>`;
   }
   function lnClosedHTML(c) {
+    const height = known(c.close_height) ? `block ${fmtNum(c.close_height)}` : "block unknown";
     return `<li class="ln-ch">
-        <div class="ln-ch-head"><span class="wname">${lnPeer(c)}</span><span class="ln-flags">${esc(CLOSE_TYPES[c.close_type] ?? c.close_type)} · block ${fmtNum(c.close_height)}</span><span class="ln-cap">${satsAmt(c.capacity)}</span></div>
+        <div class="ln-ch-head"><span class="wname">${lnPeer(c)}</span><span class="ln-flags">${esc(CLOSE_TYPES[c.close_type] ?? c.close_type)} · ${height}</span><span class="ln-cap">${satsAmt(c.capacity)}</span></div>
         <div class="ln-ch-amts"><span><span class="k">Back to you</span> ${satsAmt(c.settled)}</span></div>
       </li>`;
   }
