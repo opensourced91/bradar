@@ -933,7 +933,7 @@ fn a_panic_fails_the_engine_and_a_rescan_restarts_it() {
         .recv_timeout(Duration::from_secs(20))
         .unwrap();
     assert_eq!(outcome, Ok(()));
-    assert_eq!(engine.view().phase, "live");
+    live(&engine);
     assert_eq!(stored(&db).len(), 5);
     assert!(engine.stop(Duration::from_secs(5)));
 }
