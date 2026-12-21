@@ -18,7 +18,7 @@ use std::collections::HashSet;
 /// The history of coin `txid:vout` in `rows` with `labels`.
 fn history_with(rows: &[Rows], labels: &LabelIndex, coin: &str) -> Option<CoinHistory> {
     let txs = history(rows);
-    let ix = history::coins_index(&txs, labels, &config());
+    let ix = history::coins_index(&txs, labels, &config(), &Default::default());
     provenance::history(
         &txs,
         &ix,
@@ -863,7 +863,7 @@ fn channel_steps_name_the_open_and_stop_at_the_close() {
     let channels = channel_index(&rows[1], &rows[2], &rows[3]);
     let txs = history(&rows);
     let labels = LabelIndex::default();
-    let ix = history::coins_index(&txs, &labels, &config());
+    let ix = history::coins_index(&txs, &labels, &config(), &Default::default());
     let walk = |coin: &str| {
         provenance::history(
             &txs,

@@ -34,7 +34,7 @@
     }
     check(!PT.includes('class="alert-line"'), "the summary has no Exposed line for group A: the advice that names it says it");
     const adv0 = (PT.split('<li class="pv-item adv">')[1] || "");
-    check(adv0.includes("<b>Group A links coins you marked non-KYC to a coin you marked KYC and already spent.</b> An observer who knows a KYC coin is yours can tie the others to you as well."),
+    check(adv0.includes("<b>Group A links non-KYC coins to a coin known to a KYC source and already spent.</b> An observer who knows a KYC coin is yours can tie the others to you as well."),
           "…its KYC + non-KYC sentence (its KYC coin spent) opens the never-mix advice");
     check(PT.indexOf('id="h-pv-sum"') < PT.indexOf('id="h-pv-adv"') && PT.indexOf('id="h-pv-adv"') < PT.indexOf('id="h-pv-groups"'),
           "order: Summary → What you can do → the evidence");
@@ -42,7 +42,7 @@
     {
       const saved = BT.S.privacy.advice; BT.S.privacy.advice = [];
       const T = BT.privacyTabHTML();
-      check(T.includes('<p class="alert-line"><span class="pv-badge pv-exposed">Exposed</span><span><b>Group A links coins you marked non-KYC to a coin you marked KYC and already spent.</b>') &&
+      check(T.includes('<p class="alert-line"><span class="pv-badge pv-exposed">Exposed</span><span><b>Group A links non-KYC coins to a coin known to a KYC source and already spent.</b>') &&
             (T.match(/class="alert-line"/g) || []).length === 1, "…with no advice naming it, the summary keeps the Exposed line — only that one");
       BT.S.privacy.advice = saved;
     }
@@ -64,7 +64,7 @@
           !cardOf("B").includes("why-link") && looseOf().includes('data-adv-go="1"') && looseOf().includes('data-adv-go="2"'),
           "each card ends with Advice: ↑ k — the items about it (none for a group no advice is about)");
     check(!PT.includes("close in time") && !PT.includes("gclose"), "no close-in-time lines on the cards");
-    eq(BT.spentOriginText({ kyc: true, non_kyc: false, kyc_spent_only: true }), "Linked to a coin you marked KYC and already spent.",
+    eq(BT.spentOriginText({ kyc: true, non_kyc: false, kyc_spent_only: true }), "Linked to a coin known to a KYC source and already spent.",
        "a KYC group not mixed still says its spent KYC coin on its card");
     // Group B: a long way (a sweep, four coinjoins — one step twice — then spent together with its change).
     const longLine = unesc(cardOf("B").split('<span class="clink-k">linked:</span>')[1].split("<button")[0].replace(/<[^>]*>/g, "")).trim();
@@ -123,7 +123,7 @@
     $("privacy-body").click(targetFor(rowBtn2())); await settle();
     PT = $("privacy-body").innerHTML;
     check(rowBtn2().attrs["aria-expanded"] === "true" && PT.includes(`id="pvc-${rowRef.replace(":", "-")}"`) &&
-          PT.includes("This coin, marked non-KYC, is linked to 1 coin you marked KYC") && PT.includes(`href="#activity?tx=${pvFx.coins[1].txid}">View transaction</a>`) &&
+          PT.includes("This coin, marked non-KYC, is linked to 1 coin known to a KYC source") && PT.includes(`href="#activity?tx=${pvFx.coins[1].txid}">View transaction</a>`) &&
           !PT.includes("data-pv-group"), "clicking it opens the coin's notes (the Coins renderer), with a link to its tx");
     $("privacy-body").click(targetFor(rowBtn2())); await settle();
     check(!$("privacy-body").innerHTML.includes(`id="pvc-`), "…and closes them again");
@@ -170,7 +170,7 @@
     const advText = PT.split('<li class="pv-item adv">').slice(1).map(a => unesc(a.replace(/<[^>]*>/g, "")).replace(/\s+/g, " "));
     eq(advText.map(t => t.slice(2, 18)), ["CautionKeep grou", "CautionKeep the ", "CautionDon't spe", "CautionDon't mer", "NoteCoins at the"],
        "every advice kind, in the server's order; unknown kinds and levels dropped");
-    check(advText[0].includes("Keep group A apart from your other coins") && advText[0].includes("It holds a coin you marked KYC, or is linked to one."), "keep apart: group A, why it matters");
+    check(advText[0].includes("Keep group A apart from your other coins") && advText[0].includes("It holds a coin known to a KYC source, or is linked to one."), "keep apart: group A, why it matters");
     check(advText[1].includes("Keep the dust frozen") && advText[1].includes("A tiny coin arrived from someone else — possibly a dusting attack."), "freeze the dust: the coin");
     check(advText[2].includes("Don't spend coinjoin change with mixed coins") && advText[3].includes("Don't merge mixed coins together"), "coinjoin change; mixed coins");
     check(advText[4].includes("Coins at the same address are already linked — spending them together costs no extra privacy") &&
@@ -221,11 +221,11 @@
        "more than three phrases: the first, via N more transactions, the last");
     check(BT.linkStepsHTML(four).includes(">Show all 5 transactions</button>") && BT.linkStepsHTML(four, "x", true).includes('aria-expanded="true"'),
           "…and the full list behind a button");
-    eq(BT.spentOriginText({ kyc: true, non_kyc: true, kyc_spent_only: false, non_kyc_spent_only: true }), "Linked to a coin you marked non-KYC and already spent.",
+    eq(BT.spentOriginText({ kyc: true, non_kyc: true, kyc_spent_only: false, non_kyc_spent_only: true }), "Linked to a coin marked non-KYC and already spent.",
        "spent non-KYC: said on a KYC + non-KYC card");
     eq(BT.spentOriginText({ kyc: false, non_kyc: true, kyc_spent_only: false, non_kyc_spent_only: true }), "", "…not on a card without KYC");
     eq(BT.spentOriginText({ kyc: true, non_kyc: false, kyc_spent_only: false, non_kyc_spent_only: false }), "", "KYC held: nothing to add");
-    eq(BT.mixSentence({ letter: "C", kyc: true, non_kyc: true }, "Group C"), "Group C links coins you marked KYC with coins you marked non-KYC.",
+    eq(BT.mixSentence({ letter: "C", kyc: true, non_kyc: true }, "Group C"), "Group C links coins known to a KYC source with coins marked non-KYC.",
        "the Exposed line when both sides are held");
     const tabText = [PT, INDEX4.replace(/<!--[\s\S]*?-->/g, "")].join("\n");
     check(!/epic|roadmap|coming soon|coming later|arrive with|\bphase\b|\bD\d+\b|score/i.test(tabText), "no roadmap words, decision numbers or score on the tab");

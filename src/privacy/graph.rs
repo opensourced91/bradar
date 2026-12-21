@@ -9,7 +9,10 @@
 //! - **merged inputs** (common-input-ownership): your inputs in one tx — **not in a coinjoin**,
 //!   whose inputs have many owners by design;
 //! - **identifiable change**: your inputs with your change output, **only when**
-//!   [`heuristics::change_identifiable`] fires (the observer would pick the right output);
+//!   [`heuristics::change_identifiable`] fires (the observer would pick the right output). A
+//!   deposit to a KYC source with three or more outputs never passes its transaction tag on to
+//!   its change (D67 §2), so the change is linked to the spent deposit coins only through this
+//!   change link;
 //! - **toxic change**: a coinjoin's unmixed output of yours, with your inputs of that coinjoin
 //!   ([`heuristics::coinjoin`]);
 //! - **sweep**: a spend whose single output is yours (a sweep, a small consolidation) — inputs

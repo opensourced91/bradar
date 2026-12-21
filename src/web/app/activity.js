@@ -326,9 +326,9 @@
     },
     kyc_link: {
       text: (f, d) => d.origin === "non_kyc"
-        ? `This coin, marked non-KYC, is linked to ${esc(coinCount(f.kyc_coins))} you marked KYC — an observer who knows those are yours can tie this one to you too.`
-        : `This coin is linked to ${esc(coinCount(f.kyc_coins))} you marked KYC — an observer who knows those are yours could conclude this one is too.`,
-      why: "An exchange that checked your identity knows the coins it sent you. Whatever chain analysis links to them — coins spent together, a change it can tell apart, a reused address — can carry your name as well.",
+        ? `This coin, marked non-KYC, is linked to ${esc(coinCount(f.kyc_coins))} known to a KYC source — an observer who knows those are yours can tie this one to you too.`
+        : `This coin is linked to ${esc(coinCount(f.kyc_coins))} known to a KYC source — an observer who knows those are yours could conclude this one is too.`,
+      why: "An exchange that checked your identity knows the coins it sent you — and the coins you spent to it. Whatever chain analysis links to them — coins spent together, a change it can tell apart, a reused address — can carry your name as well.",
       todo: "Don't spend this coin with coins you want to keep apart from your identity. If it came from a KYC source anyway, mark it KYC in its label.",
     },
     script_fingerprint: {

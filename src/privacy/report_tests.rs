@@ -19,7 +19,7 @@ use serde_json::json;
 /// The report of `rows` with `labels`.
 fn report_of(rows: &[Rows], labels: &LabelIndex) -> Report {
     let txs = history(rows);
-    let ix = history::coins_index(&txs, labels, &config());
+    let ix = history::coins_index(&txs, labels, &config(), &Default::default());
     report(&txs, &ix, &settings())
 }
 
@@ -27,7 +27,7 @@ fn report_of(rows: &[Rows], labels: &LabelIndex) -> Report {
 /// outlive the views.
 fn links_of(rows: &[Rows]) -> Vec<(String, String, LinkKind, String)> {
     let txs = history(rows);
-    let ix = history::coins_index(&txs, &LabelIndex::default(), &config());
+    let ix = history::coins_index(&txs, &LabelIndex::default(), &config(), &Default::default());
     let g = graph::build(&txs, &ix, &settings());
     // Node → address, from the history's own addresses.
     let address_of = |node: usize| {
@@ -241,6 +241,36 @@ fn a_group_carries_the_origins_of_all_its_coins_spent_or_not() {
         (g.kyc_spent_only, g.non_kyc_spent_only),
         (true, false),
         "KYC only from the spent coin; the non-KYC coin is still held"
+    );
+}
+
+#[test]
+fn a_deposits_spent_coins_tie_the_group_to_a_kyc_source() {
+    let (a1, a2) = (addr('w', 1), addr('w', 2));
+    let fund = funding(1, 50_000, &a1);
+    // Three outputs with an identifiable change: the tag does not pass to the change (D67 §2),
+    // but the spent deposit coin is known to the source and ties the change's group to it.
+    let deposit = tx(2)
+        .spend(&fund, 0)
+        .out(30_000, Some(addr('w', 0xaa)), EXT)
+        .out(20_000, Some(addr('w', 0xab)), EXT)
+        .out(19_000, Some(a2.clone()), MY_CHANGE);
+    let mut labels = LabelIndex::default();
+    labels.insert(LabelType::Tx, deposit.txid.clone(), "#kyc".into());
+    let rows = [fund, deposit];
+    let r = report_of(&rows, &labels);
+    assert_eq!(r.coins.len(), 1);
+    assert_eq!(r.coins[0].origin, Origin::Unknown);
+    assert!(r.coins[0].kyc_linked);
+    assert!(r.coins[0].notes.contains(&CoinNote {
+        kind: FindingKind::KycLink { kyc_coins: 1 },
+        level: Level::Caution,
+    }));
+    let g = &r.groups[0];
+    assert_eq!(
+        (g.kyc, g.non_kyc, g.kyc_spent_only),
+        (true, false, true),
+        "the group is tied to a KYC source only through the spent deposit coin"
     );
 }
 
@@ -595,7 +625,7 @@ fn two_groups(a: u8, b: u8) -> Vec<Rows> {
 /// The report of `rows`, with the wallets' default origins.
 fn report_with_defaults(rows: &[Rows], defaults: &[(&str, Origin)]) -> Report {
     let txs = history(rows);
-    let ix = history::coins_index(&txs, &LabelIndex::default(), &config())
+    let ix = history::coins_index(&txs, &LabelIndex::default(), &config(), &Default::default())
         .with_wallet_origins(defaults.iter().map(|(w, o)| (w.to_string(), *o)).collect());
     report(&txs, &ix, &settings())
 }
@@ -811,7 +841,7 @@ fn the_report_agrees_with_the_coins_analysis_and_serializes_flat() {
     let rows = [f1, f2, spend, f4, f5];
     let r = report_of(&rows, &labels);
     let txs = history(&rows);
-    let ix = history::coins_index(&txs, &labels, &config());
+    let ix = history::coins_index(&txs, &labels, &config(), &Default::default());
     assert_eq!(r.coins, coins::analyze(&txs, &ix, &settings()));
     let json = serde_json::to_value(&r).unwrap();
     assert_eq!(
@@ -944,6 +974,7 @@ fn a_report_computes_the_profiles_once_and_shares_the_change_habits() {
             &LabelIndex::default(),
             &config(),
             fingerprint::change_sides_of(&profile),
+            &Default::default(),
         );
         let shared = report_with(
             &txs,

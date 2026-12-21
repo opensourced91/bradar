@@ -140,3 +140,7 @@ Each step leaves `master` complete and usable:
 - **2026-12-20 — the Source field edits one name.** When a label names two or more sources, the
   Source field shows them read-only and says to edit the label text. A coin linked to several
   sources gets them from its group, not from the label editor.
+- **2026-12-21 — your node's channel openings are never deposits.** A transaction that funds a
+  channel of your own node is not a deposit: its inputs are not counted as coins known to a
+  source, and its transaction label keeps D40's inheritance (its owned outputs, the change
+  included, take the tag).

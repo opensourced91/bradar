@@ -4,13 +4,14 @@
 //!
 //! The rules (each at most once, except where said):
 //!
-//! - [`AdviceKind::NeverMix`] (**Exposed**) — when you hold a set of coins tied to a KYC coin
-//!   (spent or not) **and** a set made only of non-KYC coins: spending them together would
-//!   carry your identity over to the non-KYC ones. One per named KYC group; the KYC coins linked
-//!   to no other share one. Never for two non-KYC groups, or a group of unknown origin.
+//! - [`AdviceKind::NeverMix`] (**Exposed**) — when you hold a set of coins tied to a KYC source
+//!   (`Group.kyc`: a coin marked KYC, or one spent in a deposit to a source; spent or not) **and**
+//!   a set made only of non-KYC coins: spending them together would carry your identity over to
+//!   the non-KYC ones. One per named KYC group; the coins tied to no other share one. Never for
+//!   two non-KYC groups, or a group of unknown origin.
 //! - [`AdviceKind::KeepApart`] (**Caution**) — a **named** group (two coins or more) that holds
-//!   a KYC coin or an Exposed coin, unless a *never mix* already names it: whatever is spent
-//!   with it joins what an observer already knows about it.
+//!   a coin known to a KYC source or an Exposed coin, unless a *never mix* already names it:
+//!   whatever is spent with it joins what an observer already knows about it.
 //! - [`AdviceKind::FreezeDust`] (**Caution**) — your unspent coins with a dust note.
 //! - [`AdviceKind::ChangeWithMixed`] (**Caution**) — when you hold coinjoin change and mixed
 //!   coinjoin outputs.
@@ -52,7 +53,7 @@ pub struct Advice {
 pub enum AdviceKind {
     /// Never spend the `kyc` groups with the `non_kyc` ones.
     NeverMix {
-        /// One named group tied to a KYC coin — or every unnamed one (single coins).
+        /// One named group tied to a KYC source — or every unnamed one (single coins).
         kyc: Vec<usize>,
         /// Every group made only of non-KYC coins.
         non_kyc: Vec<usize>,
@@ -168,7 +169,7 @@ pub fn advice(
         }
     }
 
-    // Keep apart: a named group tied to a KYC coin, or holding an Exposed coin.
+    // Keep apart: a named group tied to a coin known to a KYC source, or holding an Exposed coin.
     for (g, group) in groups.iter().enumerate() {
         let exposed = || {
             group

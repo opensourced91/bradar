@@ -15,8 +15,8 @@
 
 use super::fingerprint::{self, TxMeta};
 use super::next_spend::{self, NextSpends};
-use super::{HistoryIndex, HistoryTx, TxView, WalletScript, wallet_script};
-use crate::labels::{LabelIndex, Origin, OriginFrom, outpoint_ref};
+use super::{HistoryIndex, HistoryTx, TxView, WalletScript, is_deposit, wallet_script};
+use crate::labels::{LabelIndex, Origin, OriginFrom, origin_tag, outpoint_ref};
 use crate::wallet::config::Config;
 use crate::wallet::pending_tx::PendingTx;
 use crate::wallet::transactions::{InputView, OutputView};
@@ -71,6 +71,83 @@ pub fn load_index(
     })
 }
 
+/// The txids of your node's channel funding transactions, as [`super::is_deposit`] takes them:
+/// [`crate::lightning::channels::ChannelIndex::fundings`] as data.
+pub fn fundings(channels: &crate::lightning::channels::ChannelIndex) -> HashSet<String> {
+    channels
+        .fundings()
+        .map(|(txid, _)| txid.to_string())
+        .collect()
+}
+
+/// The tag of `txid`'s transaction label (D67 §2): `Some(Origin::Kyc)` for a KYC tag `#nokyc`
+/// doesn't contradict; `None` without a tag.
+fn tx_tag(labels: &LabelIndex, txid: &str) -> Option<Origin> {
+    labels.tx.get(txid).and_then(|label| origin_tag(label))
+}
+
+/// A coin's origin from its labels, with D67 §2's narrowed inheritance: a deposit with three or
+/// more outputs doesn't pass its transaction tag on to its owned coins (`narrowed` holds those
+/// txids; a coin's own label or its address's still decides).
+fn tagged_origin(
+    labels: &LabelIndex,
+    narrowed: &HashSet<&str>,
+    txid: &str,
+    vout: u32,
+    address: Option<&str>,
+) -> Option<(Origin, OriginFrom)> {
+    let (origin, from) = labels.tagged_origin_from(txid, vout, address)?;
+    if from == OriginFrom::Transaction && narrowed.contains(txid) {
+        return None;
+    }
+    Some((origin, from))
+}
+
+/// The deposit facts of one tx (D67 §2), or `None` when it isn't a deposit: the outpoints of your
+/// coins it spends, and whether its transaction tag no longer passes to its owned outputs (a
+/// deposit with three or more outputs; with two, the change still inherits it). The one place
+/// the rule is applied for the three loading paths ([`deposits`], [`coins_index_with_sides`],
+/// [`lightning_facts`]).
+fn deposit_facts(
+    txid: &str,
+    view: &TxView<'_>,
+    labels: &LabelIndex,
+    fundings: &HashSet<String>,
+) -> Option<(Vec<String>, bool)> {
+    if !is_deposit(txid, view, tx_tag(labels, txid), fundings) {
+        return None;
+    }
+    let spent = view
+        .owned_inputs()
+        .filter_map(|(coin, _)| {
+            let (prev_txid, prev_vout) = coin.spends?;
+            Some(outpoint_ref(prev_txid, prev_vout))
+        })
+        .collect();
+    Some((spent, view.outputs.len() >= 3))
+}
+
+/// The deposit facts over `txs` in one pass (D67 §2): the outpoints of your coins spent in a
+/// deposit, and the txids whose transaction tag no longer passes to their owned outputs (a
+/// deposit with three or more outputs; with two, the change still inherits it).
+fn deposits<'a>(
+    txs: &[HistoryTx<'a>],
+    labels: &LabelIndex,
+    fundings: &HashSet<String>,
+) -> (HashSet<String>, HashSet<&'a str>) {
+    let mut deposit_inputs = HashSet::new();
+    let mut narrowed = HashSet::new();
+    for tx in txs {
+        if let Some((spent, narrows)) = deposit_facts(tx.txid, &tx.view, labels, fundings) {
+            deposit_inputs.extend(spent);
+            if narrows {
+                narrowed.insert(tx.txid);
+            }
+        }
+    }
+    (deposit_inputs, narrowed)
+}
+
 /// The one-transaction [`HistoryIndex`] from [`load_index`]'s rows: pure, so the caller can
 /// release the DB lock before the whole-history views, fingerprinting and next-spend assessment.
 pub fn index_from(
@@ -79,20 +156,23 @@ pub fn index_from(
     pending: &[PendingTx],
     config: &Config,
     labels: &LabelIndex,
+    fundings: &HashSet<String>,
 ) -> HistoryIndex {
+    let txs = views(&rows.stored, pending);
+    let (deposit_inputs, narrowed) = deposits(&txs, labels, fundings);
     let origins = tx
         .inputs
         .iter()
         .filter(|c| c.owned.is_some())
         .filter_map(|c| {
             let (txid, vout) = c.spends?;
-            let tagged = labels.tagged_origin_from(txid, vout, c.address)?;
+            let tagged = tagged_origin(labels, &narrowed, txid, vout, c.address)?;
             Some((outpoint_ref(txid, vout), tagged))
         })
         .collect();
-    let txs = views(&rows.stored, pending);
     let index = HistoryIndex::new(rows.receives, wallet_scripts(config))
         .with_origins(origins)
+        .with_deposit_inputs(deposit_inputs)
         .with_wallet_origins(wallet_origins(config))
         .with_change_sides(fingerprint::change_sides(&txs));
     // D53: the next-spend picks need the whole history and the stored answers too.
@@ -110,6 +190,7 @@ pub fn index(
     pending: &[PendingTx],
     config: &Config,
     labels: &LabelIndex,
+    fundings: &HashSet<String>,
 ) -> Result<HistoryIndex, Box<dyn Error>> {
     Ok(index_from(
         load_index(conn, tx, pending)?,
@@ -117,6 +198,7 @@ pub fn index(
         pending,
         config,
         labels,
+        fundings,
     ))
 }
 
@@ -338,8 +420,9 @@ pub fn full_index(
     labels: &LabelIndex,
     config: &Config,
     checked: &NextSpends,
+    fundings: &HashSet<String>,
 ) -> HistoryIndex {
-    let index = coins_index(txs, labels, config);
+    let index = coins_index(txs, labels, config, fundings);
     let next = next_spend::index(txs, &index, checked, config.check_next_spends);
     index.with_next_spends(next)
 }
@@ -352,18 +435,32 @@ pub fn full_index_with_sides(
     config: &Config,
     checked: &NextSpends,
     sides: HashMap<String, fingerprint::ChangeSide>,
+    fundings: &HashSet<String>,
 ) -> HistoryIndex {
-    let index = coins_index_with_sides(txs, labels, config, sides);
+    let index = coins_index_with_sides(txs, labels, config, sides, fundings);
     let next = next_spend::index(txs, &index, checked, config.check_next_spends);
     index.with_next_spends(next)
 }
 
 /// The [`HistoryIndex`] of the whole history: how many coins each of your addresses received
 /// (stored and pending outputs paying it — counted from `txs`, no query), the wallets' script
-/// kinds, the origin your label tags give every coin of yours (`labels`), the wallets' default
-/// origins, and their change habits (D43, [`fingerprint::change_sides`]).
-pub fn coins_index(txs: &[HistoryTx<'_>], labels: &LabelIndex, config: &Config) -> HistoryIndex {
-    coins_index_with_sides(txs, labels, config, fingerprint::change_sides(txs))
+/// kinds, the origin your label tags give every coin of yours (`labels`, with D67 §2's narrowed
+/// deposit inheritance), the coins known to a KYC source through a deposit, the wallets' default
+/// origins, and their change habits (D43, [`fingerprint::change_sides`]). `fundings` = your
+/// node's channel funding txids ([`fundings`]).
+pub fn coins_index(
+    txs: &[HistoryTx<'_>],
+    labels: &LabelIndex,
+    config: &Config,
+    fundings: &HashSet<String>,
+) -> HistoryIndex {
+    coins_index_with_sides(
+        txs,
+        labels,
+        config,
+        fingerprint::change_sides(txs),
+        fundings,
+    )
 }
 
 /// [`coins_index`] with the wallets' change habits already known (see [`full_index_with_sides`]).
@@ -372,22 +469,32 @@ pub fn coins_index_with_sides(
     labels: &LabelIndex,
     config: &Config,
     sides: HashMap<String, fingerprint::ChangeSide>,
+    fundings: &HashSet<String>,
 ) -> HistoryIndex {
     let mut receives: HashMap<String, u32> = HashMap::new();
     let mut origins: HashMap<String, (Origin, OriginFrom)> = HashMap::new();
+    let mut deposit_inputs: HashSet<String> = HashSet::new();
+    let mut narrowed: HashSet<&str> = HashSet::new();
     for tx in txs {
+        if let Some((spent, narrows)) = deposit_facts(tx.txid, &tx.view, labels, fundings) {
+            deposit_inputs.extend(spent);
+            if narrows {
+                narrowed.insert(tx.txid);
+            }
+        }
         for out in tx.view.outputs.iter().filter(|o| o.owned.is_some()) {
             if let Some(address) = out.address {
                 let n = receives.entry(address.to_string()).or_insert(0);
                 *n = n.saturating_add(1);
             }
-            if let Some(tagged) = labels.tagged_origin_from(tx.txid, out.n, out.address) {
+            if let Some(tagged) = tagged_origin(labels, &narrowed, tx.txid, out.n, out.address) {
                 origins.insert(outpoint_ref(tx.txid, out.n), tagged);
             }
         }
     }
     HistoryIndex::new(receives, wallet_scripts(config))
         .with_origins(origins)
+        .with_deposit_inputs(deposit_inputs)
         .with_wallet_origins(wallet_origins(config))
         .with_change_sides(sides)
 }
@@ -407,12 +514,83 @@ const OWNED_INPUTS_SQL: &str = "
 /// One row of [`OWNED_INPUTS_SQL`]: the coin spent (`txid`, `vout`), its address, its wallet.
 type OwnedInput = (String, u32, Option<String>, String);
 
+/// One stored tx's inputs, owner-tagged like [`ALL_INPUTS_SQL`], restricted to `?1` (the
+/// primary key): what checking a coin's creating tx for [`is_deposit`] needs.
+const ONE_INPUTS_SQL: &str = "
+    SELECT i.vin, i.prev_txid, i.prev_vout,
+           COALESCE(i.value, p.value), COALESCE(i.address, p.address), a.wallet_id, a.chain,
+           a.addr_index, i.sequence, i.low_r
+      FROM inputs i
+      LEFT JOIN outputs p   ON p.txid = i.prev_txid AND p.vout = i.prev_vout
+      LEFT JOIN addresses a ON a.address = COALESCE(i.address, p.address)
+     WHERE i.txid = ?1
+     ORDER BY i.vin";
+
+/// One stored tx's outputs, owner-tagged like [`ALL_OUTPUTS_SQL`], restricted to `?1`.
+const ONE_OUTPUTS_SQL: &str = "
+    SELECT o.vout, o.value, o.address, a.wallet_id, a.chain, a.addr_index
+      FROM outputs o
+      LEFT JOIN addresses a ON a.address = o.address
+     WHERE o.txid = ?1
+     ORDER BY o.vout";
+
+/// One stored tx's rows as [`stored_tx_view`] returns them: its inputs and outputs,
+/// owner-tagged like [`load`].
+type StoredViews = (Vec<InputView>, Vec<OutputView>);
+
+/// One stored tx's rows, owner-tagged like [`load`], from three indexed lookups: the deposit
+/// check of a coin's creating transaction in [`lightning_facts`]. `None` when it isn't stored.
+fn stored_tx_view(conn: &Connection, txid: &str) -> Result<Option<StoredViews>, Box<dyn Error>> {
+    let exists: bool = conn
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM txs WHERE txid = ?1)")?
+        .query_row([txid], |r| r.get(0))?;
+    if !exists {
+        return Ok(None);
+    }
+    let path = |chain: Option<u32>, index: Option<u32>| chain.zip(index);
+    let inputs = conn
+        .prepare_cached(ONE_INPUTS_SQL)?
+        .query_map([txid], |r| {
+            Ok(InputView {
+                vin: r.get(0)?,
+                prev_txid: r.get(1)?,
+                prev_vout: r.get(2)?,
+                value: r.get(3)?,
+                address: r.get(4)?,
+                owner: r.get(5)?,
+                change: false,
+                chain: r.get::<_, Option<u32>>(6)?.unwrap_or(0),
+                path: path(r.get(6)?, r.get(7)?),
+                sequence: r.get(8)?,
+                low_r: r.get(9)?,
+                from_your_spend: false,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let outputs = conn
+        .prepare_cached(ONE_OUTPUTS_SQL)?
+        .query_map([txid], |r| {
+            Ok(OutputView {
+                vout: r.get(0)?,
+                value: r.get(1)?,
+                address: r.get(2)?,
+                owner: r.get(3)?,
+                change: false,
+                chain: r.get::<_, Option<u32>>(4)?.unwrap_or(0),
+                path: path(r.get(4)?, r.get(5)?),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some((inputs, outputs)))
+}
+
 /// What the Lightning findings read ([`super::lightning::NodeFacts`]): the node's announced
 /// addresses and open channels from `view` (the poll task's snapshot, in memory), the stored
 /// invoices' route hints, and each channel your node funded with the origins of your coins its
 /// funding tx spent — the same origin rule as everywhere (a label tag, else the wallet's
 /// default: [`HistoryIndex::coin_origin`]). Bounded: one pass over the node's invoices, one
-/// indexed query per funding tx (a few per channel).
+/// indexed query per funding tx (its owned inputs), and three indexed lookups (existence, inputs,
+/// outputs) per distinct creating tx of a funding input (a few per channel).
 ///
 /// Borrowing: everything comes in as `&` — the facts are new owned values, so the caller can
 /// release the DB lock and the session's view as soon as this returns.
@@ -440,12 +618,29 @@ pub fn lightning_facts(
             .collect::<Result<Vec<_>, _>>()?;
         inputs.insert(txid.to_string(), rows);
     }
+    let fundings = fundings(channels);
+    // A coin's origin from its own label or address is unaffected; one from its creating tx's
+    // label loses it when that tx is a deposit with three or more outputs (D67 §2).
+    let mut narrowed: HashSet<&str> = HashSet::new();
+    let mut checked: HashSet<&str> = HashSet::new();
+    for (prev_txid, _, _, _) in inputs.values().flatten() {
+        if !checked.insert(prev_txid.as_str()) {
+            continue;
+        }
+        let Some((ins, outs)) = stored_tx_view(conn, prev_txid)? else {
+            continue;
+        };
+        let view = TxView::new(&ins, &outs);
+        if deposit_facts(prev_txid, &view, labels, &fundings).is_some_and(|(_, narrows)| narrows) {
+            narrowed.insert(prev_txid.as_str());
+        }
+    }
     let tagged = inputs
         .values()
         .flatten()
         .filter_map(|(txid, vout, address, _)| {
-            let origin = labels.tagged_origin_from(txid, *vout, address.as_deref())?;
-            Some((outpoint_ref(txid, *vout), origin))
+            let tagged = tagged_origin(labels, &narrowed, txid, *vout, address.as_deref())?;
+            Some((outpoint_ref(txid, *vout), tagged))
         })
         .collect();
     let index = HistoryIndex::default()

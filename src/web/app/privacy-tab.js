@@ -93,24 +93,24 @@
   // in coins already spent, since the card shows only the coins you hold.
   function mixSentence(g, who) {
     const k = g.kyc_spent_only === true, n = g.non_kyc_spent_only === true;
-    if (k && n) return `${who} is linked to coins you marked KYC and non-KYC, all already spent.`;
+    if (k && n) return `${who} is linked to coins known to a KYC source and to non-KYC coins, all already spent.`;
     // One side held, the other spent: a loose coin is itself the held side.
-    if (k) return g.letter ? `${who} links coins you marked non-KYC to a coin you marked KYC and already spent.`
-      : `${who}, marked non-KYC, is linked to a coin you marked KYC and already spent.`;
-    if (n) return g.letter ? `${who} links coins you marked KYC to a coin you marked non-KYC and already spent.`
-      : `${who}, marked KYC, is linked to a coin you marked non-KYC and already spent.`;
-    return g.letter ? `${who} links coins you marked KYC with coins you marked non-KYC.`
-      : `${who} is linked to coins you marked KYC and to coins you marked non-KYC.`;
+    if (k) return g.letter ? `${who} links non-KYC coins to a coin known to a KYC source and already spent.`
+      : `${who}, marked non-KYC, is linked to a coin known to a KYC source and already spent.`;
+    if (n) return g.letter ? `${who} links coins known to a KYC source to a non-KYC coin and already spent.`
+      : `${who}, known to a KYC source, is linked to a non-KYC coin and already spent.`;
+    return g.letter ? `${who} links coins known to a KYC source with coins marked non-KYC.`
+      : `${who} is linked to coins known to a KYC source and to coins marked non-KYC.`;
   }
-  // A group card's line when an origin it carries comes only from coins already spent (pure):
-  // the card lists only the coins you hold, so it says where the KYC link comes from. Always for
+  // A group card's line when a side it carries comes only from coins already spent (pure): the
+  // card lists only the coins you hold, so it says where the KYC link comes from. Always for
   // KYC; for non-KYC only when the card is tagged KYC + non-KYC.
   function spentOriginText(g) {
     const k = g.kyc === true && g.kyc_spent_only === true;
     const n = g.kyc === true && g.non_kyc === true && g.non_kyc_spent_only === true;
-    if (k && n) return "Linked to coins you marked KYC and non-KYC and already spent.";
-    if (k) return "Linked to a coin you marked KYC and already spent.";
-    if (n) return "Linked to a coin you marked non-KYC and already spent.";
+    if (k && n) return "Linked to coins known to a KYC source and to non-KYC coins, all already spent.";
+    if (k) return "Linked to a coin known to a KYC source and already spent.";
+    if (n) return "Linked to a coin marked non-KYC and already spent.";
     return "";
   }
   // `groups`: every group, at the server's indexes; `advice`: the report's advice. A group tying
@@ -360,7 +360,7 @@
       title: (a, gs) => `Never spend ${orList(sideText(a.kyc || [], gs, "kyc"))} with ${orList(sideText(a.non_kyc || [], gs, "non_kyc"))}`,
       // A mixed group's headline already says the point: the generic sentence then goes, so
       // the item says it once.
-      text: (a, gs, all) => mixLines(asIdx(a.kyc), gs, all) || "On one side, coins tied to a coin you marked KYC; on the other, only coins you marked non-KYC. Spent together, an observer who knows the KYC coin is yours could tie the non-KYC coins to you as well.",
+      text: (a, gs, all) => mixLines(asIdx(a.kyc), gs, all) || "On one side, coins tied to a coin known to a KYC source; on the other, only coins marked non-KYC. Spent together, an observer who knows the KYC coin is yours could tie the non-KYC coins to you as well.",
       coins: (a, gs) => [...looseRefs(a.kyc || [], gs), ...looseRefs(a.non_kyc || [], gs)],
       why: "Chain analysis assumes every coin spent in one transaction has one owner. Coins already tied to your identity pass that link on to whatever they are spent with.",
       todo: "In your signing wallet's coin control, never select these coins for the same payment. Keeping KYC and non-KYC coins in separate wallets or accounts makes it hard to do by mistake.",
@@ -368,7 +368,7 @@
     keep_apart: {
       title: (a, gs) => `Keep ${gref(gs[a.group])} apart from your other coins`,
       text: (a, gs, all) => mixLines([a.group], gs, all) + (gs[a.group]?.kyc === true
-        ? "It holds a coin you marked KYC, or is linked to one. Spending it with coins from other sources would link those sources to your identity."
+        ? "It holds a coin known to a KYC source, or is linked to one. Spending it with coins from other sources would link those sources to your identity."
         : "An observer can already link some of its coins with near certainty. Whatever you spend with them joins that link."),
       coins: () => [],
       why: "Anyone who knows one coin of a group is yours can follow the others. Each coin spent with them widens what they can see.",
@@ -409,7 +409,7 @@
   const capName = (g, all) => { const n = groupName(g, all); return g?.letter ? n.replace(">group ", ">Group ") : `T${n.slice(1)}`; };
   ADVICE.close_in_time = {
     title: () => "Don't spend separated groups close together",
-    text: a => `Timing alone can link groups that share no transaction${a.kyc === true ? " — here a group tied to a coin you marked KYC and one of only non-KYC coins" : ""}.`,
+    text: a => `Timing alone can link groups that share no transaction${a.kyc === true ? " — here a group tied to a coin known to a KYC source and one of only non-KYC coins" : ""}.`,
     // One line per pair, with what the groups' data says of it (each group lists the other).
     detail: (a, gs, all) => {
       const list = g => Array.isArray(g.close_in_time) ? g.close_in_time : [];

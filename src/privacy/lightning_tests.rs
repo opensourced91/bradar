@@ -405,7 +405,7 @@ fn channel_history() -> (Vec<Rows>, ChannelIndex) {
 fn the_notes_join_the_coins_own_and_the_advice_follows() {
     let (rows, channels) = channel_history();
     let txs = history(&rows);
-    let ix = history::coins_index(&txs, &LabelIndex::default(), &config());
+    let ix = history::coins_index(&txs, &LabelIndex::default(), &config(), &Default::default());
     let open = &rows[2];
     let facts = NodeFacts {
         announced: Some(AddressCounts {
@@ -567,7 +567,7 @@ fn only_a_classic_close_advises_taproot_at_note_level() {
     )]);
     let rows = [theirs, close];
     let txs = history(&rows);
-    let ix = history::coins_index(&txs, &LabelIndex::default(), &config());
+    let ix = history::coins_index(&txs, &LabelIndex::default(), &config(), &Default::default());
     let wallets = fingerprint::profiles(&txs);
     let r = report_with(
         &txs,
@@ -598,7 +598,7 @@ fn only_a_classic_close_advises_taproot_at_note_level() {
 fn a_coins_history_shows_the_lightning_note_at_the_step_that_added_it() {
     let (rows, channels) = channel_history();
     let txs = history(&rows);
-    let ix = history::coins_index(&txs, &LabelIndex::default(), &config());
+    let ix = history::coins_index(&txs, &LabelIndex::default(), &config(), &Default::default());
     let open = &rows[2];
     let h = provenance::history(
         &txs,

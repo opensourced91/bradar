@@ -10,7 +10,7 @@ your history and the origins in your labels and wallets, plus your own server's 
 how the payments you made were spent next (see [Settings → Privacy](settings.md#settings--privacy)). There is no score: like everywhere else, findings are **Note**, **Caution** or
 **Exposed**, in amber.
 
-![The Privacy tab, top to bottom. Summary: "1 of your 13 coins is Exposed and 4 need caution. 1 has a note; the other 7 have none. Your coins form 1 group an observer could link. 11 coins aren't linked to any other.", the sentence on how many coins have their public key visible and their total, and the balance-by-level bar (Exposed <1%, Caution 3%, Note 6%, No notes 91%). Then What you can do, numbered: 1 Exposed "Never spend group A with your unlinked non-KYC coin", saying only "Group A links coins you marked non-KYC to a coin you marked KYC and already spent. An observer who knows a KYC coin is yours can tie the others to you as well.", with the coin "Invoice 42 — design work #nokyc" as a button and its Why? · What you can do opened; 2 Exposed "Never spend your unlinked KYC coin with your unlinked non-KYC coin" with its two coins; 3 Caution "Keep the dust frozen"; 4 Caution "Your change is always the last output in Savings" — "In all 5 of this wallet's spends with change" — with "Fingerprint: Savings"; 5 Note "Don't spend separated groups close together" with its pair: Group A and the coin at bc1q… spent 2 blocks apart, 3 times within 6 blocks. Then Evidence — coins an observer could link: the Group A card (a change coin and "Meetup again #nokyc", tagged KYC + non-KYC, the line "linked: change of 2 payments, then spent together with its change (7249…551a)", Show all 3 transactions, and "Advice: ↑ 1 · ↑ 5") and the Not linked card (five of its eleven coins, Show 6 more coins, "Advice: ↑ 1 · ↑ 2 · ↑ 3 · ↑ 5"); each coin's dot carries only its origin letter, its level a chip. Last, Evidence — your wallets' fingerprint: Savings (its spends span Sep 2020; its six traits: change last 5 of 5, Version 2, no locktime, every input final, RBF on, sorted (BIP69); Advice: ↑ 4) and Spending (one spend, Sep 2020; its three traits)](../images/privacy-tab.png)
+![The Privacy tab, top to bottom. Summary: "1 of your 13 coins is Exposed and 4 need caution. 1 has a note; the other 7 have none. Your coins form 1 group an observer could link. 11 coins aren't linked to any other.", the sentence on how many coins have their public key visible and their total, and the balance-by-level bar (Exposed <1%, Caution 3%, Note 6%, No notes 91%). Then What you can do, numbered: 1 Exposed "Never spend group A with your unlinked non-KYC coin", saying only "Group A links non-KYC coins to a coin known to a KYC source and already spent. An observer who knows a KYC coin is yours can tie the others to you as well.", with the coin "Invoice 42 — design work #nokyc" as a button and its Why? · What you can do opened; 2 Exposed "Never spend your unlinked KYC coin with your unlinked non-KYC coin" with its two coins; 3 Caution "Keep the dust frozen"; 4 Caution "Your change is always the last output in Savings" — "In all 5 of this wallet's spends with change" — with "Fingerprint: Savings"; 5 Note "Don't spend separated groups close together" with its pair: Group A and the coin at bc1q… spent 2 blocks apart, 3 times within 6 blocks. Then Evidence — coins an observer could link: the Group A card (a change coin and "Meetup again #nokyc", tagged KYC + non-KYC, the line "linked: change of 2 payments, then spent together with its change (7249…551a)", Show all 3 transactions, and "Advice: ↑ 1 · ↑ 5") and the Not linked card (five of its eleven coins, Show 6 more coins, "Advice: ↑ 1 · ↑ 2 · ↑ 3 · ↑ 5"); each coin's dot carries only its origin letter, its level a chip. Last, Evidence — your wallets' fingerprint: Savings (its spends span Sep 2020; its six traits: change last 5 of 5, Version 2, no locktime, every input final, RBF on, sorted (BIP69); Advice: ↑ 4) and Spending (one spend, Sep 2020; its three traits)](../images/privacy-tab.png)
 
 **Summary**
 
@@ -23,7 +23,7 @@ how the payments you made were spent next (see [Settings → Privacy](settings.m
   addresses already spent from; a coin marked *Key not yet visible* on
   [Coins](everyday-use.md#coin-privacy) is not counted, and the sentence is absent when no coin
   has a visible key.
-- A group that links coins you marked **KYC** with coins you marked **non-KYC** is said in the
+- A group that links coins known to a **KYC source** with coins marked **non-KYC** is said in the
   advice about it (below). Only when no advice names such a group does the summary carry its
   **Exposed** line.
 - **Your balance by level** — a thin bar split into Exposed, Caution, Note and No notes, with
@@ -43,27 +43,27 @@ and **Why? · What you can do**:
 
 | Advice | Level | When |
 |---|---|---|
-| **Never spend group A with group B** | Exposed | One side holds a coin you marked KYC (or is linked to one), the other only coins you marked non-KYC. Coins linked to nothing else are listed together (*your unlinked KYC coin*, *2 unlinked non-KYC coins*). Two non-KYC groups, or a group of unknown origin, never get this. |
+| **Never spend group A with group B** | Exposed | One side is tied to a KYC source — a coin marked KYC (or a wallet's default), or one spent in a deposit to a source, spent or not — the other only coins marked non-KYC. Coins linked to nothing else are listed together (*your unlinked KYC coin*, *2 unlinked non-KYC coins*). Two non-KYC groups, or a group of unknown origin, never get this. |
 | **Keep group C apart from your other coins** | Caution | A group of two coins or more that holds a KYC coin or an Exposed coin — when no *Never spend* already names it. |
 | **Keep the dust frozen** | Caution | You hold tiny coins from someone else (possible dust, Settings → Privacy). |
 | **Don't spend coinjoin change with mixed coins** | Caution | You hold both a coinjoin's change and mixed coinjoin outputs. |
 | **Don't merge mixed coins together** | Caution | You hold two mixed coinjoin outputs or more. |
 | **Your change is always the last output in Savings** | Caution | A wallet's change took the same place in every one of 5 spends or more. The fix is in the signing wallet: a setting that shuffles or sorts the outputs, or a wallet that does. |
-| **Don't spend separated groups close together** | Caution when a group tied to a KYC coin and one of only non-KYC coins are among them, else Note | Two of your groups were spent within 6 blocks (about an hour) of each other. One line per pair (with its own level when the pairs differ): *Group A and group B were spent close in time: 2 blocks apart (the two transactions, each a link) — 3 times within 6 blocks.* Timing alone can link groups that share no transaction — one person spending from two wallets in one sitting. A pair is a **Caution** when one group is tied to a coin you marked KYC (or a wallet's default) and the other holds only non-KYC coins, a **Note** otherwise. Only confirmed spends count, and never a coinjoin. Let hours or days pass between spending from groups you keep apart. |
+| **Don't spend separated groups close together** | Caution when a group tied to a coin known to a KYC source and one of only non-KYC coins are among them, else Note | Two of your groups were spent within 6 blocks (about an hour) of each other. One line per pair (with its own level when the pairs differ): *Group A and group B were spent close in time: 2 blocks apart (the two transactions, each a link) — 3 times within 6 blocks.* Timing alone can link groups that share no transaction — one person spending from two wallets in one sitting. A pair is a **Caution** when one group is tied to a coin known to a KYC source (marked KYC, a wallet's default, or spent in a deposit) and the other holds only non-KYC coins, a **Note** otherwise. Only confirmed spends count, and never a coinjoin. Let hours or days pass between spending from groups you keep apart. |
 | **Coins at the same address are already linked — spending them together costs no extra privacy** | Note | Two coins or more sit at one address. |
 
 When close-in-time analysis reaches its work limit, the tab warns that the pairs and counts shown
 may be incomplete; the rest of the privacy report is still shown.
 
-A group that links coins you marked **KYC** with coins you marked **non-KYC** opens the item
+A group that links coins known to a **KYC source** with coins marked **non-KYC** opens the item
 that names it with an **Exposed** sentence — whoever knows the KYC coin is yours can tie the
 others to you as well — and says when one side is a coin you have already spent (*Group A links
-coins you marked non-KYC to a coin you marked KYC and already spent.*). *Your change is always
+non-KYC coins to a coin known to a KYC source and already spent.*). *Your change is always
 the last output* says in how many spends. *Group A* in a piece of advice is a button: it takes
 you to that group's card. The first five show; **Show N more** opens the rest. When there is
 nothing to advise, the tab says so.
 
-![Item 6 of What you can do, Caution "Don't spend separated groups close together": "Timing alone can link groups that share no transaction — here a group tied to a coin you marked KYC and one of only non-KYC coins." and one line per pair — Note: Group A and the coin at bc1q… were spent close in time, 2 blocks apart (two transactions), 3 times within 6 blocks; Caution: Group B and the coin at bc1q… 1 block apart, "an observer who knows the KYC coins are yours could tie the non-KYC ones to you too" — with Why? · What you can do opened](../images/privacy-close-in-time.png)
+![Item 6 of What you can do, Caution "Don't spend separated groups close together": "Timing alone can link groups that share no transaction — here a group tied to a coin known to a KYC source and one of only non-KYC coins." and one line per pair — Note: Group A and the coin at bc1q… were spent close in time, 2 blocks apart (two transactions), 3 times within 6 blocks; Caution: Group B and the coin at bc1q… 1 block apart, "an observer who knows the KYC coins are yours could tie the non-KYC ones to you too" — with Why? · What you can do opened](../images/privacy-close-in-time.png)
 
 **Evidence — coins an observer could link**
 
@@ -87,7 +87,7 @@ nothing to advise, the tab says so.
 - A group mixing origins carries a **KYC + non-KYC** tag; a group holding an Exposed coin has an
   amber border.
 - A card lists only the coins you hold. When its KYC link comes from a coin you have already
-  spent, it says so: *Linked to a coin you marked KYC and already spent.* — on a KYC + non-KYC
+  spent, it says so: *Linked to a coin known to a KYC source and already spent.* — on a KYC + non-KYC
   card, the advice item about the group says it instead.
 - **Not linked** lists the coins an observer can't tie to any other coin you hold: those with
   notes first (the most serious first), then the largest — five, then **Show N more coins**.

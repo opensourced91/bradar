@@ -195,6 +195,76 @@ fn script_type_comes_from_the_address() {
     assert_eq!(ScriptType::of(Some("not an address")), ScriptType::Unknown);
 }
 
+// ---------- deposits to a KYC source (D67 §2) ----------
+
+#[test]
+fn is_deposit_needs_a_kyc_tag_a_spend_and_an_external_output() {
+    use crate::labels::Origin;
+    use std::collections::HashSet;
+    let fundings = HashSet::new();
+    let tx = simple_spend();
+    let view = tx.view();
+    assert!(is_deposit("tx", &view, Some(Origin::Kyc), &fundings));
+    assert!(!is_deposit("tx", &view, None, &fundings), "no tag");
+    assert!(
+        !is_deposit("tx", &view, Some(Origin::NonKyc), &fundings),
+        "non-KYC tag"
+    );
+    assert!(
+        !is_deposit("tx", &view, Some(Origin::Unknown), &fundings),
+        "KYC contradicted by #nokyc"
+    );
+    // A payment to yourself: every output is yours.
+    let own = Tx::default()
+        .input(Some(50_000), Some(addr('w', 1)), MINE)
+        .output(20_000, Some(addr('w', 2)), MY_CHANGE)
+        .output(29_000, Some(addr('w', 3)), MINE);
+    assert!(!is_deposit("tx", &own.view(), Some(Origin::Kyc), &fundings));
+    // A withdrawal: none of your coins is spent.
+    let received = Tx::default()
+        .input(Some(50_000), Some(addr('w', 0xa0)), EXT)
+        .output(49_000, Some(addr('w', 4)), MINE);
+    assert!(!is_deposit(
+        "tx",
+        &received.view(),
+        Some(Origin::Kyc),
+        &fundings
+    ));
+    // A coinjoin is never a deposit.
+    let mut pool = Tx::default();
+    for n in 0..5u8 {
+        pool = pool.input(
+            Some(1_000_500),
+            Some(addr('w', 0x40 + n)),
+            if n == 0 { MINE } else { EXT },
+        );
+    }
+    for n in 0..5u8 {
+        pool = pool.output(
+            1_000_000,
+            Some(addr('w', 0x80 + n)),
+            if n == 0 { MINE } else { EXT },
+        );
+    }
+    assert!(detect_coinjoin(&pool.view()).is_some());
+    assert!(!is_deposit(
+        "tx",
+        &pool.view(),
+        Some(Origin::Kyc),
+        &fundings
+    ));
+    // A channel opening of your own node is never a deposit.
+    let funding = simple_spend();
+    let view = funding.view();
+    let fundings = HashSet::from(["channel-open".to_string()]);
+    assert!(!is_deposit(
+        "channel-open",
+        &view,
+        Some(Origin::Kyc),
+        &fundings
+    ));
+}
+
 #[test]
 fn the_view_borrows_the_rows_and_marks_unknowns() {
     let tx = Tx::default()
@@ -1120,7 +1190,15 @@ fn history_index_counts_stored_and_pending_receives_and_reads_wallet_scripts() {
     );
     // The single-key wallet's coins are KYC by default (Settings → Wallets, D40).
     config.wallets[0].origin = Some(crate::labels::Origin::Kyc);
-    let ix = history::index(&conn, &tx.view(), &pending, &config, &Default::default()).unwrap();
+    let ix = history::index(
+        &conn,
+        &tx.view(),
+        &pending,
+        &config,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(ix.receives(&reused), Some(3)); // 2 stored + 1 pending
     assert_eq!(ix.receives(&fresh), Some(1)); // pending only
     assert_eq!(ix.receives(&theirs), None); // not ours: never counted

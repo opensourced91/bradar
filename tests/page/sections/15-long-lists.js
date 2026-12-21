@@ -192,9 +192,9 @@
       const gMix = { letter: "A", coins: [], links: [], kyc: true, non_kyc: true, kyc_spent_only: true };
       const gLoose = { letter: null, coins: [], links: [], kyc: false, non_kyc: true };
       const NM = textOf(BT.adviceItemHTML({ kind: "never_mix", kyc: [0], non_kyc: [1], level: "exposed" }, [gMix, gLoose], new Map(), 1));
-      check(NM.includes("Group A links coins you marked non-KYC") && !NM.includes("On one side"), "never mix: the headline says it, the generic sentence goes");
+      check(NM.includes("Group A links non-KYC coins") && !NM.includes("On one side"), "never mix: the headline says it, the generic sentence goes");
       const NM2 = textOf(BT.adviceItemHTML({ kind: "never_mix", kyc: [1], non_kyc: [2], level: "exposed" }, [gMix, { ...gLoose, kyc: true, non_kyc: false }, gLoose], new Map(), 1));
-      check(NM2.includes("On one side, coins tied to a coin you marked KYC"), "…without a headline it stays");
+      check(NM2.includes("On one side, coins tied to a coin known to a KYC source"), "…without a headline it stays");
 
       // Close in time: one level for every pair → no chip on the lines; different levels → chips.
       const gA = { letter: "A", coins: [], links: [], close_in_time: [{ group: 1, blocks: 2, times: 1, level: "note" }, { group: 2, blocks: 1, times: 1, level: "note" }] };

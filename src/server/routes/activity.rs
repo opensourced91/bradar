@@ -400,7 +400,7 @@ pub(crate) async fn transaction_detail(
         // DB → live state: the label index, the pending snapshot and every row the findings
         // need are read under the lock, in that order; everything after it is pure CPU and runs
         // with the lock released, so a sync write never waits for the fingerprinting.
-        let (ix, pending, detail, channel, rows) = {
+        let (ix, pending, detail, channel, fundings, rows) = {
             let conn = locked(&db);
             let ix = labels::store::index(&conn).map_err(|e| e.to_string())?;
             let pending = reader.and_then(|r| r.snapshot());
@@ -421,12 +421,16 @@ pub(crate) async fn transaction_detail(
             let (txid, inputs, outputs) = detail.rows();
             let channel =
                 wallet::transactions::channel_of(&conn, txid, inputs).map_err(|e| e.to_string())?;
+            // D67 §2: a coin's origin can depend on whether its creating tx is a deposit (and
+            // not a channel funding), so the fundings come in as data.
+            let channels = lightning::channels::index(&conn).map_err(|e| e.to_string())?;
+            let fundings = privacy::history::fundings(&channels);
             let view = privacy::TxView::new(inputs, outputs)
                 .with_meta(detail.meta())
                 .with_txid(txid);
             let rows = privacy::history::load_index(&conn, &view, pending_txs)
                 .map_err(|e| e.to_string())?;
-            (ix, pending, detail, channel, rows)
+            (ix, pending, detail, channel, fundings, rows)
         };
         // The view borrows the detail's rows; the findings own their data, so the borrow ends
         // here and `detail` can move into the body below.
@@ -441,6 +445,7 @@ pub(crate) async fn transaction_detail(
                 pending.as_deref().unwrap_or_default(),
                 &config,
                 &ix,
+                &fundings,
             );
             (
                 server::routes::labels::detail_labels(&ix, txid, inputs, outputs),
