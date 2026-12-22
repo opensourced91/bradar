@@ -500,6 +500,9 @@ fn a_wallet_default_source_is_optional_and_round_trips() {
     stored.check_connection().unwrap();
     assert_eq!(stored.wallets[0].origin_source_name(), None);
 }
+
+// D49: the two markers. A vault saved without them reads as your own receive wallet and is
+// written back byte-identical; set, they round-trip in lowercase; an unknown word is refused.
 #[test]
 fn the_node_markers_are_optional_and_round_trip() {
     let old = format!(
