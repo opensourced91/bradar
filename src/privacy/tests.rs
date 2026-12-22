@@ -1672,3 +1672,66 @@ fn non_kyc_deposit_needs_a_named_deposit_tag_and_a_non_kyc_input() {
             non_kyc: 1,
         }));
 }
+
+#[test]
+fn the_current_deposit_source_does_not_count_as_knowing_an_input() {
+    use super::sources::{KnownSource, Knows};
+    use crate::labels::{Origin, OriginFrom};
+    let tx = two_input_spend();
+    let paid = |name: &str| KnownSource {
+        source: Some(name.to_string()),
+        how: Knows::PaidYou,
+    };
+    let deposit = |name: &str| KnownSource {
+        source: Some(name.to_string()),
+        how: Knows::Deposit,
+    };
+    let direct = |first: Vec<KnownSource>, second: Vec<KnownSource>| {
+        HistoryIndex::default()
+            .with_origins(HashMap::from([
+                (input_outpoint(&tx, 0), (Origin::Kyc, OriginFrom::Coin)),
+                (input_outpoint(&tx, 1), (Origin::NonKyc, OriginFrom::Coin)),
+            ]))
+            .with_direct_sources(HashMap::from([
+                (input_outpoint(&tx, 0), first),
+                (input_outpoint(&tx, 1), second),
+            ]))
+    };
+    // alpha (paid) + beta (this deposit) and beta (this deposit): only alpha knew before.
+    let found = analyze(
+        &tx.view(),
+        &direct(vec![paid("alpha"), deposit("beta")], vec![deposit("beta")]),
+        &settings(),
+    );
+    assert!(
+        found
+            .iter()
+            .all(|f| !matches!(f.kind, FindingKind::SourcesTogether { .. })),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|f| f.kind
+            == FindingKind::KycMerge {
+                kyc: 1,
+                non_kyc: 1,
+                sources: vec!["alpha".into()],
+            }),
+        "{found:?}"
+    );
+    // alpha + gamma paid, both also in this deposit to beta: still names only alpha and gamma.
+    let found = analyze(
+        &tx.view(),
+        &direct(
+            vec![paid("alpha"), deposit("beta")],
+            vec![paid("gamma"), deposit("beta")],
+        ),
+        &settings(),
+    );
+    assert!(
+        found.iter().any(|f| f.kind
+            == FindingKind::SourcesTogether {
+                sources: vec!["alpha".into(), "gamma".into()],
+            }),
+        "{found:?}"
+    );
+}

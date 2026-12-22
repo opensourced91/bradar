@@ -2,6 +2,7 @@
 //! [`HistoryIndex`] and the [`Settings`], listed in [`super::HEURISTICS`]. Each rule, its
 //! thresholds and why, sits on its function.
 
+use super::sources::Knows;
 use super::{
     CHANGE_CHAIN, ChangeReason, Coin, CoinjoinKind, Finding, FindingKind, HistoryIndex, Level,
     Settings, TxView, WalletScript,
@@ -124,7 +125,8 @@ pub fn merged_coins(tx: &TxView<'_>, _: &HistoryIndex, _: &Settings) -> Vec<Find
 /// **KYC and non-KYC merged — Exposed** (D40): among your inputs, at least one coin whose origin
 /// is KYC and one whose origin is non-KYC (your `#kyc` / `#nokyc` label tags, else the wallet's
 /// default origin — via the index, [`HistoryIndex::coin_origin`]). The named sources that
-/// directly know the KYC inputs are carried along when there are any (D67 §5).
+/// directly knew the KYC inputs before this spend are carried along when there are any (D67 §5);
+/// a source that learns the coins only from this deposit (`Knows::Deposit`) does not count.
 /// Observers assume the inputs have one owner, and whoever holds the KYC records (an exchange,
 /// anyone it shares them with) knows that owner's name — now for the non-KYC coins too. A coin
 /// of unknown origin counts as neither. Not for a coinjoin (its inputs aren't linked).
@@ -142,6 +144,9 @@ pub fn kyc_merge(tx: &TxView<'_>, index: &HistoryIndex, _: &Settings) -> Vec<Fin
             Origin::Kyc => {
                 kyc.push(coin.n);
                 for known in index.coin_sources(txid, vout, Some(owned.wallet)) {
+                    if known.how == Knows::Deposit {
+                        continue;
+                    }
                     if let Some(name) = known.source {
                         sources.insert(name);
                     }
@@ -172,8 +177,9 @@ pub fn kyc_merge(tx: &TxView<'_>, index: &HistoryIndex, _: &Settings) -> Vec<Fin
 /// or more named KYC sources, and at least one of those sources does not directly know every
 /// input that has a named source. Spending the coins together lets a source that knows one link
 /// the coins only another knew. Reads each input's direct sources
-/// ([`HistoryIndex::coin_sources`]); unnamed sources do not count. Not for a coinjoin (its
-/// inputs aren't linked).
+/// ([`HistoryIndex::coin_sources]]) as they stood before this spend — a source that learns a coin
+/// only from this deposit (`Knows::Deposit`) does not count; unnamed sources do not count either.
+/// Not for a coinjoin (its inputs aren't linked).
 pub fn sources_together(tx: &TxView<'_>, index: &HistoryIndex, _: &Settings) -> Vec<Finding> {
     if detect_coinjoin(tx).is_some() {
         return Vec::new();
@@ -187,6 +193,7 @@ pub fn sources_together(tx: &TxView<'_>, index: &HistoryIndex, _: &Settings) -> 
         let known: BTreeSet<String> = index
             .coin_sources(txid, vout, Some(owned.wallet))
             .into_iter()
+            .filter(|known| known.how != Knows::Deposit)
             .filter_map(|known| known.source)
             .collect();
         if known.is_empty() {

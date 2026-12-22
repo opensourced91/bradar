@@ -361,12 +361,14 @@
     return [];
   }
   // The Exposed sentences of the mixed groups among `ids` (pure), as the advice starts them.
-  function mixLines(ids, groups, all, sources = [], id = "mix") {
-    const named = hasSourceNames(sources);
+  // Each group names only its own linked sources (`groupSourceNames`), not the item's union.
+  function mixLines(ids, groups, all, id = "mix") {
     return ids.map(i => groups[i]).filter(g => g && g.kyc === true && g.non_kyc === true).map((g, k) => {
       const x = all?.get(g.coins[0]);
       const who = g.letter ? `Group ${esc(g.letter)}` : `The coin at <code>${esc(shortAddr(x?.u.address || ""))}</code>`;
-      return `<b>${mixSentence(g, who, sources, `${id}-${k}`)}</b> An observer who knows ${named ? "those coins are yours" : "a KYC coin is yours"} can tie the others to you as well. `;
+      const names = groupSourceNames(g, all);
+      const named = names.length > 0;
+      return `<b>${mixSentence(g, who, names, `${id}-${k}`)}</b> An observer who knows ${named ? "those coins are yours" : "a KYC coin is yours"} can tie the others to you as well. `;
     }).join("");
   }
   // The groups a piece of advice is about (pure): named in it, or holding a coin it lists —
@@ -391,7 +393,7 @@
       // the item says it once. The source names are written when there are any (D67 §5).
       text: (a, gs, all, n) => {
         const names = sourceListHTML(a.sources, `adv-${n}-never-text`);
-        return mixLines(asIdx(a.kyc), gs, all, a.sources, `adv-${n}-never-mix`) || (names
+        return mixLines(asIdx(a.kyc), gs, all, `adv-${n}-never-mix`) || (names
           ? `On one side, coins tied to a coin known to ${names}; on the other, only coins marked non-KYC. Spent together, an observer who knows those coins are yours could tie the non-KYC coins to you as well.`
           : "On one side, coins tied to a coin known to a KYC source; on the other, only coins marked non-KYC. Spent together, an observer who knows the KYC coin is yours could tie the non-KYC coins to you as well.");
       },
@@ -403,7 +405,7 @@
       title: (a, gs) => `Keep ${gref(gs[a.group])} apart from your other coins`,
       text: (a, gs, all, n) => {
         const names = sourceListHTML(a.sources, `adv-${n}-apart`);
-        return mixLines([a.group], gs, all, a.sources, `adv-${n}-apart-mix`) + (gs[a.group]?.kyc === true
+        return mixLines([a.group], gs, all, `adv-${n}-apart-mix`) + (gs[a.group]?.kyc === true
           ? (names
             ? `It holds a coin known to ${names}, or is linked to one. Spending it with coins from other sources would link those sources to your identity.`
             : "It holds a coin known to a KYC source, or is linked to one. Spending it with coins from other sources would link those sources to your identity.")

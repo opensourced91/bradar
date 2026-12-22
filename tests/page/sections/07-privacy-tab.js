@@ -245,15 +245,41 @@
     const d67KsIdx = BT.adviceIndex([{ kind: "keep_sources_apart", by_source: [{ source: "a", groups: [0, 1] }, { source: "b", groups: [2] }], level: "caution" }], d67Gs, new Map());
     eq([...d67KsIdx.byGroup.entries()].sort((a, b) => a[0] - b[0]), [[0, [1]], [1, [1]], [2, [1]]],
        "advice index: every group listed by source points back to the item");
-    const d67NmGs = [{ letter: "A", coins: [], links: [], kyc: true, non_kyc: true, kyc_spent_only: true }, { letter: null, coins: [], links: [], kyc: false, non_kyc: true }];
-    const d67NmNamed = unesc(BT.adviceItemHTML({ kind: "never_mix", kyc: [0], non_kyc: [1], sources: ["exchange-a"], level: "exposed" }, d67NmGs, new Map(), 1).replace(/<[^>]*>/g, ""));
+    const d67SavedSources = BT.S.privacy.sources;
+    const d67Coin = (ref, origin, srcIdx) => ({ ref, c: { origin, level: null, sources: srcIdx }, u: { address: `bc1q${ref.replace(/[^a-z0-9]/g, "")}`, value: 1000, label: null } });
+    const d67NmGs = [{ letter: "A", coins: ["a:0"], links: [], kyc: true, non_kyc: true, kyc_spent_only: true }, { letter: null, coins: ["c:0"], links: [], kyc: false, non_kyc: true }];
+    BT.S.privacy.sources = ["exchange-a", null];
+    const d67NamedAll = new Map([["a:0", d67Coin("a:0", "kyc", [0])], ["c:0", d67Coin("c:0", "non_kyc", [])]]);
+    const d67NmNamed = unesc(BT.adviceItemHTML({ kind: "never_mix", kyc: [0], non_kyc: [1], sources: ["exchange-a"], level: "exposed" }, d67NmGs, d67NamedAll, 1).replace(/<[^>]*>/g, ""));
     check(d67NmNamed.includes("Never spend group A (known to exchange-a) with") && d67NmNamed.includes("Group A links non-KYC coins to a coin known to exchange-a and already spent."),
           "never mix names the source in title and text");
-    const d67NmOld = unesc(BT.adviceItemHTML({ kind: "never_mix", kyc: [0], non_kyc: [1], level: "exposed" }, d67NmGs, new Map(), 1).replace(/<[^>]*>/g, ""));
+    const d67OldAll = new Map([["a:0", d67Coin("a:0", "kyc", [1])], ["c:0", d67Coin("c:0", "non_kyc", [])]]);
+    const d67NmOld = unesc(BT.adviceItemHTML({ kind: "never_mix", kyc: [0], non_kyc: [1], level: "exposed" }, d67NmGs, d67OldAll, 1).replace(/<[^>]*>/g, ""));
     check(d67NmOld.includes("Never spend group A with") && !d67NmOld.includes("known to exchange") &&
           d67NmOld.includes("Group A links non-KYC coins to a coin known to a KYC source and already spent."), "never mix without a name reads as before");
-    const d67NmHostile = BT.adviceItemHTML({ kind: "never_mix", kyc: [0], non_kyc: [1], sources: ["<b>x</b>"], level: "exposed" }, d67NmGs, new Map(), 1);
+    BT.S.privacy.sources = ["<b>x</b>"];
+    const d67HostileAll = new Map([["a:0", d67Coin("a:0", "kyc", [0])], ["c:0", d67Coin("c:0", "non_kyc", [])]]);
+    const d67NmHostile = BT.adviceItemHTML({ kind: "never_mix", kyc: [0], non_kyc: [1], sources: ["<b>x</b>"], level: "exposed" }, d67NmGs, d67HostileAll, 1);
     check(!d67NmHostile.includes("<b>x</b>") && d67NmHostile.includes("&lt;b&gt;x&lt;/b&gt;"), "a hostile source name in advice is escaped");
+    // Two loose mixed coins of different sources: each sentence names only its own source; the
+    // item title keeps the union.
+    BT.S.privacy.sources = ["alpha", "beta"];
+    const d67LooseAll = new Map([
+      ["a:0", d67Coin("a:0", "kyc", [0])],
+      ["b:0", d67Coin("b:0", "kyc", [1])],
+      ["c:0", d67Coin("c:0", "non_kyc", [])],
+    ]);
+    const d67LooseGs = [
+      { letter: null, coins: ["a:0"], links: [], kyc: true, non_kyc: true, kyc_spent_only: false, non_kyc_spent_only: false },
+      { letter: null, coins: ["b:0"], links: [], kyc: true, non_kyc: true, kyc_spent_only: false, non_kyc_spent_only: false },
+      { letter: null, coins: ["c:0"], links: [], kyc: false, non_kyc: true, kyc_spent_only: false, non_kyc_spent_only: false },
+    ];
+    const d67LooseText = unesc(BT.adviceItemHTML({ kind: "never_mix", kyc: [0, 1], non_kyc: [2], sources: ["alpha", "beta"], level: "exposed" }, d67LooseGs, d67LooseAll, 1).replace(/<[^>]*>/g, "")).replace(/\s+/g, " ");
+    check(d67LooseText.includes("The coin at bc1qa0 is linked to coins known to alpha and to coins marked non-KYC.") &&
+          d67LooseText.includes("The coin at bc1qb0 is linked to coins known to beta and to coins marked non-KYC.") &&
+          d67LooseText.includes("Never spend your 2 unlinked KYC coins (known to alpha and beta) with"),
+          "never mix: each loose mixed coin's sentence names only its own source; the title keeps the union");
+    BT.S.privacy.sources = d67SavedSources;
     const d67KaGs = [{ letter: "C", coins: [], links: [], kyc: true, non_kyc: false }];
     const d67KaNamed = unesc(BT.adviceItemHTML({ kind: "keep_apart", group: 0, sources: ["beta"], level: "caution" }, d67KaGs, new Map(), 1).replace(/<[^>]*>/g, ""));
     check(d67KaNamed.includes("It holds a coin known to beta, or is linked to one."), "keep apart names the source when known");

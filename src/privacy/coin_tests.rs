@@ -2036,3 +2036,82 @@ fn two_named_sources_spent_together_and_a_named_deposit_from_the_history() {
         "{found:?}"
     );
 }
+
+#[test]
+fn a_deposit_to_one_source_is_not_two_sources_together() {
+    let (a1, a2, a3) = (addr('w', 1), addr('w', 2), addr('w', 3));
+    let run = |tag1: &str, tag2: &str, deposit_tag: &str| -> Vec<Finding> {
+        let f1 = funding(1, 50_000, &a1);
+        let f2 = funding(2, 40_000, &a2);
+        let deposit = tx(3)
+            .spend(&f1, 0)
+            .spend(&f2, 0)
+            .out(80_000, Some(addr('w', 0xaa)), EXT)
+            .out(9_000, Some(a3.clone()), MY_CHANGE);
+        let mut labels = LabelIndex::default();
+        labels.insert(LabelType::Tx, f1.txid.clone(), tag1.into());
+        labels.insert(LabelType::Tx, f2.txid.clone(), tag2.into());
+        labels.insert(LabelType::Tx, deposit.txid.clone(), deposit_tag.into());
+        let rows = [f1, f2, deposit];
+        let txs = history(&rows);
+        let ix = history::coins_index(&txs, &labels, &config(), &Default::default());
+        analyze(&txs[2].view, &ix, &settings())
+    };
+    for tag2 in ["#kyc", "#nokyc"] {
+        let found = run("#kyc:alpha", tag2, "Sold #kyc:beta");
+        assert!(
+            found
+                .iter()
+                .all(|f| !matches!(f.kind, FindingKind::SourcesTogether { .. })),
+            "alpha coin + {tag2} coin deposited to beta: {found:?}"
+        );
+        if tag2 == "#nokyc" {
+            assert!(
+                found.iter().any(|f| f.kind
+                    == FindingKind::KycMerge {
+                        kyc: 1,
+                        non_kyc: 1,
+                        sources: vec!["alpha".into()],
+                    }),
+                "the deposit's beta is not named by kyc_merge: {found:?}"
+            );
+            assert!(
+                found.iter().any(|f| f.kind
+                    == FindingKind::NonKycDeposit {
+                        sources: vec!["beta".into()],
+                        non_kyc: 1,
+                    }),
+                "{found:?}"
+            );
+        } else {
+            assert!(
+                found
+                    .iter()
+                    .all(|f| !matches!(f.kind, FindingKind::NonKycDeposit { .. })),
+                "{found:?}"
+            );
+        }
+    }
+    // Two sources that knew the inputs before the deposit still warn; the deposit's beta is not
+    // one of them.
+    let found = run("#kyc:alpha", "#kyc:gamma", "Sold #kyc:beta");
+    assert!(
+        found.contains(&Finding {
+            kind: FindingKind::SourcesTogether {
+                sources: vec!["alpha".into(), "gamma".into()],
+            },
+            level: Level::Caution,
+            outputs: vec![],
+            inputs: vec![0, 1],
+        }),
+        "{found:?}"
+    );
+    // Two coins of the same source deposited to beta stay silent.
+    let found = run("#kyc:alpha", "#kyc:alpha", "Sold #kyc:beta");
+    assert!(
+        found
+            .iter()
+            .all(|f| !matches!(f.kind, FindingKind::SourcesTogether { .. })),
+        "{found:?}"
+    );
+}
