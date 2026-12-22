@@ -145,8 +145,8 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `heuristics.rs` — one `fn` per rule: `address_reuse`, `change_identifiable`, `coinjoin`, …
 - `history.rs` — the only SQL: `index`, `load`, `views`, `fundings`, `lightning_facts`.
 - `graph.rs` — `UnionFind`, `build` → `Graph`, `Link`, `LinkKind`.
-- `coins.rs` — `analyze_with` → (`CoinPrivacy`, report sources), `CoinNote`, `KeyVisible`.
-- `sources.rs` — `Knows`, `KnownSource`, `SourceTable`, `reasons` → `CoinSources`, `SourceReason`.
+- `coins.rs` — `analyze_with` → (`CoinPrivacy`, `sources::ReportSources`), `CoinNote`, `KeyVisible`.
+- `sources.rs` — `Knows`, `KnownSource`, `sorted_names`, `SourceInfo`, `ReportSources`, `SourceTable`, `reasons` → `CoinSources`, `SourceReason`.
 - `groups.rs` — `build` → `GroupAnalysis`, `Group`, one-direction `ClosePair`, emitted `CloseInTime`.
 - `advice.rs` — `advice` → `Advice`, `AdviceKind`.
 - `fingerprint.rs` — `traits`, `profiles` → `WalletProfile`, `wallet_fingerprint`.
@@ -185,7 +185,7 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
   `toggleFold` — the long lists, D58; `msatText`; `satsAmt` — Lightning outside Activity), `router.js`
   (`parseHash`, `route`, `showTab`, `activityHref`), `overview.js`, `activity.js` (`FINDINGS`, `ioListHTML`,
   `lnTxRowHTML`, `waitingRowHTML`, `setTxSource` — the feed's Lightning rows, D58), `coins.js` (`coinRows`, `coinDetailHTML`,
-  `keyMark` — the key-visibility marker, D66, `coinSourcesHTML`, `loadPrivacy`), `privacy-tab.js` (`privacyTabHTML`, `ADVICE`, `adviceIndex`), `coin-history.js`
+  `keyMark` — the key-visibility marker, D66, `coinSourcesHTML`, `loadPrivacy`, `parseSource`, `showCoinsFor`), `privacy-tab.js` (`privacyTabHTML`, `ADVICE`, `adviceIndex`, `shareText`, `whoKnowsHTML`, `whoRowHTML`, `whoDatesText`), `coin-history.js`
   (`historyHTML`, `treeHTML`, `forkColumns`, `setZoom` / `fitZoom` — the tree and its zoom, D58), `receive.js`, `labels.js`, `lightning.js` (`lightningHTML`, `lnPaymentsLineHTML`), `settings.js`
   (`sectionPayload`, `SECTION_IDS`, `openAsk` — the passphrase asked on Save), `live.js`
   (`connectEvents`, `planReload`, `pillModel`), `wire.js` (the event wiring, `window.BT`; closes the IIFE).

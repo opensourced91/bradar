@@ -50,6 +50,55 @@ pub struct KnownSource {
     pub how: Knows,
 }
 
+/// The distinct sources, named ones sorted alphabetically, then *Source not named* (`None`)
+/// last (D67 §1, §3).
+pub fn sorted_names(sources: impl IntoIterator<Item = Option<String>>) -> Vec<Option<String>> {
+    let mut named = BTreeSet::new();
+    let mut unnamed = false;
+    for source in sources {
+        match source {
+            Some(name) => {
+                named.insert(name);
+            }
+            None => unnamed = true,
+        }
+    }
+    let mut names: Vec<Option<String>> = named.into_iter().map(Some).collect();
+    if unnamed {
+        names.push(None);
+    }
+    names
+}
+
+/// A KYC source in the privacy report, with the block times of its tagged withdrawals and
+/// deposits (D67 §4). Serialized e.g. `{"source": "exchange-a", "first_time": 1600000000,
+/// "last_time": 1600006000}`; `source` is `null` for *Source not named* and the times are absent
+/// when none is dated (a pending or undated transaction, or a wallet's default only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SourceInfo {
+    /// The lower-cased source name, or `None` for *Source not named*.
+    pub source: Option<String>,
+    /// The block time (unix seconds) of its earliest tagged withdrawal or deposit; absent when
+    /// none has a block time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_time: Option<u64>,
+    /// The block time (unix seconds) of its latest tagged withdrawal or deposit, under the same
+    /// rule as `first_time`; absent with none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_time: Option<u64>,
+}
+
+/// The KYC sources of one report (D67 §4): those linked to at least one unspent coin, and those
+/// linked only to spent coins.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReportSources {
+    /// Sources linked to at least one unspent coin, named sorted then *Source not named*; the
+    /// indexes match each coin's `sources`.
+    pub held: Vec<SourceInfo>,
+    /// Sources linked only to spent coins, named sorted then *Source not named*.
+    pub spent_only: Vec<SourceInfo>,
+}
+
 /// The distinct sources of one report: named sources sorted alphabetically, then the unnamed
 /// source (if any), with the small index each coin's `sources` list uses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -61,20 +110,7 @@ pub struct SourceTable {
 impl SourceTable {
     /// Build the table from every source that appears in the report.
     pub fn from_sources(sources: impl IntoIterator<Item = Option<String>>) -> Self {
-        let mut named = BTreeSet::new();
-        let mut unnamed = false;
-        for source in sources {
-            match source {
-                Some(name) => {
-                    named.insert(name);
-                }
-                None => unnamed = true,
-            }
-        }
-        let mut names: Vec<Option<String>> = named.into_iter().map(Some).collect();
-        if unnamed {
-            names.push(None);
-        }
+        let names = sorted_names(sources);
         let index = names
             .iter()
             .enumerate()

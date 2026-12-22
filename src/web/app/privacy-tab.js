@@ -1,4 +1,4 @@
-  // ---------- Privacy: summary, the groups an observer could link, what you can do ----------
+  // ---------- Privacy: summary, what you can do, who knows what, the groups an observer could link ----------
   // The server sends data only (levels, groups with their letters and the links between their
   // coins, advice kinds); every sentence is written here. Amounts and labels follow Hide
   // amounts; addresses and origins stay visible, so a coin can still be told apart.
@@ -63,6 +63,13 @@
     if (second) second = `${second[0].toUpperCase()}${second.slice(1)}.`;
     return { levels: `${first}${second ? ` ${second}` : ""}`, groups: `${groups}${looseText}` };
   }
+  // A share of a total (pure): one that rounds to 0 but isn't nothing says <1%, never "0%";
+  // a zero balance gives 0%, never a division by zero.
+  function shareText(part, total) {
+    if (!(total > 0)) return "0%";
+    const pct = Math.round((part / total) * 100);
+    return part > 0 && pct === 0 ? "<1%" : `${pct}%`;
+  }
   // Your balance (or, amounts hidden, your coins) by level: a thin stacked SVG bar and its key.
   function levelBarHTML(list) {
     const byValue = !S.hide && list.some(x => known(x.u.value) && x.u.value > 0);
@@ -71,10 +78,8 @@
       const cs = list.filter(x => levelKey(x.c.level) === k);
       return { k, name: k === "none" ? "No notes" : LEVEL_NAMES[k], n: cs.length, w: cs.reduce((a, x) => a + weight(x), 0) };
     });
-    const total = segs.reduce((a, s) => a + s.w, 0) || 1;
-    // A share that rounds to 0 but isn't nothing says so, never "0%".
-    const pct = s => s.w > 0 && Math.round((s.w / total) * 100) === 0 ? "<1%" : `${Math.round((s.w / total) * 100)}%`;
-    const say = s => byValue ? pct(s) : coinCount(s.n);
+    const total = segs.reduce((a, s) => a + s.w, 0);
+    const say = s => byValue ? shareText(s.w, total) : coinCount(s.n);
     let x = 0;
     const rects = segs.filter(s => s.w > 0).map(s => {
       const w = (s.w / total) * 100;
@@ -559,6 +564,96 @@
       ? `<ol class="pv-list advice numbered">${fold.items}</ol>${fold.more}`
       : `<p class="msg">Nothing to advise right now. Keep using a fresh address for every payment, and coin control when you spend.</p>`}</section>`;
   }
+  // ---- who knows what (D67 §4, pure) — the sources that know your coins, by amount or name ----
+  const WHO_SHOWN = 5;
+  // A source's place by name: named sources alphabetically, then *Source not named* last.
+  function sourceOrder(a, b) {
+    if (a.source === null || b.source === null) {
+      return a.source === null ? (b.source === null ? 0 : 1) : -1;
+    }
+    return a.source < b.source ? -1 : a.source > b.source ? 1 : 0;
+  }
+  // "Tagged Sep 20, 2020 – Dec 19, 2026" from the server's first and last block times (pure):
+  // one date when both fall on one day, nothing when neither is dated. Dates are not amounts.
+  function whoDatesText(first, last) {
+    const a = known(first) ? fmtDay(first) : "";
+    const b = known(last) ? fmtDay(last) : "";
+    if (!a && !b) return "";
+    if (!a || a === b) return `Tagged ${b || a}`;
+    if (!b) return `Tagged ${a}`;
+    return `Tagged ${a} – ${b}`;
+  }
+  // A coin's value as the level bar weighs it (D67 §4): a known value, else nothing.
+  const balanceWeight = x => known(x.u.value) ? Math.max(0, Number(x.u.value)) : 0;
+  // One row of Who knows what (pure): name, dates, number of coins, amount, share, Show coins.
+  // Amounts are rendered only when they show, never masked here (D67 §4).
+  function whoRowHTML(r, totalValue) {
+    const name = r.all ? "All sources together" : sourceText(r.source);
+    const dates = whoDatesText(r.first, r.last);
+    const count = r.gone ? "no coins left" : coinCount(r.count);
+    const nums = !S.hide && !r.gone
+      ? `<span class="who-amt">${amt(r.amount)}</span><span class="who-share">${esc(shareText(r.amount, totalValue))} of your balance</span>`
+      : "";
+    const show = r.show
+      ? `<div class="who-act"><button type="button" class="btn-sm who-show" data-show-coins="${esc(r.filter)}">Show coins<span class="sr"> for ${esc(name)}</span></button></div>`
+      : "";
+    return `<li class="who-row${r.all ? " who-all" : ""}${r.gone ? " who-gone" : ""}">
+        <div class="who-main"><span class="who-name">${esc(name)}</span>${r.all ? `<span class="who-sub">If all your sources shared their data.</span>` : ""}${dates ? `<span class="who-dates">${esc(dates)}</span>` : ""}</div>
+        <div class="who-fig"><span class="who-count">${esc(count)}</span>${nums}</div>${show}
+      </li>`;
+  }
+  // Who knows what (pure over the report's coins and `P` = S.privacy): *All sources together*
+  // (each coin counted once), one row per source with unspent coins (largest amount first, then
+  // by name; by name under Hide amounts), then the sources with no coins left by name. A coin
+  // linked to more than one source makes the rows add up to more than the total: one line says
+  // so. Without any KYC origin: one sentence on how to tag.
+  function whoKnowsHTML(list, P = S.privacy) {
+    const names = Array.isArray(P.sources) ? P.sources : [];
+    const infos = Array.isArray(P.sourceInfo) && P.sourceInfo.length === names.length
+      ? P.sourceInfo : names.map(s => ({ source: s, first: null, last: null }));
+    const spent = Array.isArray(P.spentSources) ? P.spentSources : [];
+    if (!names.length && !spent.length) {
+      return `<section aria-labelledby="h-pv-who"><h2 id="h-pv-who">Who knows what</h2>
+        <p class="msg" id="pv-who-empty">Tag a coin's label or a payment you made to a source with <code>#kyc</code> or <code>#kyc:name</code> to see who can link your coins.</p></section>`;
+    }
+    const totalValue = list.reduce((a, x) => a + balanceWeight(x), 0);
+    const coinIndexes = c => Array.isArray(c.sources)
+      ? c.sources.filter(i => Number.isInteger(i) && i >= 0 && i < names.length) : [];
+    const held = names.map((name, i) => {
+      const cs = list.filter(x => coinIndexes(x.c).includes(i));
+      const info = infos[i] || {};
+      return {
+        source: name, first: sourceTime(info.first), last: sourceTime(info.last),
+        count: cs.length, amount: cs.reduce((a, x) => a + balanceWeight(x), 0),
+        gone: false, filter: sourceValue(name), show: cs.length > 0,
+      };
+    });
+    const gone = spent.map(s => ({
+      source: typeof s?.source === "string" ? s.source : null,
+      first: sourceTime(s?.first), last: sourceTime(s?.last),
+      count: 0, amount: 0, gone: true, filter: "", show: false,
+    })).sort(sourceOrder);
+    const ordered = held.slice().sort((a, b) => {
+      const byAmount = S.hide ? 0 : b.amount - a.amount;
+      return byAmount || sourceOrder(a, b);
+    });
+    const union = list.filter(x => coinIndexes(x.c).length > 0);
+    const times = [...held, ...gone].flatMap(r => [r.first, r.last]).filter(known);
+    const first = times.reduce((m, t) => m === null || t < m ? t : m, null);
+    const last = times.reduce((m, t) => m === null || t > m ? t : m, null);
+    const all = {
+      all: true, source: null, first, last,
+      count: union.length, amount: union.reduce((a, x) => a + balanceWeight(x), 0),
+      gone: false, filter: "kyc", show: union.length > 0,
+    };
+    const rows = [all, ...ordered, ...gone];
+    const sumCounts = held.reduce((a, r) => a + r.count, 0);
+    const shared = sumCounts > union.length
+      ? `<p class="note" id="pv-who-shared">A coin can be linked to more than one source.</p>` : "";
+    const fold = foldMore(rows.map(r => whoRowHTML(r, totalValue)), WHO_SHOWN, "sources", "who-more");
+    return `<section aria-labelledby="h-pv-who"><h2 id="h-pv-who">Who knows what</h2>
+      <ul class="who-list">${fold.items}</ul>${fold.more}${shared}</section>`;
+  }
   // The numbers (1-based) of the advice items each group is about, and each wallet (pure) — the
   // same numbering as adviceHTML (items it can't word are skipped).
   function adviceIndex(advice, groups, groupOf) {
@@ -704,6 +799,7 @@
     // cards hold the facts and point back to it.
     return `${privacySummaryHTML(list, groups, all, P.advice)}${closeStopped}
       ${adviceHTML(P.advice, groups, all)}
+      ${whoKnowsHTML(list, P)}
       <section aria-labelledby="h-pv-groups"><h2 id="h-pv-groups">Evidence — coins an observer could link</h2>
         <p class="hint">Each card is a group of coins an observer could link to one owner; the line between two coins says why. Letters follow the oldest coin of each group. A coin's dot is its origin: K (KYC), N (non-KYC), ? (unknown).${S.hide ? " Amounts and labels are hidden; each coin shows its address and origin." : ""}</p>
         <div class="gcards">${named.map(g => groupCardHTML(g, all, maxV, groups, idx.byGroup)).join("")}${looseCardHTML(groups, all, maxV, undefined, idx.byGroup)}</div>

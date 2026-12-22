@@ -106,7 +106,7 @@ flowchart LR
   cfg["config<br/>(Wallet.origin)"] --> cix
   views --> graph["graph::build<br/>union-find + peel chains<br/>+ why (links kept)"]
   cix --> graph
-  graph --> coins["coins::analyze_with<br/>notes · level · linked · origin<br/>· kyc_linked · sources (D67) · key_visible (D66)"]
+  graph --> coins["coins::analyze_with<br/>notes · level · linked · origin<br/>· kyc_linked · sources (D67) · key_visible (D66)<br/>· SourceInfo dates · spent-only sources (D67 §4)"]
   cix --> coins
   graph --> groups["groups::build<br/>letters · order · links"]
   cix --> groups
@@ -173,7 +173,10 @@ flowchart LR
    (`HistoryIndex::receives` counts every received coin, spent or not, so it is not used there).
 
 ```json
-{"sources": ["exchange-a", null],
+{"sources": [{"source": "exchange-a", "first_time": 1600000000, "last_time": 1600006000},
+             {"source": null}],
+ "spent_sources": [{"source": "old-exchange", "first_time": 1500000000,
+                    "last_time": 1500000300}],
  "coins": [{"txid": "…", "vout": 1, "level": "caution",
             "notes": [{"kind": "change_identifiable", "reasons": ["round_payment"], "level": "caution"},
                       {"kind": "peel_chain", "length": 3, "level": "caution"},
@@ -189,10 +192,15 @@ it is the wallet's default (the page adds *(wallet default)*); `origin_from` = w
 decided it (absent when none did; D44 — the label editor shows *Effective origin: KYC — from its
 transaction's label*, since its Origin selector edits only the label being edited); `kyc_linked` = the group holds a
 coin known to a KYC source (this one included — D67 §2) — the page's *Linked to KYC* filter;
-`sources` = small indexes into the report's `sources` list (D67 §3: the distinct KYC sources
-linked to at least one coin in the report, named sources sorted, then `null` for *Source not
-named*, so a name is stored once; a coin's `sources` is the union of its group's direct
-sources, spent or not, and is non-empty exactly when `kyc_linked` is true);
+`sources` = the report's KYC sources linked to at least one unspent coin (D67 §3–4), named
+sources sorted, then `null` for *Source not named*, each a `SourceInfo {source, first_time?,
+last_time?}`, so a name is stored once; a coin's `sources` is the union of its group's direct
+sources, spent or not, and is non-empty exactly when `kyc_linked` is true; `spent_sources` = the
+same source entries for sources linked only to spent coins (D67 §4), by name, not indexed by
+any coin. `first_time` / `last_time` = the block times (unix seconds) of the earliest and latest
+tagged withdrawal or deposit of that source: a withdrawal (or deposit change) is dated by the
+transaction that created the coin, a deposit by its own transaction, and a pending or undated
+transaction gives no date; a source known only through a wallet default has none (both absent);
 `key_visible` = `taproot` · `spent_from` · `revealed_by_next_spend` · `null` (D66) — a fact about
 the coin, not part of `level`.
 
@@ -225,7 +233,12 @@ facts apart:
   over all its coins, spent or not, and gives each unspent coin the indexes of that union in
   the report's `sources` list (a coin without an address is alone in its set and carries its
   own direct sources). `kyc_linked`, `Group.kyc`, the KYC link note and *Linked to KYC* all
-  say whether that union is non-empty; `origin` stays what the labels say.
+  say whether that union is non-empty; `origin` stays what the labels say. It also collects
+  every source's earliest and latest tagged withdrawal or deposit (`SourceInfo`, D67 §4) from
+  the block times already loaded: `paid_you` and `deposit_change` from the coin's creating
+  transaction, `deposit` from the transaction that spent the coin, nothing for `wallet_default`
+  or a pending/undated transaction; sources linked only to spent coins go in `spent_sources`
+  (the union of all direct sources minus those linked to an unspent coin), by name.
 
 `is_deposit(txid, tx, tag, fundings)` is pure: a tx is a deposit when its transaction label's tag
 is `Some(Origin::Kyc)` (not contradicted by `#nokyc`), it has at least one input of yours and at
@@ -242,10 +255,11 @@ backup does.
 
 **Cost.** Three queries, each one pass over its table in key order (the `inputs` row joins the
 spent output by primary key and its owner by `addresses`' primary key): O(inputs + outputs)
-rows, then O((inputs + outputs) · α) in memory for the union-find and one `analyze` per tx that
-created an unspent coin. `is_deposit` runs once per tx inside the existing `coins_index` pass (no
-extra pass; only tagged txs are checked for coinjoin shape), and each coin's deposit-known check
-is one hash lookup; there is no cap. For a personal wallet (thousands of txs) that is
+rows, then O((inputs + outputs) · α) in memory for the union-find, one `analyze` per tx that
+created an unspent coin, and the source dates from one more linear pass over your owned
+outputs and inputs (one direct-source lookup each, no extra query). `is_deposit` runs once per
+tx inside the existing `coins_index` pass (no extra pass; only tagged txs are checked for
+coinjoin shape), and each coin's deposit-known check is one hash lookup; there is no cap. For a personal wallet (thousands of txs) that is
 milliseconds; the DB lock is held only for the reads, so the live engine waits no longer than
 for any other read. No cap: the history is already bounded by what the store holds.
 
@@ -295,7 +309,9 @@ arrives, with the facts it has. One coin is open at a time (`S.coins.open`); the
 its button. Each coin is its own `<tbody>`, so the first 25 show and the rest fold together with
 their open rows (`foldMore`). `pvKeeps` applies the Privacy filter
 (`caution`, `exposed`, `kyc`, `source:<name>` and `source:*` for *Source not named*; without
-data a filter keeps nothing). `renderPvFilter` fills the empty `#coins-pv` select with the
+data a filter keeps nothing). `loadPrivacy` parses each report source (`parseSource`) into
+`S.privacy.sourceInfo` (aligned with the names in `S.privacy.sources`) and the spent-only ones
+into `S.privacy.spentSources`. `renderPvFilter` fills the empty `#coins-pv` select with the
 fixed choices and one `<option>` *Linked to <source>* per report source (escaped text and
 value), keeps a chosen source across a live update while it is still in the report, and sends
 the choice back to *All* when it disappears. Opening a coin asks
@@ -392,10 +408,11 @@ the other advice is linear in the coins.
 
 **Frontend.** `#privacy` (between Coins and Receive) renders `privacyTabHTML()` from
 `S.privacy` and the portfolio's rows (amount, label, address — joined by `txid:vout`), in the
-order Summary → What you can do → the evidence (groups, fingerprint) → Your Lightning node
-(D58). **Each finding is said once**, in What you can do; the evidence cards hold facts and end
-with *Advice: ↑ 1 · ↑ 5* buttons (`adviceIndex` numbers the items and maps each to the groups and
-wallets it is about, `backLinksHTML` writes the links; the focus moves to the item's title).
+order Summary → What you can do → Who knows what → the evidence (groups, fingerprint) → Your
+Lightning node (D58). **Each finding is said once**, in What you can do; the evidence cards
+hold facts and end with *Advice: ↑ 1 · ↑ 5* buttons (`adviceIndex` numbers the items and maps
+each to the groups and wallets it is about, `backLinksHTML` writes the links; the focus moves
+to the item's title).
 
 - **Summary** — `summaryText` (coins per level and groups in sentences, never a score), and
   `levelBarHTML`: a thin stacked SVG bar (rect
@@ -436,8 +453,25 @@ wallets it is about, `backLinksHTML` writes the links; the focus moves to the it
   close-in-time sweep stops at a bound, the report carries `close_in_time_truncated: true` and the
   tab says *Close-in-time analysis reached its limit, so the pairs and counts shown may be
   incomplete.* The field is absent from a complete report. An unknown kind or level renders nothing.
+- **Who knows what** — `whoKnowsHTML(list, P)` over the report's coins and `S.privacy`: the
+  *All sources together* row first (`If all your sources shared their data.`; a coin linked to
+  more than one source counted once), then one row per source (`whoRowHTML`) with its unspent
+  coins, amount, share of the balance and `whoDatesText` (*Tagged Sep 20, 2020 – Dec 19, 2026*,
+  one date when both fall on one day, nothing when undated), then sources linked only to spent
+  coins (D67 §4) last by name, marked *no coins left* and without *Show coins*. Counts, amounts
+  and shares use the same portfolio values as `levelBarHTML` (`shareText` is shared: `<1%` for a
+  rounded-down share, `0%` for a zero balance). Rows sort by amount then name, or by name under
+  *Hide amounts* before `foldMore` (the first five rows show, the total first, the rest behind
+  *Show N more sources*); *Hide amounts* drops amounts and shares but keeps counts and dates. A
+  coin with several sources makes the rows add up past the total; only then a line says *A coin
+  can be linked to more than one source.* With no source at all the section is one sentence on
+  how to tag a coin or a payment. *Show coins* carries the Coins filter value (`kyc` for *All
+  sources together*, `source:<name>` / `source:*` for a source) to `showCoinsFor` in the Coins
+  part, which clears the wallet, search and linked-group filters, sets the privacy filter, opens
+  `#coins` and lets the tab change focus its heading.
 - **Hide amounts** — amounts masked, value bars dropped, labels masked; addresses and origin
-  dots stay, so a coin can still be told apart; the bar counts coins.
+  dots stay, so a coin can still be told apart; the bar counts coins; *Who knows what* drops
+  amounts and shares and sorts its rows by name.
 - Colour tokens in `app.css`: `--origin-kyc`, `--origin-non` (+ `--origin-non-line`),
   `--origin-unk` (+ line), `--lv-caution`, `--lv-note`, and `--gain` (teal, kept for showing
   privacy gained). The app is dark only; each bar shade is ≥ 3:1 on `--bg` and `--panel`, the

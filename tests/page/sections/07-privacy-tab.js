@@ -38,6 +38,37 @@
           "…its KYC + non-KYC sentence (its KYC coin spent) opens the never-mix advice");
     check(PT.indexOf('id="h-pv-sum"') < PT.indexOf('id="h-pv-adv"') && PT.indexOf('id="h-pv-adv"') < PT.indexOf('id="h-pv-groups"'),
           "order: Summary → What you can do → the evidence");
+    // D67 §4: Who knows what — after What you can do, one row per source plus the total.
+    {
+      const pvDay = u => new Date(u * 1000).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+      const whoHTML = () => (PT.split('<section aria-labelledby="h-pv-who">')[1] || "").split("</section>")[0];
+      const whoRows = html => html.split('<li class="who-row').slice(1).map(r => r.split("</li>")[0]);
+      const rowOf = (html, name) => whoRows(html).find(r => r.includes(`<span class="who-name">${name}</span>`)) || "";
+      const rowText = r => unesc(r.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ").trim();
+      check(PT.indexOf('id="h-pv-adv"') < PT.indexOf('id="h-pv-who"') && PT.indexOf('id="h-pv-who"') < PT.indexOf('id="h-pv-groups"'),
+            "Who knows what sits after What you can do, before the evidence");
+      const WH = whoHTML();
+      check(WH.includes('<h2 id="h-pv-who">Who knows what</h2>') && PT.includes('aria-labelledby="h-pv-who"'),
+            "the section has its heading");
+      const names = whoRows(WH).map(r => (/<span class="who-name">([^<]*)<\/span>/.exec(r) || [])[1]);
+      eq(names, ["All sources together", "exchange-a", "Source not named"],
+         "rows: All sources together, then one per source (largest amount first), Source not named included");
+      const all = rowOf(WH, "All sources together"), ex = rowOf(WH, "exchange-a"), un = rowOf(WH, "Source not named");
+      check(all.includes("If all your sources shared their data.") && all.includes(">3 coins<") &&
+            all.includes("0.00 028 500") && all.includes("37% of your balance") &&
+            all.includes(`data-show-coins="kyc"`) && all.includes(`Tagged ${pvDay(1600072000)}`),
+            "All sources together: the worst-case wording, the union counted once, amount, share, dates, Show coins");
+      check(ex.includes(">2 coins<") && ex.includes("0.00 027 000") && ex.includes("35% of your balance") &&
+            ex.includes(`data-show-coins="source:exchange-a"`) && ex.includes(`Tagged ${pvDay(1600072000)}`),
+            "one source row: coins, amount, share, dates, Show coins filtered to the source");
+      check(un.includes(">1 coin<") && un.includes("0.00 001 500") && un.includes("2% of your balance") &&
+            un.includes(`data-show-coins="source:*"`) && !un.includes("Tagged "),
+            "Source not named: a wallet default gives no date; its Show coins filter is source:*");
+      check(!WH.includes("pv-who-shared"), "no shared-coin line when no coin has two sources");
+      check(rowText(all).includes("3 coins") && rowText(ex).includes("2 coins") && rowText(un).includes("1 coin"),
+            "counts say coins");
+      check(!/\sstyle="/.test(WH), "no style attribute in Who knows what (CSP)");
+    }
     // A mix no advice names keeps its line in the summary (said once, never lost).
     {
       const saved = BT.S.privacy.advice; BT.S.privacy.advice = [];
@@ -141,6 +172,13 @@
     check(PT.includes('id="pv-key"') && PT.includes("2 coins (") && PT.includes("have their public key visible on the blockchain.") &&
           PT.includes('class="amt masked"') && !PT.includes("020 500") && !PT.includes("20,500"),
           "hidden: the visible-key total stays, its amount masked");
+    {
+      const WHH = (PT.split('<section aria-labelledby="h-pv-who">')[1] || "").split("</section>")[0];
+      check(WHH.includes("who-row") && !WHH.includes("who-amt") && !WHH.includes("who-share") &&
+            !WHH.includes("% of your balance") && !WHH.includes("0.00 027 000") && !WHH.includes("0.00 028 500") &&
+            WHH.includes("Tagged ") && WHH.includes("Show coins"),
+            "hidden: Who knows what drops amounts and shares, keeps counts, dates and Show coins");
+    }
     $("hide-toggle").click(); await settle();
     $("unit-sats").click(); await settle();
     check(unesc($("privacy-body").innerHTML.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ")
@@ -178,6 +216,9 @@
     check(!/class="[^"]*\b(error|bad|danger|btn-danger)\b/.test(PT), "no error or danger classes on the Privacy tab");
     const PV_TAB_CSS = (readFile(`${root}/src/web/app.css`).match(/\/\* ---- Privacy \(D41\)[\s\S]*?\/\* ---- Receive ---- \*\//) || [""])[0];
     check(PV_TAB_CSS.includes(".gcard") && !PV_TAB_CSS.includes("--bad") && !/#e2735f/i.test(PV_TAB_CSS), "no red in the Privacy tab's styles");
+    check(PV_TAB_CSS.includes(".who-row") && /\.who-fig\s*\{[^}]*text-align:\s*right/.test(PV_TAB_CSS) &&
+          readFile(`${root}/src/web/app.css`).includes(".who-row { grid-template-columns: minmax(0, 1fr) auto; }"),
+          "Who knows what: amounts right-aligned, a phone-width layout");
     check(/--origin-kyc:\s+#[0-9a-f]{6}/.test(readFile(`${root}/src/web/app.css`)) && /--gain:\s+#[0-9a-f]{6}/.test(readFile(`${root}/src/web/app.css`)),
           "colour tokens for the origins and for what is gained");
     // Empty states.
@@ -229,4 +270,152 @@
        "the Exposed line when both sides are held");
     const tabText = [PT, INDEX4.replace(/<!--[\s\S]*?-->/g, "")].join("\n");
     check(!/epic|roadmap|coming soon|coming later|arrive with|\bphase\b|\bD\d+\b|score/i.test(tabText), "no roadmap words, decision numbers or score on the tab");
+
+    // ---- D67 §4: Who knows what — totals, order, fold, Hide amounts, no tag, no coins left,
+    // escaping, and Show coins opening Coins filtered to the source ----
+    BT = boot({ hash: "#overview" }); await settle();
+    {
+      const wItem = (sources, value) => ({ c: { sources }, u: { value } });
+      const wState = (entries, spent = []) => ({
+        sources: entries.map(e => e.source),
+        sourceInfo: entries.map(e => ({ source: e.source, first: e.first ?? null, last: e.last ?? null })),
+        spentSources: spent.map(e => ({ source: e.source, first: e.first ?? null, last: e.last ?? null })),
+      });
+      const wRows = html => html.split("<li ").slice(1).map(r => r.split("</li>")[0]).filter(r => r.includes('class="who-row'));
+      const wNames = html => wRows(html).map(r => (/<span class="who-name">([^<]*)<\/span>/.exec(r) || [])[1]);
+      const wRow = (html, name) => wRows(html).find(r => r.includes(`<span class="who-name">${name}</span>`)) || "";
+      const wText = r => unesc(r.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ").trim();
+      const day = u => new Date(u * 1000).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+      // A coin linked to two sources counts once in All sources together; the shared line appears.
+      const sharedList = [wItem([0, 1], 10_000), wItem([0], 5_000), wItem([1], 2_000), wItem([], 3_000)];
+      let W = BT.whoKnowsHTML(sharedList, wState([{ source: "alpha" }, { source: "beta" }]));
+      check(W.includes('id="pv-who-shared">A coin can be linked to more than one source.</p>'),
+            "a coin with two sources: the one line about shared coins appears");
+      eq(wNames(W), ["All sources together", "alpha", "beta"], "All sources together, then the rows largest amount first");
+      const allS = wRow(W, "All sources together"), alphaS = wRow(W, "alpha"), betaS = wRow(W, "beta");
+      check(wText(allS).includes("3 coins") && wText(allS).includes("0.00 017 000") && wText(allS).includes("85% of your balance"),
+            "the total counts the shared coin once: 3 coins, 17,000 sats, 85% of the 20,000 balance");
+      check(wText(alphaS).includes("2 coins") && wText(alphaS).includes("0.00 015 000") && wText(alphaS).includes("75% of your balance") &&
+            wText(betaS).includes("2 coins") && wText(betaS).includes("0.00 012 000") && wText(betaS).includes("60% of your balance"),
+            "each source row: its coins, amount and share; the rows add up past the total");
+      // Order: largest amount first, then by name.
+      W = BT.whoKnowsHTML(
+        [wItem([0], 10_000), wItem([1], 20_000), wItem([2], 10_000)],
+        wState([{ source: "beta" }, { source: "gamma" }, { source: "alpha" }]));
+      eq(wNames(W), ["All sources together", "gamma", "alpha", "beta"], "order: largest amount first, then by name");
+      // A source with no coins left keeps its row, last by name, with its dates and no Show coins.
+      const spentOnly = wState(
+        [{ source: "live", first: 1600000000, last: 1600100000 }],
+        [{ source: "old-b", first: 1500000000, last: 1500200000 },
+         { source: null, first: 1400000000, last: 1400300000 },
+         { source: "old-a", first: 1450000000, last: 1450100000 }]);
+      W = BT.whoKnowsHTML([wItem([0], 1000)], spentOnly);
+      eq(wNames(W), ["All sources together", "live", "old-a", "old-b", "Source not named"],
+         "sources with no coins left come last, by name (Source not named last)");
+      for (const n of ["old-a", "old-b", "Source not named"]) {
+        const r = wRow(W, n);
+        check(r.includes("no coins left") && r.includes("Tagged ") && !r.includes("data-show-coins") && !r.includes("who-amt"),
+              `${n}: no coins left, its dates, no amount and no Show coins`);
+      }
+      check(wRow(W, "old-a").includes(`Tagged ${day(1450000000)} – ${day(1450100000)}`) &&
+            wRow(W, "live").includes(`Tagged ${day(1600000000)} – ${day(1600100000)}`) &&
+            wRow(W, "Source not named").includes(`Tagged ${day(1400000000)} – ${day(1400300000)}`),
+            "the first and last dates of a tagged withdrawal or deposit");
+      check(wRow(W, "live").includes('data-show-coins="source:live"') &&
+            wRow(W, "All sources together").includes('data-show-coins="kyc"'),
+            "Show coins on the total (Linked to KYC) and on a source with coins");
+      // Only Source not named.
+      W = BT.whoKnowsHTML([wItem([0], 5000)], wState([{ source: null }]));
+      check(wNames(W).join("|") === "All sources together|Source not named" &&
+            wRow(W, "Source not named").includes('data-show-coins="source:*"') &&
+            wText(wRow(W, "Source not named")).includes("0.00 005 000"),
+            "only Source not named: the row says so and filters to source:*");
+      // With Hide amounts on: no amounts or shares; sorted by name; dates stay.
+      const savedHide = BT.S.hide;
+      BT.S.hide = true;
+      W = BT.whoKnowsHTML(
+        [wItem([0], 1000), wItem([1], 50_000)],
+        wState([{ source: "alpha", first: 1600000000, last: 1600000000 }, { source: "zeta", first: 1600001000, last: 1600001000 }]));
+      check(!W.includes("who-amt") && !W.includes("who-share") && !W.includes("of your balance") &&
+            !W.includes("0.00 050 000") && !W.includes("50,000") && !W.includes("98%"),
+            "hidden: no amounts or shares in Who knows what");
+      eq(wNames(W), ["All sources together", "alpha", "zeta"], "hidden: rows sorted by name, not by the largest amount");
+      check(W.includes(`Tagged ${day(1600000000)}`) && W.includes(`Tagged ${day(1600001000)}`) && W.includes("Show coins"),
+            "hidden: counts, dates and Show coins stay");
+      BT.S.hide = savedHide;
+      // Many sources fold with the shared helper; hidden, the largest (alphabetically last) is not shown.
+      const foldList = Array.from({ length: 8 }, (_, i) => wItem([i], (i + 1) * 10_000));
+      const foldSrc = "abcdefgh".split("").map((source, i) => ({ source, first: 1600000000 + i, last: 1600000000 + i }));
+      W = BT.whoKnowsHTML(foldList, wState(foldSrc));
+      const hiddenRows = html => wRows(html).filter(r => r.includes(" hidden"));
+      check(W.includes('id="who-more-btn"') && W.includes(">Show 4 more sources</button>"),
+            "many sources: the rest folded with the shared Show N more sources");
+      eq(wNames(W).slice(0, 3), ["All sources together", "h", "g"], "many sources: largest first");
+      check(!wRow(W, "h").includes(" hidden"), "the largest source shows");
+      check(wRow(W, "a").includes(" hidden"), "the smallest source is hidden");
+      eq(hiddenRows(W).length, 4, "four smaller sources are hidden");
+      BT.S.hide = true;
+      const WHidden = BT.whoKnowsHTML(foldList, wState(foldSrc));
+      BT.S.hide = savedHide;
+      check(wNames(WHidden).slice(0, 3).join("|") === "All sources together|a|b",
+            "hidden fold: rows sorted by name before folding");
+      check(!wRow(WHidden, "a").includes(" hidden") && wRow(WHidden, "h").includes(" hidden") &&
+            wRow(WHidden, "e").includes(" hidden") && hiddenRows(WHidden).length === 4,
+            "hidden fold: the largest source is hidden, not revealed");
+      // No KYC origin at all: one sentence on how to tag.
+      const emptyW = BT.whoKnowsHTML([], { sources: [], sourceInfo: [], spentSources: [] });
+      const emptyTxt = unesc(emptyW.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ").trim();
+      const sentence = "Tag a coin's label or a payment you made to a source with #kyc or #kyc:name to see who can link your coins.";
+      check(emptyW.includes('<h2 id="h-pv-who">Who knows what</h2>') && emptyW.includes('id="pv-who-empty"') &&
+            emptyTxt.endsWith(sentence) && emptyTxt.split(".").length === 2 && !emptyW.includes("who-list"),
+            "no KYC origin: one sentence on how to tag a coin or a deposit");
+      // Names are user text: escaped in the row, the button's accessible name and its data value.
+      const bad = "<img src=x onerror=alert(1)>";
+      const escW = BT.whoKnowsHTML([wItem([0], 1000)], wState([{ source: bad }]));
+      check(escW.includes("&lt;img src=x onerror=alert(1)&gt;") && !escW.includes("<img") &&
+            escW.includes('data-show-coins="source:&lt;img src=x onerror=alert(1)&gt;"'),
+            "a source name with HTML characters is escaped in the row and the button");
+      // A zero or unknown balance: no division by zero.
+      const zeroW = BT.whoKnowsHTML([wItem([0], null), wItem([], 0)], wState([{ source: "x" }]));
+      check(!zeroW.includes("NaN") && wText(wRow(zeroW, "x")).includes("0% of your balance") &&
+            wRow(zeroW, "x").includes("1 coin"),
+            "a zero or unknown balance gives 0%, never a division by zero; the coin is still counted");
+      // "Show coins": the source filter, the other Coins filters cleared, focus on the Coins heading.
+      BT = boot({ hash: "#coins" }); await settle();
+      const wc = BT.S.coins;
+      $("coins-wallet").value = portfolio.wallets[0].id; $("coins-wallet").dispatch("change"); await settle();
+      $("coins-pv").value = "exposed"; $("coins-pv").dispatch("change"); await settle();
+      $("coins-q").value = "rent";
+      wc.q = "rent"; wc.matches = new Set();
+      wc.group = { ref: `${portfolio.utxos[0].txid}:${portfolio.utxos[0].vout}`, refs: new Set([`${portfolio.utxos[0].txid}:${portfolio.utxos[0].vout}`]) };
+      G.location.hash = "#privacy"; fire("hashchange"); await settle();
+      const showBtn = value => tagsIn($("privacy-body").innerHTML, (n, a) => n === "button" && a["data-show-coins"] === value)[0];
+      $("privacy-body").click(targetFor(showBtn("source:exchange-a")));
+      fire("hashchange"); await settle();
+      const coinsHtml = $("coins-table").innerHTML;
+      check(G.location.hash === "#coins" && document.activeElement === $("h-coins"),
+            "Show coins opens Coins and moves the focus to its heading");
+      check(wc.pvFilter === "source:exchange-a" && $("coins-pv").value === "source:exchange-a" &&
+            wc.wallet === "" && $("coins-wallet").value === "" && wc.q === "" && $("coins-q").value === "" &&
+            wc.matches === null && wc.group === null && $("coins-group").hidden,
+            "Show coins sets the source filter and clears wallet, search, matches and group filters");
+      check((coinsHtml.match(/<tr data-coin="/g) || []).length === 2 &&
+            coinsHtml.includes(`data-coin="${pvFx.coins[1].txid}:${pvFx.coins[1].vout}"`) &&
+            coinsHtml.includes(`data-coin="${pvFx.coins[2].txid}:${pvFx.coins[2].vout}"`),
+            "…showing only the coins linked to exchange-a");
+      // Source not named and All sources together use their filters too.
+      G.location.hash = "#privacy"; fire("hashchange"); await settle();
+      $("privacy-body").click(targetFor(tagsIn($("privacy-body").innerHTML, (n, a) => n === "button" && a["data-show-coins"] === "source:*")[0]));
+      fire("hashchange"); await settle();
+      check(wc.pvFilter === "source:*" && $("coins-pv").value === "source:*" &&
+            (($("coins-table").innerHTML.match(/<tr data-coin="/g) || []).length === 1) &&
+            $("coins-table").innerHTML.includes(`data-coin="${pvFx.coins[5].txid}:${pvFx.coins[5].vout}"`),
+            "Show coins on Source not named filters to source:* (one coin)");
+      G.location.hash = "#privacy"; fire("hashchange"); await settle();
+      $("privacy-body").click(targetFor(tagsIn($("privacy-body").innerHTML, (n, a) => n === "button" && a["data-show-coins"] === "kyc")[0]));
+      fire("hashchange"); await settle();
+      check(wc.pvFilter === "kyc" && $("coins-pv").value === "kyc" &&
+            (($("coins-table").innerHTML.match(/<tr data-coin="/g) || []).length === 3),
+            "Show coins on All sources together uses Linked to KYC (three coins)");
+    }
 

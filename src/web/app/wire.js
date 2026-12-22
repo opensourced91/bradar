@@ -69,6 +69,8 @@
       if (fg) { showFingerprint(fg.dataset.fpGo); return; }
       const l = e.target.closest("[data-clk]");
       if (l) { toggleLinkList(l.dataset.clk); return; }
+      const sc = e.target.closest("[data-show-coins]");
+      if (sc) { showCoinsFor(sc.dataset.showCoins); return; }
       const c = e.target.closest("[data-pvc]");
       if (c) togglePrivacyCoin(c.dataset.pvc);
     });
@@ -259,6 +261,7 @@
                 spentOriginText, mixSentence, savedText, coinRef, historyReach, historySummary,
                 parentsOf, forkColumns, branchName, fitZoom, historyHTML, renderHistory, stepAmounts,
                 adviceItemHTML, privacyTabHTML, levelBarHTML, fingerprintsHTML, traitsText, nextSpendLineHTML,
+                whoKnowsHTML, whoDatesText, shareText, showCoinsFor,
                 effectiveOriginText, parseLndconnect, lnStatusModel, lightningHTML, lightningCardHTML,
                 lnCurrentText, lnLocal, lnSatsText, msatText, lnTxRowHTML, waitingRowHTML, lnPaymentsLineHTML, satsAmt, setTxSource,
                 accountsHTML, accountsPreset, channelWord, detailHTML, subLine, lnPrivacyHTML, lnFactsText,

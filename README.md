@@ -49,10 +49,11 @@ The [user guide](docs/user-guide.md#start-here) walks through each step with scr
   **per coin**: which of your coins an observer could link, peel chains, links to coins you
   tagged `#kyc` / `#nokyc` in their labels, and whether its public key is visible on the
   blockchain; a **Privacy tab** shows your coins as the groups an
-  observer could link, why each two are linked, and what to avoid when you spend; and each
-  coin's **history** traces the transactions it came through, the notes each one added and the
-  privacy a coinjoin gained. Worked out locally; the only questions it asks — how the payments
-  you made were spent next — go to your own server (a setting, on by default).
+  observer could link, why each two are linked, which KYC sources can be linked to how much of
+  your balance, and what to avoid when you spend; and each coin's **history** traces the
+  transactions it came through, the notes each one added and the privacy a coinjoin gained.
+  Worked out locally; the only questions it asks — how the payments you made were spent next —
+  go to your own server (a setting, on by default).
 - **Private by design:** onion-only connection, loopback-only dashboard, strict
   Content-Security-Policy, no third-party requests, *Hide amounts*, encrypted at rest, auto-lock
   after 15 minutes (1–720).
