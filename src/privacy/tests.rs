@@ -1207,6 +1207,7 @@ fn history_index_counts_stored_and_pending_receives_and_reads_wallet_scripts() {
                 name: "w".into(),
                 descriptor,
                 origin: None,
+                origin_source: None,
                 source: None,
                 chain: None,
             })
@@ -1615,7 +1616,13 @@ fn non_kyc_deposit_needs_a_named_deposit_tag_and_a_non_kyc_input() {
     );
     // A wallet's default non-KYC origin counts too.
     let defaulted = HistoryIndex::default()
-        .with_wallet_origins(HashMap::from([(W.to_string(), Origin::NonKyc)]))
+        .with_wallet_origins(HashMap::from([(
+            W.to_string(),
+            WalletDefault {
+                origin: Origin::NonKyc,
+                source: None,
+            },
+        )]))
         .with_deposit_label_sources(deposit(&[Some("exchange-a")]));
     assert_eq!(found(&defaulted).len(), 1);
     // KYC coins deposited to another named source: no warning.

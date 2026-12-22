@@ -140,10 +140,11 @@ flowchart LR
    deposit's transaction label sources (by txid), records
    the KYC sources that directly know each coin (D67 §2–3: a withdrawal's or deposit's label
    names, or *Source not named*; a deposit's spent coins; the change of a two-output deposit when
-   its transaction tag decides the change; a wallet's default origin), and takes the wallets'
-   default origins from the config (wallet id → origin). The one-transaction index
-   (`history::index_from`) carries the same direct sources and deposit label sources for the
-   detail's inputs.
+   its transaction tag decides the change; a wallet's default origin — its named KYC source when
+   it has one, D67 §1, §6), and takes the wallets'
+   default origins and source names from the config (wallet id → `WalletDefault`). The
+   one-transaction index (`history::index_from`) carries the same direct sources and deposit
+   label sources for the detail's inputs.
    Its change habits come from
    `fingerprint::change_sides`, a focused pass that counts only where each wallet's change sits.
    The full `fingerprint::profiles` runs **once** per report, for the `wallets` it shows; the
@@ -215,7 +216,8 @@ whole words `#kyc` / `#nokyc` and `#kyc:<name>` (split on whitespace, ASCII case
 both kinds = unknown). A `#kyc:<name>` word names a KYC source: 1 to `MAX_SOURCE_NAME_CHARS`
 ASCII letters, digits, `-` or `_`, lower-cased and without duplicates; an invalid name counts as
 plain `#kyc`. `origin_tag` reads only the origin; `source_names` collects the distinct valid
-names in a label index, sorted, for `GET /api/labels/sources`.
+names in a label index, sorted; `GET /api/labels/sources` adds the valid names of the wallet
+defaults (D67 §1, §6) for the Source fields' suggestions.
 `LabelIndex::tagged_origin_from`: the coin's own label, then its address's, then its tx's — the
 first label carrying a tag decides, and it also says which (`OriginFrom`). History loads origins
 through `history::tagged_origin`: for a transaction that is a **deposit** to a KYC source with
@@ -223,22 +225,23 @@ three or more outputs its transaction tag does not pass to its owned outputs (D6
 outputs the change still inherits it, and a coin's own or address's label still decides.
 `HistoryIndex::coin_origin`
 adds the last step: no tag → the owning wallet's default (`Wallet.origin`, Settings → Wallets) →
-else unknown; a tag always wins, a both-tags label (unknown) included. `HistoryIndex` keeps two
-facts apart:
+else unknown; a tag always wins, a both-tags label (unknown) included. `WalletDefault` carries
+that default's origin and, for KYC, its valid `Wallet.origin_source` name (`origin_source_name`,
+lower-cased; a bad stored name reads as `None`). `HistoryIndex` keeps two facts apart:
 - **origin** (`coin_origin`) — what its labels (and wallet default) say, used by `CoinPrivacy.origin`,
   `Group.non_kyc`, a coin's history and the `kyc_merge` finding;
 - **direct sources** (`HistoryIndex::coin_sources`) — the KYC sources that directly know a coin
   and how (`sources::KnownSource { source, how }`, D67 §2): `paid_you` (a withdrawal, or a KYC
   tag deciding the coin), `deposit` (a coin spent in a deposit), `deposit_change` (the change
   of a two-output deposit whose transaction tag decides it) or `wallet_default`; `source` is the
-  lower-cased `#kyc:<name>` name,
-  or `None` for plain `#kyc` and a wallet default. A coin marked non-KYC and deposited stays
+  lower-cased `#kyc:<name>` name, or `None` for plain `#kyc` and a wallet default without a name.
+  A coin marked non-KYC and deposited stays
   non-KYC and is known to that source. `HistoryIndex::with_direct_sources` carries the
   whole-history map; a hand-built or one-transaction index falls back to its origins, deposit
-  facts and wallet defaults (unnamed), and `history::index_from` fills the map for the detail's
-  inputs from the same rule. `HistoryIndex::with_deposit_label_sources` carries each deposit's
-  transaction label sources by txid (both indexes); `deposit_sources` reads them for the
-  `non_kyc_deposit` finding. `coins::analyze_with` unions a group's direct sources
+  facts and wallet defaults (named when the default names one), and `history::index_from` fills
+  the map for the detail's inputs from the same rule. `HistoryIndex::with_deposit_label_sources`
+  carries each deposit's transaction label sources by txid (both indexes); `deposit_sources`
+  reads them for the `non_kyc_deposit` finding. `coins::analyze_with` unions a group's direct sources
   over all its coins, spent or not, and gives each unspent coin the indexes of that union in
   the report's `sources` list (a coin without an address is alone in its set and carries its
   own direct sources). `kyc_linked`, `Group.kyc`, the KYC link note and *Linked to KYC* all

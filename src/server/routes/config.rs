@@ -223,7 +223,8 @@ impl From<&LightningConfig> for LightningSettingsView {
 /// doesn't parse — it then has no recorded history to forget), its type label and multisig flag
 /// ([`wallet::config::wallet_kind`]) and its first receive address — read from the parsed descriptor
 /// on the server, so the page never guesses a script type from a prefix. Display only: the
-/// vault stores name, descriptor and default origin (D40), nothing more.
+/// vault stores name, descriptor, default origin (D40), its KYC source name (D67 §1, §6) and
+/// the node markers (D49), nothing more.
 #[derive(Serialize)]
 pub(crate) struct WalletView {
     #[serde(flatten)]
@@ -241,8 +242,11 @@ impl From<&Wallet> for WalletView {
     fn from(w: &Wallet) -> Self {
         let parsed = w.parsed().ok();
         let kind = parsed.as_ref().map(wallet::config::wallet_kind);
+        // A bad or unnormalised stored source name reads as not named (or lower-cased), D38.
+        let mut wallet = w.clone();
+        wallet.origin_source = w.origin_source_name();
         WalletView {
-            wallet: w.clone(),
+            wallet,
             id: w.id().ok(),
             multisig: kind.as_ref().is_some_and(|k| k.multisig),
             kind: kind.map(|k| k.label),

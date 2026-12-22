@@ -126,7 +126,8 @@
     // server's SVG, or `failed`. `gen` drops answers that come back after it moved on.
     qr: { gen: 0, key: null, url: null, failed: false },
     edit: null,           // the one open label editor: { kind, ref }
-    // KYC source names already used in the labels (/api/labels/sources): null = not asked yet;
+    // KYC source names already used in the labels or as wallet defaults
+    // (/api/labels/sources): null = not asked yet;
     // a failed request is asked again at the next editor opening or KYC choice.
     labelSources: { names: null, loading: false, failed: false },
     // The long lists' open folds (format.js foldMore / foldRuns, D58): ids, kept across renders.

@@ -505,7 +505,7 @@
       return { ...savedWallet(w), ...(m ? { source: m.source, chain: m.chain ?? null } : {}) };
     });
     const added = accWallets(data).filter((w, i) => ticked.has(i) && w.watched_by == null)
-      .map(w => ({ name: w.name, descriptor: w.descriptor, origin: null, source: w.source ?? null, chain: w.chain ?? null }));
+      .map(w => ({ name: w.name, descriptor: w.descriptor, origin: null, origin_source: null, source: w.source ?? null, chain: w.chain ?? null }));
     return { wallets: kept.concat(added), changes: marks.size + added.length };
   }
   function saveAccounts() {

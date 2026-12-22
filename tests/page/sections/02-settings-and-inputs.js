@@ -110,6 +110,72 @@
     $("w-list").click(targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-edit" && a["data-i"] === "0")[0])); await settle();
     check($("w-origin-0").value === "kyc" && $("w-list").innerHTML.includes('<option value="kyc" selected>KYC</option>'), "a wallet's default is selected in its editor");
 
+    // D67 §1, §6: a KYC wallet's optional Source field — the label editor's name rule and
+    // suggestions, its row summary, the change list, the payload and the report reload.
+    BT = boot({ hash: "#settings" }); await settle();
+    const walletSourceFetches = [];
+    routes.unshift(["/api/labels/sources", url => { walletSourceFetches.push(url); return [200, { sources: ["exchange-a", "exchange-b"] }]; }]);
+    let SWH = $("w-list").innerHTML;
+    $("w-list").click(targetFor(tagsIn(SWH, (n, a) => n === "button" && a["data-act"] === "w-edit" && a["data-i"] === "1")[0])); await settle();
+    eq([$("w-source-field-1").hidden, walletSourceFetches.length], [true, 0],
+       "no KYC origin: the Source field is hidden and no suggestions are asked");
+    $("w-origin-1").value = "kyc"; $("w-list").dispatch("change", { target: $("w-origin-1") }); await settle();
+    check(!$("w-source-field-1").hidden && $("w-list").innerHTML.includes('id="w-source-hint-1"') &&
+          $("w-list").innerHTML.includes('placeholder="e.g. exchange-a"'),
+          "choosing KYC shows the optional Source field, with its hint");
+    eq(walletSourceFetches.length, 1, "choosing KYC asks /api/labels/sources once");
+    check($("w-source-list-1").innerHTML.includes('<option value="exchange-a"></option>') &&
+          $("w-source-list-1").innerHTML.includes('<option value="exchange-b"></option>'),
+          "…and suggests the names the route returns");
+    $("w-source-1").value = "Exchange-B"; $("w-list").dispatch("input", { target: $("w-source-1") });
+    eq([$("w-source-error-1").hidden, $("w-source-error-1").textContent], [true, ""], "a valid name shows no error");
+    $("w-list").dispatch("change", { target: $("w-source-1") });
+    eq($("w-source-1").value, "exchange-b", "a valid name is lower-cased on change, like the label editor");
+    $("w-source-1").value = "bad!"; $("w-list").dispatch("input", { target: $("w-source-1") });
+    $("w-list").dispatch("change", { target: $("w-source-1") });
+    check($("w-source-1").value === "bad!" && !$("w-source-error-1").hidden &&
+          $("w-source-error-1").textContent.includes("1 to 32"),
+          "an invalid name shows the label editor's message by the field");
+    const done1 = () => targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-done" && a["data-i"] === "1")[0]);
+    $("w-list").click(done1()); await settle();
+    check(BT.S.cfg.draft[1].editing && !$("w-source-error-1").hidden, "Done keeps the editor open while the name is invalid");
+    $("w-source-1").value = "Exchange-B"; $("w-list").dispatch("change", { target: $("w-source-1") });
+    $("w-list").click(done1()); await settle();
+    SWH = $("w-list").innerHTML;
+    check(SWH.includes('<span class="muted">Origin</span> KYC · <span class="muted">Source</span> exchange-b'),
+          "the row summary shows the origin and its named source");
+    check(BT.walletChanges(config, BT.S.cfg.draft).includes("'Taproot' source set to exchange-b") &&
+          BT.walletChanges(config, BT.S.cfg.draft).includes("'Taproot' set to KYC origin"),
+          "the change list before saving names the source");
+    // Changing the origin away from KYC hides and clears the source.
+    $("w-list").click(targetFor(tagsIn(SWH, (n, a) => n === "button" && a["data-act"] === "w-edit" && a["data-i"] === "1")[0])); await settle();
+    $("w-origin-1").value = "non_kyc"; $("w-list").dispatch("change", { target: $("w-origin-1") }); await settle();
+    check($("w-source-field-1").hidden && $("w-source-1").value === "" && BT.S.cfg.draft[1].origin_source === "",
+          "changing away from KYC hides and clears the source");
+    $("w-origin-1").value = "kyc"; $("w-list").dispatch("change", { target: $("w-origin-1") }); await settle();
+    $("w-source-1").value = "Exchange-B"; $("w-list").dispatch("change", { target: $("w-source-1") });
+    $("w-list").click(done1()); await settle();
+    fetchLog.length = 0;
+    routes.unshift(["/config", [200, ""]]);
+    await saveWith("w-save", "w", "pw");
+    const spost = JSON.parse(fetchLog.find(c => c.url === "/config").body);
+    eq(spost.wallets.map(w => [w.name, w.origin, w.origin_source]),
+       [["Segwit", "kyc", null], ["Taproot", "kyc", "exchange-b"], ["Vault <b>2-of-3</b>", null, null]],
+       "Save wallets posts each wallet's named KYC source");
+    check(fetchLog.every(c => c.url !== "/rescan") && BT.S.stale.pv,
+          "a source change starts no rescan and re-reads the report");
+    fetchLog.length = 0;
+    G.location.hash = "#privacy"; fire("hashchange"); await settle();
+    check(fetchLog.some(c => c.url === "/api/privacy"), "…the report is re-read on the Privacy tab");
+    // The change list names a changed or cleared source too.
+    const srv = { wallets: [{ ...config.wallets[1], origin: "kyc", origin_source: "exchange-b" }] };
+    eq(BT.walletChanges(srv, [{ ...BT.S.cfg.draft[1], origin: "kyc", origin_source: "other" }]),
+       ["'Taproot' source changed to other"], "the change list names a changed source");
+    eq(BT.walletChanges(srv, [{ ...BT.S.cfg.draft[1], origin: "kyc", origin_source: "exchange-b" }]),
+       [], "…and no line when the source is unchanged");
+    eq(BT.walletChanges(srv, [{ ...BT.S.cfg.draft[1], origin: "kyc", origin_source: "" }]),
+       ["'Taproot' source cleared"], "…and a cleared source");
+
     // A server error (D29 text) shows as text, never markup.
     routes.unshift(["/config", [400, "Electrum host must be a v3 onion <img src=x onerror=alert(1)>"]]);
     await saveWith("c-save", "c", "pw");

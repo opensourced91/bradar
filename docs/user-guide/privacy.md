@@ -73,11 +73,11 @@ each of them can tie to you:
 - **All sources together** is the first row, worded as the worst case: *If all your sources
   shared their data.* Each coin is counted once, even when several sources can link it.
 - Then **one row per source**, the largest amount first (ties by name), *Source not named*
-  (plain `#kyc` and a wallet's default) included. Each row shows how many coins it is linked to,
-  their amount, their share of your balance, and the dates of its first and last tagged
-  withdrawal or deposit. A source known only through a wallet's default has no dates. When a
-  coin is linked to more than one source, the rows add up to more than the total and a line
-  says *A coin can be linked to more than one source.*
+  (plain `#kyc` and a wallet's default without a name) included. Each row shows how many coins
+  it is linked to, their amount, their share of your balance, and the dates of its first and
+  last tagged withdrawal or deposit. A source known only through a wallet's default has no
+  dates. When a coin is linked to more than one source, the rows add up to more than the total
+  and a line says *A coin can be linked to more than one source.*
 - **Show coins** opens [Coins](everyday-use.md#coins) filtered to *Linked to that source*
   (and clears the other Coins filters); *All sources together* opens the existing *Linked to
   KYC* filter. A source linked only to coins you have already spent keeps its row at the end,

@@ -30,6 +30,7 @@ pub(super) fn config(node: &FakeElectrum) -> Arc<Config> {
                 name: "Segwit".into(),
                 descriptor: fake::segwit_descriptor(),
                 origin: None,
+                origin_source: None,
                 source: None,
                 chain: None,
             },
@@ -37,6 +38,7 @@ pub(super) fn config(node: &FakeElectrum) -> Arc<Config> {
                 name: "Taproot".into(),
                 descriptor: fake::taproot_descriptor(),
                 origin: None,
+                origin_source: None,
                 source: None,
                 chain: None,
             },
@@ -752,6 +754,7 @@ fn changed_addresses_are_paced(n: usize) {
             name: format!("Burst {i}"),
             descriptor: format!("wpkh({}/{i}/<0;1>/*)", fake::TEST_XPUB),
             origin: None,
+            origin_source: None,
             source: None,
             chain: None,
         })

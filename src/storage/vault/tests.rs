@@ -113,6 +113,7 @@ fn config() -> Config {
             name: "Test".into(),
             descriptor: "wpkh([73c5da0a/84'/0'/0']xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/<0;1>/*)".into(),
             origin: None,
+            origin_source: None,
             source: None,
             chain: None,
         }])

@@ -18,7 +18,9 @@
 use super::fingerprint::{self, TxMeta};
 use super::next_spend::{self, NextSpends};
 use super::sources::{KnownSource, Knows};
-use super::{HistoryIndex, HistoryTx, TxView, WalletScript, is_deposit, wallet_script};
+use super::{
+    HistoryIndex, HistoryTx, TxView, WalletDefault, WalletScript, is_deposit, wallet_script,
+};
 use crate::labels::{
     LabelIndex, Origin, OriginFrom, OriginTags, origin_tag, origin_tags, outpoint_ref,
 };
@@ -276,8 +278,15 @@ pub fn index_from(
                 }
             }
             None => {
-                if defaults.get(owned.wallet) == Some(&Origin::Kyc) {
-                    push_direct(&mut direct_sources, &key, &[None], Knows::WalletDefault);
+                if let Some(default) = defaults.get(owned.wallet)
+                    && default.origin == Origin::Kyc
+                {
+                    push_direct(
+                        &mut direct_sources,
+                        &key,
+                        std::slice::from_ref(&default.source),
+                        Knows::WalletDefault,
+                    );
                 }
             }
         }
@@ -327,14 +336,30 @@ pub fn index(
     ))
 }
 
-/// Each of `config`'s wallets that has a default origin (Settings → Wallets), by id: the data
-/// the index hands the heuristics, so none of them reads the config.
-fn wallet_origins(config: &Config) -> HashMap<String, Origin> {
+/// Each of `config`'s wallets that has a default origin (Settings → Wallets), by id: its
+/// origin and, with a KYC origin, its valid source name (D67 §1, §6) — the data the index
+/// hands the heuristics, so none of them reads the config. A bad stored name reads as *Source
+/// not named* ([`crate::wallet::config::Wallet::origin_source_name`]).
+fn wallet_origins(config: &Config) -> HashMap<String, WalletDefault> {
     config
         .wallets
         .iter()
-        .filter_map(|w| Some((w.id().ok()?, w.origin?)))
+        .filter_map(|w| {
+            Some((
+                w.id().ok()?,
+                WalletDefault {
+                    origin: w.origin?,
+                    source: w.origin_source_name(),
+                },
+            ))
+        })
         .collect()
+}
+
+/// The same map, for the module's tests (D67 §1, §6: the wallet's source name is carried).
+#[cfg(test)]
+pub(super) fn wallet_origins_for_tests(config: &Config) -> HashMap<String, WalletDefault> {
+    wallet_origins(config)
 }
 
 /// Each of `config`'s wallets whose script kind stands out ([`wallet_script`]), by id.
@@ -571,7 +596,8 @@ pub fn full_index_with_sides(
 /// (stored and pending outputs paying it — counted from `txs`, no query), the wallets' script
 /// kinds, the origin your label tags give every coin of yours (`labels`, with D67 §2's narrowed
 /// deposit inheritance), the coins known to a KYC source through a deposit, the wallets' default
-/// origins, and their change habits (D43, [`fingerprint::change_sides`]). `fundings` = your
+/// origins and their named KYC sources (D67 §1, §6), and their change habits (D43,
+/// [`fingerprint::change_sides`]). `fundings` = your
 /// node's channel funding txids ([`fundings`]).
 pub fn coins_index(
     txs: &[HistoryTx<'_>],
@@ -638,8 +664,15 @@ pub fn coins_index_with_sides(
                 }
                 None => {
                     let wallet = out.owned.map(|o| o.wallet);
-                    if wallet.and_then(|w| defaults.get(w)) == Some(&Origin::Kyc) {
-                        push_direct(&mut direct_sources, &key, &[None], Knows::WalletDefault);
+                    if let Some(default) = wallet.and_then(|w| defaults.get(w))
+                        && default.origin == Origin::Kyc
+                    {
+                        push_direct(
+                            &mut direct_sources,
+                            &key,
+                            std::slice::from_ref(&default.source),
+                            Knows::WalletDefault,
+                        );
                     }
                 }
             }

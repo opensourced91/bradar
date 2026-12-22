@@ -36,7 +36,7 @@ use axum::{
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::error::Error;
 use std::io::Read;
 use std::sync::{Arc, Mutex};
@@ -104,23 +104,27 @@ pub async fn counts(
     Ok(Json(read_db(db, labels::store::counts).await?))
 }
 
-/// `GET /api/labels/sources` answer: the KYC source names already used in your labels.
+/// `GET /api/labels/sources` answer: the KYC source names already used in your labels or as
+/// wallet default origins.
 #[derive(Serialize)]
 pub struct Sources {
     sources: Vec<String>,
 }
 
 /// `GET /api/labels/sources`: the distinct valid `#kyc:<name>` source names in your shown
-/// labels, lower-cased and sorted — for the label editor's suggestions. Read-only, through
-/// `read_db`; stores nothing and has no cap (D59).
+/// labels and the valid KYC source names of your wallet defaults (D67 §1, §6), lower-cased and
+/// sorted — for the Source fields' suggestions (label editors and Settings → Wallets).
+/// Read-only, through `read_db`; stores nothing and has no cap (D59).
 pub async fn sources(
     State(state): State<Arc<AppState>>,
     creds: Creds,
 ) -> Result<Json<Sources>, AppError> {
-    let (_, db) = session_full(&state, &creds).ok_or_else(AppError::locked)?;
-    let list = read_db(db, |conn| {
+    let (config, db) = session_full(&state, &creds).ok_or_else(AppError::locked)?;
+    let list = read_db(db, move |conn| {
         let ix = labels::store::index(conn)?;
-        Ok(labels::source_names(&ix))
+        let mut names: BTreeSet<String> = labels::source_names(&ix).into_iter().collect();
+        names.extend(config.wallets.iter().filter_map(|w| w.origin_source_name()));
+        Ok(names.into_iter().collect())
     })
     .await?;
     Ok(Json(Sources { sources: list }))

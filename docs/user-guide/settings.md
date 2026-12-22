@@ -62,17 +62,18 @@ inline before anything happens.
 
 ### Settings → Wallets
 
-![Settings → Wallets: Savings and Family vault each with name, type, shortened descriptor, first receive address (the multisig one adds "verify it on your coordinator") and Edit; Spending open in its editor — Name, Descriptor, Origin set to KYC with "For this wallet's coins whose labels have no #kyc or #nokyc tag.", Done, and at the bottom the danger area "Remove this wallet — When you save, its stored history and its labels are deleted from this device." with Remove wallet…; then Add wallet and Save wallets](../images/settings-wallets.png)
+![Settings → Wallets: Savings and Family vault each with name, type, shortened descriptor, first receive address (the multisig one adds "verify it on your coordinator") and Edit; Spending open in its editor — Name, Descriptor, Origin set to KYC with "For this wallet's coins whose labels have no #kyc or #nokyc tag.", the optional Source field with its hint, Done, and at the bottom the danger area "Remove this wallet — When you save, its stored history and its labels are deleted from this device." with Remove wallet…; then Add wallet and Save wallets](../images/settings-wallets.png)
 
 - Each wallet shows its name, **type**, descriptor (shortened; hover for all of it) and **First
   receive address** — compare it with your wallet software (*verify it on your coordinator* for
   a multisig). A wallet that is only a change chain shows its **First change address** instead.
 - A wallet of your Lightning node carries a **Lightning node** tag. It is set when you add or
   mark the wallet from [Watch the node's on-chain wallet](#watch-the-nodes-on-chain-wallet), and
-  it stays when you rename the wallet or set its origin. It keeps the wallet out of
+  it stays when you rename the wallet or set its origin or source. It keeps the wallet out of
   [Receive](everyday-use.md#receive).
-- **Edit** opens a wallet's editor: rename it, change its descriptor or set its **Origin**;
-  **Done** closes it. **Add wallet** adds one. Then **Save wallets** and your passphrase.
+- **Edit** opens a wallet's editor: rename it, change its descriptor, set its **Origin** and —
+  with KYC chosen — its optional **Source**; **Done** closes it. **Add wallet** adds one. Then
+  **Save wallets** and your passphrase.
 - **Remove** is at the bottom of a wallet's editor: **Remove wallet…** asks *Remove 'Spending'?
   When you save, its stored history and its labels are deleted from this device.* — **Remove**
   takes it out of the list, **Cancel** keeps it. Nothing is deleted until you save.
@@ -80,6 +81,15 @@ inline before anything happens.
   [origin](everyday-use.md#origin-kyc-or-non-kyc): every coin of the wallet whose labels have no `#kyc` or
   `#nokyc` tag takes it. A wallet with a default shows it on its row. Changing it deletes
   nothing.
+- With **KYC** chosen, an optional **Source** field names the KYC source of that whole wallet
+  (an exchange, a broker), for example `exchange-a`; a wallet that names one shows it on its
+  row next to its origin. It follows the [label editor's name rule](everyday-use.md#origin-kyc-or-non-kyc):
+  1 to 32 letters, digits, `-` or `_`, upper and lower case the same, and the field suggests the
+  names already used in your labels or as a wallet's default source. Clearing it leaves KYC
+  with **Source not named**. Choosing an origin other than KYC hides the field and clears the
+  name. The coins of the wallet without a tag are then linked to that source in
+  [coin privacy](everyday-use.md#coin-privacy); a tag on a coin still wins. Changing the source
+  deletes nothing, starts no rescan, and the privacy notes follow.
 - If syncing paused because your wallets need more addresses watched than the app supports, a
   note at the top of this section says so, with the number, until a save brings them under it
   (see [Troubleshooting](maintenance.md#sync-and-the-status-pill)).
@@ -91,7 +101,7 @@ The app knows each wallet by its **descriptor**, not its name or place:
 | Change | What happens |
 |---|---|
 | **Rename or reorder** | Always safe; coins stay with their wallet. |
-| **Set its origin** | Always safe; the coin privacy notes follow. |
+| **Set its origin or source** | Always safe; the coin privacy notes follow. |
 | **Add a wallet** (or raise the gap limit) | Nothing to do: after the save the app catches up and builds the new history. |
 | **Remove a wallet** | Deletes its stored history **and its labels** from this device (below). |
 | **Change a descriptor** | Counts as removing the old wallet and adding a new one. |

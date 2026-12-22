@@ -66,7 +66,13 @@ db_key = "<64 lowercase hex>"   # 256 bits from the OS CSPRNG
 for a higher `format` (a newer app wrote it). None of them touches the file; unlock turns them
 into the refusals of [Which data opens](#which-data-opens-d38). `migration_pending` is kept so
 the on-disk format stays exactly as it is. `gap_limit`, `auto_lock_minutes` and `dust_threshold_sats` have
-serde defaults, so a stored config without them still loads (D38). The plaintext is held in `Zeroizing`
+serde defaults, so a stored config without them still loads (D38). A wallet's default origin
+(D40) and, for a KYC default, its optional source name (`origin` / `origin_source`, D67 §1, §6)
+are optional and left out when absent, so a config without one is written as before:
+`origin_source` passes `labels::source_name` (1–32 ASCII letters, digits, `-` or `_`, stored
+lower-cased), validation drops it on any non-KYC origin, and an older version ignores the field
+— it reads the wallet as KYC and drops the name if it saves (D67 §6). A bad stored name reads
+as not named rather than refusing unlock. The plaintext is held in `Zeroizing`
 buffers (decrypt output, TOML text); copies inside `age`/`toml` are out of reach (best
 effort). Ciphertext and decrypted plaintext are each capped at 1 MiB: an oversized file is refused
 from its metadata before its contents are read, a take bound covers growth during the read, and the

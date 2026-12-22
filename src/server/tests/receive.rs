@@ -158,6 +158,7 @@ async fn core_multisig_vectors_over_receive_and_config() {
             name: d.name.clone(),
             descriptor: d.multipath(),
             origin: None,
+            origin_source: None,
             source: None,
             chain: None,
         }];

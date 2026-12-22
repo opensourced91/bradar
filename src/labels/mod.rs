@@ -525,7 +525,8 @@ pub fn origin_tag(label: &str) -> Option<Origin> {
 }
 
 /// Every valid KYC source name in the shown labels of `ix` (transactions, addresses and
-/// coins), lower-cased, sorted and without duplicates — the label editor's suggestions.
+/// coins), lower-cased, sorted and without duplicates — the label editor's suggestions (the
+/// route also adds the wallet defaults' names, D67 §1, §6).
 pub fn source_names(ix: &LabelIndex) -> Vec<String> {
     let mut names = BTreeSet::new();
     for label in ix

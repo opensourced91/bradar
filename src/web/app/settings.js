@@ -19,8 +19,9 @@
       const c = await r.json();
       S.cfg.server = c;
       S.cfg.draft = (c.wallets || []).map(w => ({
-        id: w.id ?? "", name: w.name, descriptor: w.descriptor, origin: walletOrigin(w.origin), kind: w.kind,
-        source: w.source ?? null, chain: w.chain ?? null,
+        id: w.id ?? "", name: w.name, descriptor: w.descriptor, origin: walletOrigin(w.origin),
+        origin_source: walletOrigin(w.origin) === "kyc" && typeof w.origin_source === "string" ? w.origin_source : "",
+        kind: w.kind, source: w.source ?? null, chain: w.chain ?? null,
         multisig: !!w.multisig, first_address: w.first_address, orig: { name: w.name, descriptor: w.descriptor }, editing: false,
       }));
       fillConnectionForm(c);
@@ -54,15 +55,31 @@
   function syncDraft() {
     S.cfg.draft.forEach((w, i) => {
       if (!w.editing) return;
-      const name = $(`w-name-${i}`), desc = $(`w-desc-${i}`), origin = $(`w-origin-${i}`);
+      const name = $(`w-name-${i}`), desc = $(`w-desc-${i}`), origin = $(`w-origin-${i}`), source = $(`w-source-${i}`);
       if (name) w.name = name.value;
       if (desc) w.descriptor = desc.value;
       if (origin) w.origin = walletOrigin(origin.value);
+      if (source) w.origin_source = source.value.trim();
     });
   }
 
+  // A wallet's default KYC source (D67 §1, §6) as text: trimmed, "" when none.
+  const walletSource = v => String(v ?? "").trim();
+  // Why `raw` isn't a valid source name (same rule as the label editor), or "" when it is.
+  const walletSourceError = raw => {
+    const v = walletSource(raw);
+    return !v || sourceName(v) !== null ? "" : `A source name has 1 to ${MAX_SOURCE_NAME} letters, digits, - or _.`;
+  };
+  // A wallet's source as a config save spells it: the valid lower-cased name, or null (none, or
+  // the origin isn't KYC; `Config::validate` drops a name on any other origin too).
+  const walletSourceOut = w => {
+    if (walletOrigin(w.origin) !== "kyc") return null;
+    const v = walletSource(w.origin_source);
+    return v ? sourceName(v) : null;
+  };
   // A wallet in force as a config save sends it back (pure): every stored field, unchanged.
   const savedWallet = w => ({ name: w.name, descriptor: w.descriptor, origin: walletOrigin(w.origin) || null,
+                              origin_source: walletSourceOut(w),
                               source: w.source ?? null, chain: w.chain ?? null });
   // A wallet's default origin as the config spells it: "kyc", "non_kyc", or "" for none.
   const walletOrigin = v => v === "kyc" || v === "non_kyc" ? v : "";
@@ -74,6 +91,19 @@
     return `<div class="field"><label for="w-origin-${i}">Origin</label>
               <select id="w-origin-${i}" aria-describedby="w-origin-hint-${i}">${options}</select>
               <span class="hint field-hint" id="w-origin-hint-${i}">For this wallet's coins whose labels have no #kyc or #nokyc tag.</span></div>`;
+  }
+  // The optional Source field of wallet row `i` (pure): shown only with KYC, with the label
+  // editor's name rule and suggestions (D67 §1, §6).
+  function walletSourceField(i, origin, name) {
+    const visible = walletOrigin(origin) === "kyc";
+    const v = visible ? String(name ?? "") : "";
+    return `<div class="field field-source" id="w-source-field-${i}"${visible ? "" : " hidden"}>
+              <label for="w-source-${i}">Source</label>
+              <input type="text" id="w-source-${i}" list="w-source-list-${i}" autocomplete="off" placeholder="e.g. exchange-a" value="${esc(v)}" aria-describedby="w-source-hint-${i}">
+              <datalist id="w-source-list-${i}">${sourceOptionsHTML(S.labelSources.names)}</datalist>
+              <span class="hint field-hint" id="w-source-hint-${i}">Optional: the KYC source that paid this wallet's coins, the same name you would put after #kyc: in a label.</span>
+              <span class="error" id="w-source-error-${i}" role="alert"></span>
+            </div>`;
   }
   // The danger area at the bottom of a wallet's editor (pure): Remove, confirmed inline.
   function walletDangerHTML(w, i) {
@@ -108,6 +138,7 @@
             <div class="field"><label for="w-desc-${i}">Descriptor</label>
               <input type="text" id="w-desc-${i}" class="mono" autocomplete="off" spellcheck="false" value="${esc(w.descriptor)}" placeholder="wpkh([fingerprint/84h/0h/0h]xpub…/&lt;0;1&gt;/*)"></div>
             ${walletOriginField(i, w.origin)}
+            ${walletSourceField(i, w.origin, w.origin_source)}
             <div class="actions">
               <button type="button" class="btn-sm" data-act="w-done" data-i="${i}">Done</button>
             </div>
@@ -123,12 +154,16 @@
           <div class="wrow-head"><span class="wname">${esc(walletLabel(w.name, i))}${w.source === "node" && !changed ? ` <span class="tag">Lightning node</span>` : ""}</span>${w.kind && !changed ? `<span class="kind">${esc(w.kind)}</span>` : ""}</div>
           <div class="wrow-line"><code class="desc" title="${esc(w.descriptor)}">${esc(w.descriptor.length > 72 ? `${w.descriptor.slice(0, 48)}…${w.descriptor.slice(-20)}` : w.descriptor)}</code></div>
           ${first}
-          ${w.origin ? `<div class="wrow-line"><span class="muted">Origin</span> ${ORIGIN_NAMES[w.origin]}</div>` : ""}
+          ${w.origin ? `<div class="wrow-line"><span class="muted">Origin</span> ${ORIGIN_NAMES[w.origin]}${w.origin === "kyc" && w.origin_source ? ` · <span class="muted">Source</span> ${esc(w.origin_source)}` : ""}</div>` : ""}
           <div class="actions">
             <button type="button" class="btn-sm" data-act="w-edit" data-i="${i}">Edit</button>
           </div>
         </div>`;
     }).join("") : `<p class="msg">No wallets — add one.</p>`;
+    rows.forEach((w, i) => {
+      const field = $(`w-source-field-${i}`);
+      if (field) field.hidden = !(w.editing && walletOrigin(w.origin) === "kyc");
+    });
   }
 
   // A draft row's wallet id as the server will see it: the loaded id while the descriptor text
@@ -179,6 +214,11 @@
       if (r.name.trim() !== o.w.name) out.push(`'${walletLabel(o.w.name, o.i)}' renamed to '${name}'`);
       if (r.descriptor.trim() !== o.w.descriptor.trim()) out.push(`'${name}' given a new descriptor`);
       if (walletOrigin(r.origin) !== walletOrigin(o.w.origin)) out.push(`'${name}' set to ${ORIGIN_NAMES[walletOrigin(r.origin)] || "Unknown"} origin`);
+      const oldSource = walletOrigin(o.w.origin) === "kyc" ? walletSource(o.w.origin_source) : "";
+      const newSource = walletOrigin(r.origin) === "kyc" ? walletSource(r.origin_source) : "";
+      if (newSource !== oldSource) out.push(newSource
+        ? `'${name}' ${oldSource ? "source changed to" : "source set to"} ${newSource}`
+        : `'${name}' source cleared`);
     });
     for (const { w, i } of loaded) if (!kept.has(w.id)) out.push(`'${walletLabel(w.name, i)}' removed`);
     return out;
@@ -224,6 +264,7 @@
       return { wallets: S.cfg.draft.map(w => {
         const same = !!w.id && draftId(w) === w.id;
         return { name: w.name.trim(), descriptor: w.descriptor.trim(), origin: walletOrigin(w.origin) || null,
+                 origin_source: walletSourceOut(w),
                  source: same ? w.source ?? null : null, chain: same ? w.chain ?? null : null };
       }) };
     }
@@ -396,6 +437,21 @@
     if (section === "wallets") {
       if (!values.wallets.length) { err.textContent = "Add at least one wallet."; return; }
       if (values.wallets.some(w => !w.descriptor)) { err.textContent = "Every wallet needs a descriptor."; return; }
+      // A KYC wallet's optional source name follows the label editor's rule; a refused name
+      // stays in its field with the reason and keeps the save closed (D67 §1, §6).
+      syncDraft();
+      for (const [i, w] of S.cfg.draft.entries()) {
+        if (walletOrigin(w.origin) !== "kyc") continue;
+        const why = walletSourceError(w.origin_source);
+        if (why) {
+          if (w.editing) { showError(`w-source-error-${i}`, why); $(`w-source-${i}`)?.focus(); }
+          else { err.textContent = `Wallet ${i + 1}: ${why}`; }
+          return;
+        }
+        const name = walletSource(w.origin_source) ? sourceName(w.origin_source) : "";
+        w.origin_source = name || "";
+        if (w.editing) { const input = $(`w-source-${i}`); if (input) input.value = name || ""; }
+      }
       // The server forgets these only after checking the passphrase; say so first — about the
       // wallets the server would really forget, by their ids.
       let unresolved;
@@ -466,11 +522,71 @@
     });
   }
 
+  // The Origin selector changed: show or hide its Source field; leaving KYC clears the name
+  // (D67 §1, §6). Choosing KYC asks for the suggestions again, like the label editor.
+  function walletOriginChanged(i) {
+    const w = S.cfg.draft[i], sel = $(`w-origin-${i}`);
+    if (!w || !sel) return;
+    const origin = walletOrigin(sel.value);
+    w.origin = origin;
+    const show = origin === "kyc";
+    const field = $(`w-source-field-${i}`), input = $(`w-source-${i}`);
+    if (field) field.hidden = !show;
+    showError(`w-source-error-${i}`, "");
+    if (!show) {
+      if (input) input.value = "";
+      w.origin_source = "";
+      return;
+    }
+    loadLabelSources(true);
+    const list = $(`w-source-list-${i}`);
+    if (list) list.innerHTML = sourceOptionsHTML(S.labelSources.names);
+  }
+  // Typing in a wallet's Source field only checks the draft: the message shows by the field.
+  function walletSourceInput(i) {
+    const input = $(`w-source-${i}`);
+    if (input) showError(`w-source-error-${i}`, walletSourceError(input.value));
+  }
+  // The Source field changed (blur): lower-case a valid name, or keep the message.
+  function walletSourceChanged(i) {
+    const input = $(`w-source-${i}`), w = S.cfg.draft[i];
+    if (!input) return;
+    const raw = walletSource(input.value);
+    const why = raw ? walletSourceError(raw) : "";
+    showError(`w-source-error-${i}`, why);
+    if (why) return;
+    const name = raw ? sourceName(raw) : "";
+    input.value = name || "";
+    if (w) w.origin_source = name || "";
+  }
+  // Check a row's Source before closing its editor: normalizes a valid name, refuses an
+  // invalid one by the field (returns true when the row may close).
+  function checkWalletSource(i) {
+    const w = S.cfg.draft[i];
+    if (!w || walletOrigin(w.origin) !== "kyc") return true;
+    const raw = walletSource(w.origin_source);
+    const why = raw ? walletSourceError(raw) : "";
+    showError(`w-source-error-${i}`, why);
+    if (why) return false;
+    const name = raw ? sourceName(raw) : "";
+    if (name) {
+      w.origin_source = name;
+      const input = $(`w-source-${i}`);
+      if (input) input.value = name;
+    } else w.origin_source = "";
+    return true;
+  }
   function walletAction(act, i) {
     syncDraft();
     const rows = S.cfg.draft;
-    if (act === "w-edit" && rows[i]) rows[i].editing = true;
-    if (act === "w-done" && rows[i]) { rows[i].editing = false; rows[i].removeAsk = false; }
+    if (act === "w-edit" && rows[i]) {
+      rows[i].editing = true;
+      if (walletOrigin(rows[i].origin) === "kyc") loadLabelSources(true);
+    }
+    if (act === "w-done" && rows[i]) {
+      if (!checkWalletSource(i)) { $(`w-source-${i}`)?.focus(); return; }
+      rows[i].editing = false; rows[i].removeAsk = false;
+    }
     if (act === "w-remove-ask" && rows[i]) rows[i].removeAsk = true;
     if (act === "w-remove-no" && rows[i]) rows[i].removeAsk = false;
     if (act === "w-remove") rows.splice(i, 1);
@@ -482,7 +598,7 @@
   }
   function addWallet() {
     syncDraft();
-    S.cfg.draft.push({ id: "", name: "", descriptor: "", origin: "", kind: null, multisig: false, first_address: null, orig: null, editing: true });
+    S.cfg.draft.push({ id: "", name: "", descriptor: "", origin: "", origin_source: "", kind: null, multisig: false, first_address: null, orig: null, editing: true });
     closeAsk("w");
     renderWalletRows();
     $(`w-name-${S.cfg.draft.length - 1}`)?.focus();

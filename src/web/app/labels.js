@@ -43,9 +43,10 @@
     await loadPortfolio();
   }
   function rerenderLabels() { refresh("activity", "coins"); }
-  // The KYC source names already used in your labels (/api/labels/sources), for the Source
-  // field's suggestions: asked once per label change, when KYC is shown; a failure leaves the
-  // field working without suggestions and asks again at the next editor opening or KYC choice.
+  // The KYC source names already used in your labels or as wallet defaults
+  // (/api/labels/sources), for the Source fields' suggestions: asked once per change, when
+  // KYC is shown; a failure leaves the fields working without suggestions and asks again at
+  // the next opening or KYC choice.
   async function loadLabelSources(retry = false) {
     const L = S.labelSources;
     if (L.names !== null || L.loading || (L.failed && !retry)) return;
@@ -71,6 +72,10 @@
     const html = sourceOptionsHTML(S.labelSources.names);
     for (const id of ["lbl-edit-source-list", "recv-lbl-source-list"]) {
       const el = $(id);
+      if (el) el.innerHTML = html;
+    }
+    for (let i = 0; i < (S.cfg?.draft?.length || 0); i++) {
+      const el = $(`w-source-list-${i}`);
       if (el) el.innerHTML = html;
     }
   }

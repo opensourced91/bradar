@@ -16,6 +16,7 @@ fn config(descriptors: &[String], gap_limit: u32) -> Config {
                     name: "w".into(),
                     descriptor: d.clone(),
                     origin: None,
+                    origin_source: None,
                     source: None,
                     chain: None,
                 })
@@ -412,8 +413,93 @@ fn a_wallet_default_origin_is_optional_and_round_trips() {
     assert!(toml::from_str::<Config>(&bad).is_err());
 }
 
-// D49: the two markers. A vault saved without them reads as your own receive wallet and is
-// written back byte-identical; set, they round-trip in lowercase; an unknown word is refused.
+// D40, D67 §1/§6: a wallet's default origin and its optional KYC source name. A vault saved
+// without the source reads as no name; a config without one is written exactly as before (no
+// `origin_source` key); one with it round-trips; validation normalizes a valid name, refuses an
+// invalid one from the page, drops it on a non-KYC origin, and a bad stored name reads as not
+// named (D38: never locks the user out); the previous version's struct reads the new field
+// without it.
+#[test]
+fn a_wallet_default_source_is_optional_and_round_trips() {
+    let old = format!(
+        "tor_proxy = \"127.0.0.1:9050\"\nelectrum_onion = \"{ONION}\"\nelectrum_port = 1\n\
+         [[wallets]]\nname = \"w\"\ndescriptor = \"wpkh({XPUB}/<0;1>/*)\"\norigin = \"kyc\"\n"
+    );
+    let c: Config = toml::from_str(&old).unwrap();
+    assert_eq!(c.wallets[0].origin_source, None);
+    let written = toml::to_string(&c).unwrap();
+    assert!(!written.contains("origin_source"), "{written}");
+    let again: Config = toml::from_str(&written).unwrap();
+    assert_eq!(
+        toml::to_string(&again).unwrap(),
+        written,
+        "re-saved byte-identical"
+    );
+
+    // A named KYC default round-trips, lower-cased by validate (D67 §1: case doesn't matter).
+    let named = format!("{old}origin_source = \"Exchange_A-1\"\n");
+    let mut c: Config = toml::from_str(&named).unwrap();
+    c.validate().unwrap();
+    assert_eq!(c.wallets[0].origin_source.as_deref(), Some("exchange_a-1"));
+    let text = toml::to_string(&c).unwrap();
+    assert!(text.contains("origin_source = \"exchange_a-1\""), "{text}");
+    let back: Config = toml::from_str(&text).unwrap();
+    assert_eq!(
+        back.wallets[0].origin_source.as_deref(),
+        Some("exchange_a-1")
+    );
+    // The named source is not part of the wallet's id (D21: the descriptor alone decides it).
+    assert_eq!(
+        back.wallets[0].id().unwrap(),
+        wallet_id(&format!("wpkh({XPUB}/<0;1>/*)")).unwrap()
+    );
+
+    // The previous version's Wallet struct (no origin_source field) reads the file: serde
+    // ignores the field, so the old app opens it and sees the wallet as KYC (D67 §6).
+    #[derive(serde::Deserialize)]
+    struct PreviousWallet {
+        name: String,
+        descriptor: String,
+        origin: Option<Origin>,
+    }
+    let previous: PreviousWallet = toml::from_str(&format!(
+        "name = \"w\"\ndescriptor = \"wpkh({XPUB}/<0;1>/*)\"\norigin = \"kyc\"\n\
+         origin_source = \"exchange-a\"\n"
+    ))
+    .unwrap();
+    assert_eq!(previous.origin, Some(Origin::Kyc));
+    assert_eq!(previous.name, "w");
+    assert!(previous.descriptor.starts_with("wpkh("));
+
+    // The page's invalid name is refused with a clear message.
+    let mut bad: Config = toml::from_str(&format!("{old}origin_source = \"bad!\"\n")).unwrap();
+    let err = bad.validate().unwrap_err().to_string();
+    assert!(
+        err.contains("source name") && err.contains("1 to 32"),
+        "{err}"
+    );
+
+    // A name on an origin changed away from KYC is dropped by validate.
+    let mut moved: Config = toml::from_str(&old.replace(
+        "origin = \"kyc\"\n",
+        "origin = \"non_kyc\"\norigin_source = \"exchange-a\"\n",
+    ))
+    .unwrap();
+    moved.validate().unwrap();
+    assert_eq!(moved.wallets[0].origin_source, None);
+    assert!(!toml::to_string(&moved).unwrap().contains("origin_source"));
+    let mut removed: Config =
+        toml::from_str(&format!("{old}origin_source = \"exchange-a\"\n")).unwrap();
+    removed.wallets[0].origin = None;
+    removed.validate().unwrap();
+    assert_eq!(removed.wallets[0].origin_source, None);
+
+    // A bad name in a stored file doesn't lock the user out: unlock's check passes and it
+    // reads as *Source not named*.
+    let stored: Config = toml::from_str(&format!("{old}origin_source = \"bad!\"\n")).unwrap();
+    stored.check_connection().unwrap();
+    assert_eq!(stored.wallets[0].origin_source_name(), None);
+}
 #[test]
 fn the_node_markers_are_optional_and_round_trip() {
     let old = format!(

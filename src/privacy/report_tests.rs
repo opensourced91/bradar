@@ -655,7 +655,20 @@ fn two_groups(a: u8, b: u8) -> Vec<Rows> {
 fn report_with_defaults(rows: &[Rows], defaults: &[(&str, Origin)]) -> Report {
     let txs = history(rows);
     let ix = history::coins_index(&txs, &LabelIndex::default(), &config(), &Default::default())
-        .with_wallet_origins(defaults.iter().map(|(w, o)| (w.to_string(), *o)).collect());
+        .with_wallet_origins(
+            defaults
+                .iter()
+                .map(|(w, o)| {
+                    (
+                        w.to_string(),
+                        WalletDefault {
+                            origin: *o,
+                            source: None,
+                        },
+                    )
+                })
+                .collect(),
+        );
     report(&txs, &ix, &settings())
 }
 
@@ -1122,7 +1135,17 @@ fn sources_carry_their_dates_and_spent_only_ones_keep_their_row() {
     labels.insert(LabelType::Output, rows[8].at(0), "#kyc:pending".into());
     let txs = history(&rows);
     let ix = history::coins_index(&txs, &labels, &config(), &Default::default())
-        .with_wallet_origins([(W2.to_string(), Origin::Kyc)].into_iter().collect());
+        .with_wallet_origins(
+            [(
+                W2.to_string(),
+                WalletDefault {
+                    origin: Origin::Kyc,
+                    source: None,
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
     let r = report(&txs, &ix, &settings());
     let info = |source: Option<&str>, first: Option<u64>, last: Option<u64>| sources::SourceInfo {
         source: source.map(str::to_string),

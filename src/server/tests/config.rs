@@ -2,6 +2,64 @@
 
 use super::*;
 
+// D67 §1, §6: a wallet's optional KYC source name travels through the config payload and
+// view; an invalid name from the page is refused with a clear message, a name on a non-KYC
+// origin is dropped, and a bad stored name reads as not named without locking anyone out.
+#[test]
+fn a_wallet_source_is_checked_and_read_as_not_named_when_stored_bad() {
+    let cfg = demo_config("127.0.0.1:9050".into());
+    let wallet = |origin: &str, source: &str| {
+        json!({
+            "name": cfg.wallets[0].name, "descriptor": cfg.wallets[0].descriptor,
+            "origin": origin, "origin_source": source,
+        })
+    };
+    let mut body = json!({
+        "passphrase": "p",
+        "wallets": [wallet("kyc", "Exchange-A"), json!({"name": cfg.wallets[1].name, "descriptor": cfg.wallets[1].descriptor})],
+        "tor_proxy": cfg.tor_proxy, "electrum_onion": cfg.electrum_onion,
+        "electrum_port": cfg.electrum_port, "gap_limit": 20,
+    });
+    let payload: ConfigPayload = serde_json::from_value(body.clone()).unwrap();
+    let (_, config) = payload.into_parts(None).ok().unwrap();
+    assert_eq!(
+        config.wallets[0].origin_source.as_deref(),
+        Some("exchange-a")
+    );
+    let view = serde_json::to_value(ConfigView::from(&config)).unwrap();
+    assert_eq!(view["wallets"][0]["origin_source"], "exchange-a");
+    assert!(view["wallets"][1].get("origin_source").is_none());
+
+    // An invalid name sent by the page → 400 with the rule in the message.
+    body["wallets"][0]["origin_source"] = json!("bad!");
+    let payload: ConfigPayload = serde_json::from_value(body.clone()).unwrap();
+    let Err(AppError(code, why)) = payload.into_parts(None) else {
+        panic!("invalid source name was accepted")
+    };
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert!(
+        why.contains("source name") && why.contains("1 to 32"),
+        "{why}"
+    );
+
+    // Origin changed away from KYC drops the name (even a valid one).
+    body["wallets"][0]["origin"] = json!("non_kyc");
+    body["wallets"][0]["origin_source"] = json!("exchange-a");
+    let payload: ConfigPayload = serde_json::from_value(body.clone()).unwrap();
+    let (_, config) = payload.into_parts(None).ok().unwrap();
+    assert_eq!(config.wallets[0].origin_source, None);
+
+    // A bad name already in a stored config: unlock's check passes and the view reads it as
+    // not named (D38).
+    let mut stored = cfg;
+    stored.wallets[0].origin = Some(labels::Origin::Kyc);
+    stored.wallets[0].origin_source = Some("bad!".into());
+    stored.check_connection().unwrap();
+    let view = serde_json::to_value(ConfigView::from(&stored)).unwrap();
+    assert_eq!(view["wallets"][0]["origin"], "kyc");
+    assert!(view["wallets"][0].get("origin_source").is_none());
+}
+
 // D23: the DB key lives only in the vault's contents — never in the config the browser
 // gets from `GET /api/config`.
 #[test]
@@ -11,6 +69,7 @@ fn config_view_never_carries_the_db_key() {
         name: "Test".into(),
         descriptor: format!("wpkh([73c5da0a/84'/0'/0']{xpub}/<0;1>/*)"),
         origin: None,
+        origin_source: None,
         source: None,
         chain: None,
     }]);
