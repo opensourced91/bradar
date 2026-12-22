@@ -177,7 +177,7 @@ pub fn kyc_merge(tx: &TxView<'_>, index: &HistoryIndex, _: &Settings) -> Vec<Fin
 /// or more named KYC sources, and at least one of those sources does not directly know every
 /// input that has a named source. Spending the coins together lets a source that knows one link
 /// the coins only another knew. Reads each input's direct sources
-/// ([`HistoryIndex::coin_sources]]) as they stood before this spend — a source that learns a coin
+/// ([`HistoryIndex::coin_sources`]) as they stood before this spend — a source that learns a coin
 /// only from this deposit (`Knows::Deposit`) does not count; unnamed sources do not count either.
 /// Not for a coinjoin (its inputs aren't linked).
 pub fn sources_together(tx: &TxView<'_>, index: &HistoryIndex, _: &Settings) -> Vec<Finding> {
