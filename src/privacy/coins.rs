@@ -12,7 +12,8 @@
 //!   source (spent or not — a KYC coin or one spent in a deposit, D67 §2): **Exposed** if the
 //!   coin itself is of non-KYC origin, **Caution** if its origin is unknown, nothing if it is
 //!   KYC itself — the origin from a label tag, else its wallet's default
-//!   ([`HistoryIndex::coin_origin`]);
+//!   ([`HistoryIndex::coin_origin`]); it carries the named sources linked to it when there are
+//!   any (D67 §5);
 //! - its **level** (the most serious note; `None` without notes), the other unspent coins of
 //!   its group (`linked`), its effective origin, whether its group holds a coin known to a KYC
 //!   source (a KYC coin or one spent in a deposit, D67 §2), the indexes in the report's source
@@ -284,8 +285,8 @@ pub fn analyze_with(
             .filter(|source| !held.contains(source)),
     );
     let report_sources = ReportSources {
-        held: source_infos(source_names, &source_times),
-        spent_only: source_infos(spent_names, &source_times),
+        held: source_infos(&source_names, &source_times),
+        spent_only: source_infos(&spent_names, &source_times),
     };
 
     // The creating txs' findings, once per tx.
@@ -311,7 +312,11 @@ pub fn analyze_with(
             notes.extend(peel_note(graph, tx.txid, out.n));
             let origin = index.coin_origin(tx.txid, out.n, out.owned.map(|o| o.wallet));
             let kyc = group.and_then(|g| kyc_coins.get(&g)).copied().unwrap_or(0);
-            notes.extend(kyc_note(origin.origin, kyc));
+            let named_sources: Vec<String> = sources[ci]
+                .iter()
+                .filter_map(|&i| source_names.get(i).cloned().flatten())
+                .collect();
+            notes.extend(kyc_note(origin.origin, kyc, named_sources));
             notes.sort_by_key(|n| Reverse(n.level));
             let linked = group
                 .and_then(|g| members.get(&g))
@@ -352,17 +357,17 @@ fn note_source_time(
 
 /// The [`SourceInfo`]s of `names` with their first and last tagged times from `times`.
 fn source_infos(
-    names: Vec<Option<String>>,
+    names: &[Option<String>],
     times: &HashMap<Option<String>, (u64, u64)>,
 ) -> Vec<SourceInfo> {
     names
-        .into_iter()
+        .iter()
         .map(|source| {
             let (first_time, last_time) = times
-                .get(&source)
+                .get(source)
                 .map_or((None, None), |&(first, last)| (Some(first), Some(last)));
             SourceInfo {
-                source,
+                source: source.clone(),
                 first_time,
                 last_time,
             }
@@ -407,8 +412,8 @@ pub(super) fn peel_note(graph: &Graph<'_>, txid: &str, vout: u32) -> Option<Coin
 }
 
 /// The KYC-link note of a coin of `origin` whose group holds `kyc_coins` coins known to a KYC
-/// source (D67 §2).
-fn kyc_note(origin: Origin, kyc_coins: u32) -> Option<CoinNote> {
+/// source (D67 §2), carrying the `sources` names linked to it when there are any (D67 §5).
+fn kyc_note(origin: Origin, kyc_coins: u32, sources: Vec<String>) -> Option<CoinNote> {
     let level = match origin {
         _ if kyc_coins == 0 => return None,
         Origin::NonKyc => Level::Exposed,
@@ -416,7 +421,7 @@ fn kyc_note(origin: Origin, kyc_coins: u32) -> Option<CoinNote> {
         Origin::Kyc => return None,
     };
     Some(CoinNote {
-        kind: FindingKind::KycLink { kyc_coins },
+        kind: FindingKind::KycLink { kyc_coins, sources },
         level,
     })
 }

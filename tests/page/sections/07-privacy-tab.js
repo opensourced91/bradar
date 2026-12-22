@@ -34,8 +34,8 @@
     }
     check(!PT.includes('class="alert-line"'), "the summary has no Exposed line for group A: the advice that names it says it");
     const adv0 = (PT.split('<li class="pv-item adv">')[1] || "");
-    check(adv0.includes("<b>Group A links non-KYC coins to a coin known to a KYC source and already spent.</b> An observer who knows a KYC coin is yours can tie the others to you as well."),
-          "…its KYC + non-KYC sentence (its KYC coin spent) opens the never-mix advice");
+    check(adv0.includes("<b>Group A links non-KYC coins to a coin known to exchange-a and already spent.</b> An observer who knows those coins are yours can tie the others to you as well."),
+          "…its KYC + non-KYC sentence (its KYC coin spent) opens the never-mix advice, naming the source");
     check(PT.indexOf('id="h-pv-sum"') < PT.indexOf('id="h-pv-adv"') && PT.indexOf('id="h-pv-adv"') < PT.indexOf('id="h-pv-groups"'),
           "order: Summary → What you can do → the evidence");
     // D67 §4: Who knows what — after What you can do, one row per source plus the total.
@@ -73,7 +73,7 @@
     {
       const saved = BT.S.privacy.advice; BT.S.privacy.advice = [];
       const T = BT.privacyTabHTML();
-      check(T.includes('<p class="alert-line"><span class="pv-badge pv-exposed">Exposed</span><span><b>Group A links non-KYC coins to a coin known to a KYC source and already spent.</b>') &&
+      check(T.includes('<p class="alert-line"><span class="pv-badge pv-exposed">Exposed</span><span><b>Group A links non-KYC coins to a coin known to exchange-a and already spent.</b> An observer who knows those coins are yours can tie the others to you as well.</span></p>') &&
             (T.match(/class="alert-line"/g) || []).length === 1, "…with no advice naming it, the summary keeps the Exposed line — only that one");
       BT.S.privacy.advice = saved;
     }
@@ -130,7 +130,7 @@
     // Advice: ordered by level, a badge, the collapsible.
     const advItems = PT.split('<li class="pv-item adv">').slice(1);
     eq(advItems.length, 2, "what you can do: the server's two items");
-    check(unesc(advItems[0].replace(/<[^>]*>/g, "")).startsWith("1.ExposedNever spend group A with your unlinked non-KYC coin") &&
+    check(unesc(advItems[0].replace(/<[^>]*>/g, "")).startsWith("1.ExposedNever spend group A (known to exchange-a) with your unlinked non-KYC coin") &&
           advItems[0].includes('<p class="adv-title" id="adv-1" tabindex="-1">') && advItems[1].includes('id="adv-2"') &&
           advItems[0].includes('data-gref="A"') && unesc(advItems[1].replace(/<[^>]*>/g, "")).includes("Never spend your unlinked KYC coin with your unlinked non-KYC coin"),
           "never mix: group A with the loose non-KYC coin; the loose KYC coin with it");
@@ -213,6 +213,52 @@
     check(advText[2].includes("Don't spend coinjoin change with mixed coins") && advText[3].includes("Don't merge mixed coins together"), "coinjoin change; mixed coins");
     check(advText[4].includes("Coins at the same address are already linked — spending them together costs no extra privacy") &&
           advText[4].includes("These coins of group B sit at one address"), "same address: a note");
+    // D67 §5: the advice names its source when there is one; keep_sources_apart lists the
+    // groups by source; long lists of names and sources fold; hostile names are escaped.
+    eq(BT.mixSentence({ letter: "A", kyc: true, non_kyc: true, kyc_spent_only: true }, "Group A"),
+       "Group A links non-KYC coins to a coin known to a KYC source and already spent.", "mix sentence without a name reads as before");
+    eq(BT.mixSentence({ letter: "A", kyc: true, non_kyc: true, kyc_spent_only: true }, "Group A", ["exchange-a"], "m1"),
+       "Group A links non-KYC coins to a coin known to exchange-a and already spent.", "mix sentence names the source");
+    eq(BT.spentOriginText({ kyc: true, non_kyc: false, kyc_spent_only: true }, [], "s1"), "Linked to a coin known to a KYC source and already spent.");
+    eq(BT.spentOriginText({ kyc: true, non_kyc: false, kyc_spent_only: true }, ["exchange-a"], "s2"), "Linked to a coin known to exchange-a and already spent.");
+    eq([BT.sourceListHTML(["a", "b"], "t1"), BT.sourceListHTML(["<x>"], "t2"), BT.sourceListHTML([], "t3")],
+       ["a and b", "&lt;x&gt;", ""], "source lists: short inline, escaped, empty silent");
+    check(BT.sourceListHTML(["a", "b", "c", "d", "e"], "t4").includes(">Show 2 more sources</button>"), "source lists: a long list folds");
+    const d67G1 = { letter: "A", coins: ["a:0"], links: [], kyc: true, non_kyc: false };
+    const d67G2 = { letter: "B", coins: ["b:0"], links: [], kyc: true, non_kyc: false };
+    const d67G3 = { letter: null, coins: ["c:0"], links: [], kyc: true, non_kyc: false };
+    const d67Gs = [d67G1, d67G2, d67G3];
+    const d67Ks = BT.adviceItemHTML({ kind: "keep_sources_apart", by_source: [
+      { source: "exchange-a", groups: [0, 2] },
+      { source: "exchange-b", groups: [1] },
+      { source: "<img src=x>", groups: [2] },
+    ], level: "caution" }, d67Gs, new Map(), 1);
+    const d67KsText = unesc(d67Ks.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ");
+    check(d67Ks.includes("Keep each source's coins apart") && d67Ks.includes('<span class="pv-badge pv-caution">Caution</span>') &&
+          d67KsText.includes("exchange-a is linked to group A and 1 unlinked coin.") && d67KsText.includes("exchange-b is linked to group B."),
+          "keep each source's coins apart: one item, groups listed by source, unlinked coins grouped");
+    check(d67Ks.includes('data-gref="A"') && d67Ks.includes('data-gref="B"') && !d67Ks.includes("<img src=x>") && d67Ks.includes("&lt;img src=x&gt;"),
+          "keep sources apart: group buttons and escaped source names");
+    const d67KsMany = BT.adviceItemHTML({ kind: "keep_sources_apart", by_source: ["a", "b", "c", "d", "e"].map(s => ({ source: s, groups: [0] })), level: "caution" }, [d67G1], new Map(), 1);
+    check(d67KsMany.includes(">Show 2 more sources</button>") && d67KsMany.includes('aria-expanded="false"') && /<li id="adv-1-sources-\d" hidden>/.test(d67KsMany),
+          "keep sources apart: a long list of sources folds");
+    const d67KsIdx = BT.adviceIndex([{ kind: "keep_sources_apart", by_source: [{ source: "a", groups: [0, 1] }, { source: "b", groups: [2] }], level: "caution" }], d67Gs, new Map());
+    eq([...d67KsIdx.byGroup.entries()].sort((a, b) => a[0] - b[0]), [[0, [1]], [1, [1]], [2, [1]]],
+       "advice index: every group listed by source points back to the item");
+    const d67NmGs = [{ letter: "A", coins: [], links: [], kyc: true, non_kyc: true, kyc_spent_only: true }, { letter: null, coins: [], links: [], kyc: false, non_kyc: true }];
+    const d67NmNamed = unesc(BT.adviceItemHTML({ kind: "never_mix", kyc: [0], non_kyc: [1], sources: ["exchange-a"], level: "exposed" }, d67NmGs, new Map(), 1).replace(/<[^>]*>/g, ""));
+    check(d67NmNamed.includes("Never spend group A (known to exchange-a) with") && d67NmNamed.includes("Group A links non-KYC coins to a coin known to exchange-a and already spent."),
+          "never mix names the source in title and text");
+    const d67NmOld = unesc(BT.adviceItemHTML({ kind: "never_mix", kyc: [0], non_kyc: [1], level: "exposed" }, d67NmGs, new Map(), 1).replace(/<[^>]*>/g, ""));
+    check(d67NmOld.includes("Never spend group A with") && !d67NmOld.includes("known to exchange") &&
+          d67NmOld.includes("Group A links non-KYC coins to a coin known to a KYC source and already spent."), "never mix without a name reads as before");
+    const d67NmHostile = BT.adviceItemHTML({ kind: "never_mix", kyc: [0], non_kyc: [1], sources: ["<b>x</b>"], level: "exposed" }, d67NmGs, new Map(), 1);
+    check(!d67NmHostile.includes("<b>x</b>") && d67NmHostile.includes("&lt;b&gt;x&lt;/b&gt;"), "a hostile source name in advice is escaped");
+    const d67KaGs = [{ letter: "C", coins: [], links: [], kyc: true, non_kyc: false }];
+    const d67KaNamed = unesc(BT.adviceItemHTML({ kind: "keep_apart", group: 0, sources: ["beta"], level: "caution" }, d67KaGs, new Map(), 1).replace(/<[^>]*>/g, ""));
+    check(d67KaNamed.includes("It holds a coin known to beta, or is linked to one."), "keep apart names the source when known");
+    const d67KaOld = unesc(BT.adviceItemHTML({ kind: "keep_apart", group: 0, level: "caution" }, d67KaGs, new Map(), 1).replace(/<[^>]*>/g, ""));
+    check(d67KaOld.includes("It holds a coin known to a KYC source, or is linked to one."), "keep apart without a name reads as before");
     check(!/class="[^"]*\b(error|bad|danger|btn-danger)\b/.test(PT), "no error or danger classes on the Privacy tab");
     const PV_TAB_CSS = (readFile(`${root}/src/web/app.css`).match(/\/\* ---- Privacy \(D41\)[\s\S]*?\/\* ---- Receive ---- \*\//) || [""])[0];
     check(PV_TAB_CSS.includes(".gcard") && !PV_TAB_CSS.includes("--bad") && !/#e2735f/i.test(PV_TAB_CSS), "no red in the Privacy tab's styles");

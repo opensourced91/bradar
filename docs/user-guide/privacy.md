@@ -43,8 +43,9 @@ and **Why? · What you can do**:
 
 | Advice | Level | When |
 |---|---|---|
-| **Never spend group A with group B** | Exposed | One side is tied to a KYC source — a coin marked KYC (or a wallet's default), or one spent in a deposit to a source, spent or not — the other only coins marked non-KYC. Coins linked to nothing else are listed together (*your unlinked KYC coin*, *2 unlinked non-KYC coins*). Two non-KYC groups, or a group of unknown origin, never get this. |
-| **Keep group C apart from your other coins** | Caution | A group of two coins or more that holds a KYC coin or an Exposed coin — when no *Never spend* already names it. |
+| **Never spend group A with group B** | Exposed | One side is tied to a KYC source — a coin marked KYC (or a wallet's default), or one spent in a deposit to a source, spent or not — the other only coins marked non-KYC. Coins linked to nothing else are listed together (*your unlinked KYC coin*, *2 unlinked non-KYC coins*). When the KYC side is linked to a named source, the item names it (*known to exchange-a*). Two non-KYC groups, or a group of unknown origin, never get this. |
+| **Keep group C apart from your other coins** | Caution | A group of two coins or more that holds a coin known to a KYC source, or is linked to one, or an Exposed coin — when no *Never spend* already names it. When the source is named, the item names it. |
+| **Keep each source's coins apart** | Caution | You hold two groups or more linked to named KYC sources, and a named source is linked to one group and not to another. One item lists the groups of each named source; unlinked coins are counted together (*2 unlinked coins*). |
 | **Keep the dust frozen** | Caution | You hold tiny coins from someone else (possible dust, Settings → Privacy). |
 | **Don't spend coinjoin change with mixed coins** | Caution | You hold both a coinjoin's change and mixed coinjoin outputs. |
 | **Don't merge mixed coins together** | Caution | You hold two mixed coinjoin outputs or more. |
@@ -58,7 +59,8 @@ may be incomplete; the rest of the privacy report is still shown.
 A group that links coins known to a **KYC source** with coins marked **non-KYC** opens the item
 that names it with an **Exposed** sentence — whoever knows the KYC coin is yours can tie the
 others to you as well — and says when one side is a coin you have already spent (*Group A links
-non-KYC coins to a coin known to a KYC source and already spent.*). *Your change is always
+non-KYC coins to a coin known to a KYC source and already spent.*). When the source is named,
+the sentence names it (*…known to exchange-a…*). *Your change is always
 the last output* says in how many spends. *Group A* in a piece of advice is a button: it takes
 you to that group's card. The first five show; **Show N more** opens the rest. When there is
 nothing to advise, the tab says so.
@@ -104,7 +106,9 @@ each of them can tie to you:
   coinjoins, then spent together with its change (b655…dc10)*. Each transaction named is a link
   to its details in [Activity](everyday-use.md#activity); **Show all N transactions** lists every one of them,
   each a link (**Hide the transactions** closes the list).
-- A group mixing origins carries a **KYC + non-KYC** tag; a group holding an Exposed coin has an
+- A group holding a coin known to a **KYC source** and a coin of **non-KYC** origin carries a
+  **KYC + non-KYC** tag (a group of non-KYC coins where one was spent in a deposit to a source
+  carries it too); a group holding an Exposed coin has an
   amber border.
 - A card lists only the coins you hold. When its KYC link comes from a coin you have already
   spent, it says so: *Linked to a coin known to a KYC source and already spent.* — on a KYC + non-KYC

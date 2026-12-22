@@ -261,7 +261,7 @@
                 dateTicks, ioLabel, feeText, walletCardsHTML, rowTitle, labelStats, previewHTML,
                 isAge, forgetLine, showSection, cleanLabel, renderLabelsSection, importedText,
                 walletLabel, failure, MASK, LABEL_MASK_TEXT, privacyHTML, findingPlaces,
-                originOf, withOrigin, sourceName, sourceNames, withSource, sourceFieldState, coinNotesHTML, pvKeeps, sourceText, coinSourcesHTML, summaryText, linkStepsHTML, linkPlan,
+                originOf, withOrigin, sourceName, sourceNames, withSource, sourceFieldState, coinNotesHTML, pvKeeps, sourceText, coinSourcesHTML, summaryText, linkStepsHTML, linkPlan, sourceListHTML,
                 spentOriginText, mixSentence, savedText, coinRef, historyReach, historySummary,
                 parentsOf, forkColumns, branchName, fitZoom, historyHTML, renderHistory, stepAmounts,
                 adviceItemHTML, privacyTabHTML, levelBarHTML, fingerprintsHTML, traitsText, nextSpendLineHTML,

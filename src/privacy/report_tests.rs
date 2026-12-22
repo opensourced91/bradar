@@ -3,7 +3,7 @@
 //! deterministic tie-break, never by value), each advice rule firing and not firing, the order
 //! of the advice, and the JSON shapes.
 
-use super::advice::{self, Advice, AdviceKind};
+use super::advice::{self, Advice, AdviceKind, SourceGroups};
 use super::coin_tests::{Rows, config, funding, history, tx, tx_n};
 use super::coins::{CoinNote, CoinPrivacy};
 use super::graph::{self, Link, LinkKind};
@@ -266,7 +266,10 @@ fn a_deposits_spent_coins_tie_the_group_to_a_kyc_source() {
     assert_eq!(r.coins[0].origin, Origin::Unknown);
     assert!(r.coins[0].kyc_linked);
     assert!(r.coins[0].notes.contains(&CoinNote {
-        kind: FindingKind::KycLink { kyc_coins: 1 },
+        kind: FindingKind::KycLink {
+            kyc_coins: 1,
+            sources: vec![]
+        },
         level: Level::Caution,
     }));
     let g = &r.groups[0];
@@ -382,7 +385,13 @@ fn never_mix_pairs_kyc_coins_only_with_coins_all_non_kyc() {
         coin(
             "a:1",
             NonKyc,
-            &[(FindingKind::KycLink { kyc_coins: 1 }, Level::Exposed)],
+            &[(
+                FindingKind::KycLink {
+                    kyc_coins: 1,
+                    sources: vec![],
+                },
+                Level::Exposed,
+            )],
         ),
         coin("b:0", NonKyc, &[]),
         coin("b:1", NonKyc, &[]),
@@ -394,17 +403,19 @@ fn never_mix_pairs_kyc_coins_only_with_coins_all_non_kyc() {
         coin("f:0", NonKyc, &[]),
         coin("g:0", Kyc, &[]),
     ];
-    let advice = advice::advice(&groups, &coins, &[]);
+    let advice = advice::advice(&groups, &coins, &[], &[]);
     assert_eq!(
         kinds(&advice),
         [
             &AdviceKind::NeverMix {
                 kyc: vec![0],
-                non_kyc: vec![1, 5]
+                non_kyc: vec![1, 5],
+                sources: vec![]
             },
             &AdviceKind::NeverMix {
                 kyc: vec![4, 6],
-                non_kyc: vec![1, 5]
+                non_kyc: vec![1, 5],
+                sources: vec![]
             },
         ],
         "A with B and the lone non-KYC coin; the lone KYC coins together — nothing for C or D"
@@ -425,13 +436,16 @@ fn no_never_mix_between_two_non_kyc_groups_or_without_one() {
         coin("b:0", NonKyc, &[]),
         coin("b:1", NonKyc, &[]),
     ];
-    assert!(advice::advice(&non_only, &coins, &[]).is_empty());
+    assert!(advice::advice(&non_only, &coins, &[], &[]).is_empty());
     // KYC coins and nothing non-KYC to keep them from: no "never mix" — only "keep apart".
     let kyc_only = [group(Some("A"), &["a:0", "a:1"], true, false)];
     let coins = [coin("a:0", Kyc, &[]), coin("a:1", Kyc, &[])];
     assert_eq!(
-        kinds(&advice::advice(&kyc_only, &coins, &[])),
-        [&AdviceKind::KeepApart { group: 0 }]
+        kinds(&advice::advice(&kyc_only, &coins, &[], &[])),
+        [&AdviceKind::KeepApart {
+            group: 0,
+            sources: vec![]
+        }]
     );
 }
 
@@ -463,10 +477,16 @@ fn keep_apart_is_for_named_groups_tied_to_kyc_or_exposed_and_not_already_never_m
         coin("e:0", Unknown, &[reuse]),
     ];
     assert_eq!(
-        kinds(&advice::advice(&groups, &coins, &[])),
+        kinds(&advice::advice(&groups, &coins, &[], &[])),
         [
-            &AdviceKind::KeepApart { group: 0 },
-            &AdviceKind::KeepApart { group: 2 }
+            &AdviceKind::KeepApart {
+                group: 0,
+                sources: vec![]
+            },
+            &AdviceKind::KeepApart {
+                group: 2,
+                sources: vec![]
+            }
         ]
     );
     // With a non-KYC coin to keep it from, C gets "never mix" instead.
@@ -475,17 +495,22 @@ fn keep_apart_is_for_named_groups_tied_to_kyc_or_exposed_and_not_already_never_m
     let mut coins = coins.to_vec();
     coins.push(coin("f:0", NonKyc, &[]));
     assert_eq!(
-        kinds(&advice::advice(&more, &coins, &[])),
+        kinds(&advice::advice(&more, &coins, &[], &[])),
         [
             &AdviceKind::NeverMix {
                 kyc: vec![2],
-                non_kyc: vec![5]
+                non_kyc: vec![5],
+                sources: vec![]
             },
             &AdviceKind::NeverMix {
                 kyc: vec![3],
-                non_kyc: vec![5]
+                non_kyc: vec![5],
+                sources: vec![]
             },
-            &AdviceKind::KeepApart { group: 0 },
+            &AdviceKind::KeepApart {
+                group: 0,
+                sources: vec![]
+            },
         ]
     );
 }
@@ -507,7 +532,7 @@ fn dust_coinjoin_change_and_mixed_coins_each_need_their_coins() {
     ];
     let strings = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     assert_eq!(
-        kinds(&advice::advice(&groups, &all, &[])),
+        kinds(&advice::advice(&groups, &all, &[], &[])),
         [
             &AdviceKind::FreezeDust {
                 coins: strings(&["d:0"])
@@ -523,12 +548,12 @@ fn dust_coinjoin_change_and_mixed_coins_each_need_their_coins() {
     );
     // One mixed coin, no change, no dust: nothing to advise.
     let one = [coin("m:0", Unknown, &[(MIXED, Level::Note)])];
-    assert!(advice::advice(&groups[1..2], &one, &[]).is_empty());
+    assert!(advice::advice(&groups[1..2], &one, &[], &[]).is_empty());
     // Change and one mixed coin: only "don't spend the change with the mixed coin".
     let pair = [all[1].clone(), all[3].clone()];
     let g = [groups[1].clone(), groups[3].clone()];
     assert_eq!(
-        kinds(&advice::advice(&g, &pair, &[])),
+        kinds(&advice::advice(&g, &pair, &[], &[])),
         [&AdviceKind::ChangeWithMixed {
             change: strings(&["t:0"]),
             mixed: strings(&["m:0"])
@@ -550,7 +575,7 @@ fn same_address_runs_give_one_note_each() {
     g.links[2] = vec![same_address()];
     g.links[3] = vec![same_address()];
     let coins: Vec<CoinPrivacy> = g.coins.iter().map(|r| coin(r, Unknown, &[])).collect();
-    let advice = advice::advice(std::slice::from_ref(&g), &coins, &[]);
+    let advice = advice::advice(std::slice::from_ref(&g), &coins, &[], &[]);
     let strings = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     assert_eq!(
         kinds(&advice),
@@ -568,7 +593,7 @@ fn same_address_runs_give_one_note_each() {
     assert!(advice.iter().all(|a| a.level == Level::Note));
     // Linked by spends only: no note.
     let plain = group(Some("A"), &["a:0", "a:1"], false, false);
-    assert!(advice::advice(&[plain], &coins, &[]).is_empty());
+    assert!(advice::advice(&[plain], &coins, &[], &[]).is_empty());
 }
 
 #[test]
@@ -590,14 +615,14 @@ fn advice_is_sorted_most_serious_first_and_stable_within_a_level() {
         coin("d:0", Unknown, &[(DUST, Level::Caution)]),
         coin("n:0", NonKyc, &[]),
     ];
-    let advice = advice::advice(&groups, &coins, &[]);
+    let advice = advice::advice(&groups, &coins, &[], &[]);
     let levels: Vec<Level> = advice.iter().map(|a| a.level).collect();
     assert_eq!(levels, [Level::Exposed, Level::Caution, Level::Note]);
     assert!(matches!(advice[0].kind, AdviceKind::NeverMix { .. }));
     assert!(matches!(advice[1].kind, AdviceKind::FreezeDust { .. }));
     assert!(matches!(advice[2].kind, AdviceKind::SameAddress { .. }));
     assert!(
-        advice::advice(&[], &[], &[]).is_empty(),
+        advice::advice(&[], &[], &[], &[]).is_empty(),
         "no coins, no advice"
     );
 }
@@ -1244,7 +1269,10 @@ fn the_report_agrees_with_the_coins_analysis_and_serializes_flat() {
     );
     // The other advice kinds' JSON.
     let shapes = [
-        AdviceKind::KeepApart { group: 2 },
+        AdviceKind::KeepApart {
+            group: 2,
+            sources: vec![],
+        },
         AdviceKind::FreezeDust {
             coins: vec!["x:0".into()],
         },
@@ -1258,6 +1286,12 @@ fn the_report_agrees_with_the_coins_analysis_and_serializes_flat() {
         AdviceKind::SameAddress {
             group: 0,
             coins: vec!["z:0".into(), "z:1".into()],
+        },
+        AdviceKind::KeepSourcesApart {
+            by_source: vec![SourceGroups {
+                source: "alpha".into(),
+                groups: vec![0, 1],
+            }],
         },
     ]
     .map(|kind| {
@@ -1276,6 +1310,8 @@ fn the_report_agrees_with_the_coins_analysis_and_serializes_flat() {
                    "level": "caution"}),
             json!({"kind": "mixed_together", "coins": ["y:1", "y:2"], "level": "caution"}),
             json!({"kind": "same_address", "group": 0, "coins": ["z:0", "z:1"], "level": "note"}),
+            json!({"kind": "keep_sources_apart",
+                   "by_source": [{"source": "alpha", "groups": [0, 1]}], "level": "caution"}),
         ]
     );
 }
@@ -1371,5 +1407,179 @@ fn an_empty_history_gives_an_empty_report() {
         serde_json::to_value(&r).unwrap(),
         json!({"sources": [], "spent_sources": [], "coins": [], "groups": [], "advice": [],
                "wallets": [], "next_spend": {"checking": false, "unchecked": 0}})
+    );
+}
+
+/// A coin with the report source indexes `idxs` linked to it.
+fn with_sources(mut c: CoinPrivacy, idxs: &[usize]) -> CoinPrivacy {
+    c.sources = idxs.to_vec();
+    c.kyc_linked = !idxs.is_empty();
+    c
+}
+
+#[test]
+fn never_mix_and_keep_apart_carry_the_named_kyc_sources() {
+    use Origin::{Kyc, NonKyc};
+    let sources = [Some("alpha".to_string()), Some("beta".to_string())];
+    let groups = [
+        group(Some("A"), &["a:0", "a:1"], true, true),
+        group(None, &["f:0"], false, true),
+    ];
+    let coins = [
+        with_sources(coin("a:0", Kyc, &[]), &[0]),
+        with_sources(coin("a:1", NonKyc, &[]), &[0]),
+        coin("f:0", NonKyc, &[]),
+    ];
+    assert_eq!(
+        kinds(&advice::advice(&groups, &coins, &sources, &[])),
+        [&AdviceKind::NeverMix {
+            kyc: vec![0],
+            non_kyc: vec![1],
+            sources: vec!["alpha".into()],
+        }]
+    );
+    // Keep apart: a named group tied to a named source, with no non-KYC side.
+    let kyc_only = [group(Some("C"), &["c:0", "c:1"], true, false)];
+    let coins = [
+        with_sources(coin("c:0", Kyc, &[]), &[1]),
+        with_sources(coin("c:1", Kyc, &[]), &[1]),
+    ];
+    assert_eq!(
+        kinds(&advice::advice(&kyc_only, &coins, &sources, &[])),
+        [&AdviceKind::KeepApart {
+            group: 0,
+            sources: vec!["beta".into()],
+        }]
+    );
+    // An unnamed source only leaves the fields empty, as before.
+    let unnamed_sources = [None];
+    let coins = [
+        with_sources(coin("c:0", Kyc, &[]), &[0]),
+        with_sources(coin("c:1", Kyc, &[]), &[0]),
+    ];
+    assert_eq!(
+        kinds(&advice::advice(&kyc_only, &coins, &unnamed_sources, &[])),
+        [&AdviceKind::KeepApart {
+            group: 0,
+            sources: vec![],
+        }]
+    );
+}
+
+#[test]
+fn keep_sources_apart_lists_groups_by_named_source() {
+    use Origin::Unknown;
+    let sources = [
+        Some("alpha".to_string()),
+        Some("beta".to_string()),
+        Some("gamma".to_string()),
+        None,
+    ];
+    let keep = |advice: &[Advice]| -> Vec<AdviceKind> {
+        advice
+            .iter()
+            .filter_map(|a| match &a.kind {
+                k @ AdviceKind::KeepSourcesApart { .. } => Some(k.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Zero named sources: linked only to the unnamed source, or to nothing.
+    let groups = [
+        group(None, &["a:0"], false, false),
+        group(None, &["b:0"], false, false),
+    ];
+    let coins = [
+        with_sources(coin("a:0", Unknown, &[]), &[3]),
+        coin("b:0", Unknown, &[]),
+    ];
+    assert!(keep(&advice::advice(&groups, &coins, &sources, &[])).is_empty());
+    // One group only, linked to two named sources: not two groups.
+    assert!(keep(&advice::advice(&groups[..1], &coins[..1], &sources, &[])).is_empty());
+    // Two named sources, one loose coin each: Caution, one item listing both by source.
+    let groups = [
+        group(None, &["a:0"], false, false),
+        group(None, &["b:0"], false, false),
+    ];
+    let coins = [
+        with_sources(coin("a:0", Unknown, &[]), &[0]),
+        with_sources(coin("b:0", Unknown, &[]), &[1]),
+    ];
+    let advice = advice::advice(&groups, &coins, &sources, &[]);
+    assert_eq!(
+        keep(&advice),
+        [AdviceKind::KeepSourcesApart {
+            by_source: vec![
+                SourceGroups {
+                    source: "alpha".into(),
+                    groups: vec![0],
+                },
+                SourceGroups {
+                    source: "beta".into(),
+                    groups: vec![1],
+                },
+            ],
+        }]
+    );
+    assert_eq!(advice[0].level, Level::Caution);
+    // Three named sources; one group already has two (alpha and gamma), another has all three.
+    let groups = [
+        group(None, &["a:0"], false, false),
+        group(None, &["b:0"], false, false),
+        group(None, &["c:0"], false, false),
+    ];
+    let coins = [
+        with_sources(coin("a:0", Unknown, &[]), &[0, 2]),
+        with_sources(coin("b:0", Unknown, &[]), &[0, 1, 2]),
+        with_sources(coin("c:0", Unknown, &[]), &[1]),
+    ];
+    assert_eq!(
+        keep(&advice::advice(&groups, &coins, &sources, &[])),
+        [AdviceKind::KeepSourcesApart {
+            by_source: vec![
+                SourceGroups {
+                    source: "alpha".into(),
+                    groups: vec![0, 1],
+                },
+                SourceGroups {
+                    source: "beta".into(),
+                    groups: vec![1, 2],
+                },
+                SourceGroups {
+                    source: "gamma".into(),
+                    groups: vec![0, 1],
+                },
+            ],
+        }]
+    );
+    // Both groups linked to the same two sources: no source links one and not the other.
+    let coins = [
+        with_sources(coin("a:0", Unknown, &[]), &[0, 1]),
+        with_sources(coin("b:0", Unknown, &[]), &[0, 1]),
+        coin("c:0", Unknown, &[]),
+    ];
+    assert!(keep(&advice::advice(&groups, &coins, &sources, &[])).is_empty());
+    // Mixed: one group linked to alpha only, another to alpha and beta — beta links one, not
+    // the other.
+    let coins = [
+        with_sources(coin("a:0", Unknown, &[]), &[0]),
+        with_sources(coin("b:0", Unknown, &[]), &[0, 1]),
+        coin("c:0", Unknown, &[]),
+    ];
+    assert_eq!(
+        keep(&advice::advice(&groups, &coins, &sources, &[])),
+        [AdviceKind::KeepSourcesApart {
+            by_source: vec![
+                SourceGroups {
+                    source: "alpha".into(),
+                    groups: vec![0, 1],
+                },
+                SourceGroups {
+                    source: "beta".into(),
+                    groups: vec![1],
+                },
+            ],
+        }]
     );
 }

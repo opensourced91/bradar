@@ -623,11 +623,14 @@ fn each_step_adds_the_findings_of_its_own_transaction() {
     assert_eq!(line.len(), 3);
     // The merge: merged coins (two wallets: Exposed), KYC + non-KYC, change identifiable.
     let merge_notes = added(line[0]);
-    assert!(
-        merge_notes
-            .iter()
-            .any(|k| matches!(k, FindingKind::KycMerge { kyc: 1, non_kyc: 1 }))
-    );
+    assert!(merge_notes.iter().any(|k| matches!(
+        k,
+        FindingKind::KycMerge {
+            kyc: 1,
+            non_kyc: 1,
+            ..
+        }
+    )));
     assert!(
         merge_notes
             .iter()
@@ -658,6 +661,51 @@ fn each_step_adds_the_findings_of_its_own_transaction() {
         .find(|c| c.role == Role::AlsoSpent)
         .unwrap();
     assert_eq!(meetup_in.origin, Some(Origin::NonKyc));
+}
+
+#[test]
+fn a_step_adds_two_sources_together_and_a_non_kyc_deposit() {
+    let (a1, a2, a3, a4) = (addr('w', 1), addr('w', 2), addr('w', 3), addr('w', 4));
+    let (f1, f2) = (funding(1, 50_000, &a1), funding(2, 40_000, &a2));
+    let spend = tx(3)
+        .spend(&f1, 0)
+        .spend(&f2, 0)
+        .out(80_000, Some(addr('w', 0xaa)), EXT)
+        .out(9_000, Some(a3), MY_CHANGE);
+    let mut labels = LabelIndex::default();
+    labels.insert(LabelType::Tx, f1.txid.clone(), "#kyc:alpha".into());
+    labels.insert(LabelType::Tx, f2.txid.clone(), "#kyc:beta".into());
+    let rows = [f1, f2, spend];
+    let h = history_with(&rows, &labels, &rows[2].at(1)).unwrap();
+    assert!(
+        added(&h.steps[0])
+            .iter()
+            .any(|k| matches!(k, FindingKind::SourcesTogether { .. })),
+        "{:?}",
+        added(&h.steps[0])
+    );
+    // A named deposit spending a coin marked non-KYC.
+    let f3 = funding(4, 60_000, &a4);
+    let deposit = tx(5)
+        .spend(&f3, 0)
+        .out(30_000, Some(addr('w', 0xab)), EXT)
+        .out(29_000, Some(addr('w', 5)), MY_CHANGE);
+    let mut labels = LabelIndex::default();
+    labels.insert(LabelType::Output, f3.at(0), "#nokyc".into());
+    labels.insert(
+        LabelType::Tx,
+        deposit.txid.clone(),
+        "#kyc:exchange-a".into(),
+    );
+    let rows = [f3, deposit];
+    let h = history_with(&rows, &labels, &rows[1].at(1)).unwrap();
+    assert!(
+        added(&h.steps[0])
+            .iter()
+            .any(|k| matches!(k, FindingKind::NonKycDeposit { .. })),
+        "{:?}",
+        added(&h.steps[0])
+    );
 }
 
 #[test]

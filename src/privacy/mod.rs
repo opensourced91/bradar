@@ -130,6 +130,26 @@ pub enum FindingKind {
         kyc: u32,
         /// How many are non-KYC coins of yours.
         non_kyc: u32,
+        /// The named KYC sources that directly know the KYC inputs (D67 §5), sorted; empty
+        /// when none is named.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        sources: Vec<String>,
+    },
+    /// Two or more named KYC sources directly know coins spent together here, and at least one
+    /// of them does not already know every input known to a named source (D67 §5): it could
+    /// now link coins only another source knew. Caution; not for a coinjoin; unnamed sources
+    /// do not count.
+    SourcesTogether {
+        /// The named sources that directly know at least one spent coin (sorted, lower-cased).
+        sources: Vec<String>,
+    },
+    /// A deposit to a named KYC source spends at least one coin of non-KYC origin (D67 §5):
+    /// Exposed. Wallet defaults count; a deposit spending only KYC coins does not raise it.
+    NonKycDeposit {
+        /// The named sources on the deposit's transaction label (sorted, lower-cased).
+        sources: Vec<String>,
+        /// How many of the inputs are non-KYC coins of yours.
+        non_kyc: u32,
     },
     /// Per coin (D40): an observer can follow this many of your payments in a row, each
     /// through its identifiable change, up to this coin.
@@ -145,6 +165,9 @@ pub enum FindingKind {
     KycLink {
         /// How many coins known to a KYC source (spent or not) share its group.
         kyc_coins: u32,
+        /// The named KYC sources linked to the coin (D67 §5), sorted; empty when none is named.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        sources: Vec<String>,
     },
     /// Your coin is one of several identical coinjoin outputs.
     CoinjoinMixed {
@@ -472,6 +495,9 @@ pub struct HistoryIndex {
     /// whatever its own origin says (a coin marked non-KYC and deposited stays non-KYC and is
     /// known).
     deposit_inputs: HashSet<String>,
+    /// Deposit txid → the sources on its transaction label (D67 §2; `None` = unnamed), for
+    /// the non-KYC deposit finding and the detail's direct sources. Only deposits are here.
+    deposit_label_sources: HashMap<String, Vec<Option<String>>>,
     /// `txid:vout` → the KYC sources that directly know each coin of yours, and how each knows
     /// it (D67 §2). Only directly known coins have an entry; the whole-history index fills it
     /// with the names from labels and deposits. Small hand-built indexes fall back to the
@@ -510,6 +536,7 @@ impl HistoryIndex {
             wallet_scripts,
             origins: HashMap::new(),
             deposit_inputs: HashSet::new(),
+            deposit_label_sources: HashMap::new(),
             direct_sources: HashMap::new(),
             wallet_origins: HashMap::new(),
             change_sides: HashMap::new(),
@@ -555,6 +582,25 @@ impl HistoryIndex {
     pub fn with_deposit_inputs(mut self, deposit_inputs: HashSet<String>) -> Self {
         self.deposit_inputs = deposit_inputs;
         self
+    }
+
+    /// The same index, with each deposit's transaction label sources by txid (D67 §2; `None` =
+    /// unnamed).
+    pub fn with_deposit_label_sources(
+        mut self,
+        deposit_label_sources: HashMap<String, Vec<Option<String>>>,
+    ) -> Self {
+        self.deposit_label_sources = deposit_label_sources;
+        self
+    }
+
+    /// The sources on deposit `txid`'s transaction label (D67 §2), or empty when `txid` is not a
+    /// deposit.
+    pub fn deposit_sources(&self, txid: &str) -> &[Option<String>] {
+        self.deposit_label_sources
+            .get(txid)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     /// The same index, with the KYC sources that directly know each coin of yours
@@ -708,6 +754,8 @@ pub const HEURISTICS: &[Heuristic] = &[
     heuristics::consolidation,
     heuristics::merged_coins,
     heuristics::kyc_merge,
+    heuristics::sources_together,
+    heuristics::non_kyc_deposit,
     heuristics::change_identifiable,
     heuristics::dust,
     heuristics::exchange_payout,
@@ -817,9 +865,16 @@ pub fn report_with(
         lightning::add_notes(coin, &txs[t], channels);
     }
     let group_analysis = groups::build(txs, &graph, &unspent, index);
+    // The held sources' names in index order: each coin's `sources` indexes them (D67 §3–4).
+    let source_names: Vec<Option<String>> = report_sources
+        .held
+        .iter()
+        .map(|info| info.source.clone())
+        .collect();
     let mut advice = advice::advice(
         group_analysis.groups(),
         &coins,
+        &source_names,
         group_analysis.close_in_time(),
     );
     advice.extend(fingerprint::advice(&wallets));

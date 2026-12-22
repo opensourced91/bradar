@@ -258,6 +258,9 @@
    "non_kyc": [
     3
    ],
+   "sources": [
+    "exchange-a"
+   ],
    "level": "exposed"
   },
   {

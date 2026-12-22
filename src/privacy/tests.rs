@@ -178,6 +178,30 @@ fn a_finding_serializes_as_flat_tagged_json() {
         serde_json::to_value(&script).unwrap(),
         json!({"kind": "script_fingerprint", "script": "nested_segwit"})
     );
+    let together = FindingKind::SourcesTogether {
+        sources: vec!["exchange-a".into(), "exchange-b".into()],
+    };
+    assert_eq!(
+        serde_json::to_value(&together).unwrap(),
+        json!({"kind": "sources_together", "sources": ["exchange-a", "exchange-b"]})
+    );
+    let deposit = FindingKind::NonKycDeposit {
+        sources: vec!["exchange-a".into()],
+        non_kyc: 2,
+    };
+    assert_eq!(
+        serde_json::to_value(&deposit).unwrap(),
+        json!({"kind": "non_kyc_deposit", "sources": ["exchange-a"], "non_kyc": 2})
+    );
+    let named = FindingKind::KycMerge {
+        kyc: 1,
+        non_kyc: 2,
+        sources: vec!["exchange-a".into()],
+    };
+    assert_eq!(
+        serde_json::to_value(&named).unwrap(),
+        json!({"kind": "kyc_merge", "kyc": 1, "non_kyc": 2, "sources": ["exchange-a"]})
+    );
 }
 
 #[test]
@@ -1372,4 +1396,279 @@ fn load_derives_from_your_spend_from_the_rows_it_already_read() {
             .count(),
         1
     );
+}
+
+// ---------- KYC sources in the findings (D67 §5) ----------
+
+/// The direct sources of one input coin of `tx`: one `KnownSource` per name (`None` = unnamed).
+fn known_sources(names: &[Option<&str>]) -> Vec<super::sources::KnownSource> {
+    names
+        .iter()
+        .map(|name| super::sources::KnownSource {
+            source: name.map(str::to_string),
+            how: super::sources::Knows::PaidYou,
+        })
+        .collect()
+}
+
+/// The outpoint (`txid:vout`) of input `vin` of `tx`.
+fn input_outpoint(tx: &Tx, vin: usize) -> String {
+    let input = &tx.ins[vin];
+    crate::labels::outpoint_ref(&input.prev_txid, input.prev_vout)
+}
+
+/// The direct sources of `tx`'s inputs: `(vin, names)`.
+fn with_direct(tx: &Tx, lists: &[(usize, &[Option<&str>])]) -> HistoryIndex {
+    let direct: HashMap<String, Vec<super::sources::KnownSource>> = lists
+        .iter()
+        .map(|(vin, names)| (input_outpoint(tx, *vin), known_sources(names)))
+        .collect();
+    HistoryIndex::default().with_direct_sources(direct)
+}
+
+/// A two-input spend of yours (two coins in, one owned output).
+fn two_input_spend() -> Tx {
+    Tx::default()
+        .input(Some(50_000), Some(addr('w', 1)), MINE)
+        .input(Some(40_000), Some(addr('w', 2)), MINE)
+        .output(89_000, Some(addr('w', 3)), MY_CHANGE)
+}
+
+#[test]
+fn sources_together_needs_two_named_sources_and_one_that_misses_an_input() {
+    let tx = two_input_spend();
+    let found = |ix: &HistoryIndex| -> Vec<Finding> {
+        analyze(&tx.view(), ix, &settings())
+            .into_iter()
+            .filter(|f| matches!(f.kind, FindingKind::SourcesTogether { .. }))
+            .collect()
+    };
+    // Two sources, one on each input: Caution, naming both, pointing at both inputs.
+    assert_eq!(
+        found(&with_direct(
+            &tx,
+            &[(0, &[Some("alpha")]), (1, &[Some("beta")])]
+        )),
+        [Finding {
+            kind: FindingKind::SourcesTogether {
+                sources: vec!["alpha".into(), "beta".into()],
+            },
+            level: Level::Caution,
+            outputs: vec![],
+            inputs: vec![0, 1],
+        }]
+    );
+    // Same source twice: one named source only, nothing to say.
+    assert!(
+        found(&with_direct(
+            &tx,
+            &[(0, &[Some("alpha")]), (1, &[Some("alpha")])]
+        ))
+        .is_empty()
+    );
+    // One coin known to both: both sources already know every named input.
+    let one = Tx::default()
+        .input(Some(50_000), Some(addr('w', 1)), MINE)
+        .output(49_000, Some(addr('w', 2)), MY_CHANGE);
+    assert!(
+        analyze(
+            &one.view(),
+            &with_direct(&one, &[(0, &[Some("alpha"), Some("beta")])]),
+            &settings()
+        )
+        .iter()
+        .all(|f| !matches!(f.kind, FindingKind::SourcesTogether { .. }))
+    );
+    // One input known to a named source, one only to an unnamed source: unnamed doesn't count.
+    assert!(found(&with_direct(&tx, &[(0, &[Some("alpha")]), (1, &[None])])).is_empty());
+    // Also when all inputs are known to both sources: nothing new.
+    assert!(
+        found(&with_direct(
+            &tx,
+            &[
+                (0, &[Some("alpha"), Some("beta")]),
+                (1, &[Some("alpha"), Some("beta")])
+            ]
+        ))
+        .is_empty()
+    );
+    // A source that also knows one other input, while one only alpha knows: still fires.
+    assert_eq!(
+        found(&with_direct(
+            &tx,
+            &[(0, &[Some("alpha"), Some("beta")]), (1, &[Some("alpha")])]
+        ))[0]
+            .kind,
+        FindingKind::SourcesTogether {
+            sources: vec!["alpha".into(), "beta".into()],
+        }
+    );
+    // A coinjoin's inputs aren't linked: nothing.
+    let pool = join(
+        3,
+        2,
+        &[
+            (1_000_000, EXT),
+            (1_000_000, MINE),
+            (1_000_000, EXT),
+            (1_000_000, EXT),
+            (1_000_000, EXT),
+        ],
+    );
+    assert!(detect_coinjoin(&pool.view()).is_some());
+    let ix = with_direct(&pool, &[(0, &[Some("alpha")]), (1, &[Some("beta")])]);
+    assert!(
+        analyze(&pool.view(), &ix, &settings())
+            .iter()
+            .all(|f| !matches!(f.kind, FindingKind::SourcesTogether { .. }))
+    );
+}
+
+#[test]
+fn kyc_merge_names_the_kyc_inputs_sources_when_they_have_names() {
+    use crate::labels::{Origin, OriginFrom};
+    let tx = two_input_spend();
+    let origins: HashMap<String, (Origin, OriginFrom)> = [
+        (input_outpoint(&tx, 0), (Origin::Kyc, OriginFrom::Coin)),
+        (input_outpoint(&tx, 1), (Origin::NonKyc, OriginFrom::Coin)),
+    ]
+    .into_iter()
+    .collect();
+    let named = HistoryIndex::default()
+        .with_origins(origins.clone())
+        .with_direct_sources(HashMap::from([(
+            input_outpoint(&tx, 0),
+            known_sources(&[Some("alpha"), Some("beta")]),
+        )]));
+    let merge = |ix: &HistoryIndex| -> Finding {
+        analyze(&tx.view(), ix, &settings())
+            .into_iter()
+            .find(|f| matches!(f.kind, FindingKind::KycMerge { .. }))
+            .unwrap()
+    };
+    assert_eq!(
+        merge(&named).kind,
+        FindingKind::KycMerge {
+            kyc: 1,
+            non_kyc: 1,
+            sources: vec!["alpha".into(), "beta".into()],
+        }
+    );
+    // Without named direct sources (the fallback origin only), the message carries no name.
+    assert_eq!(
+        merge(&HistoryIndex::default().with_origins(origins)).kind,
+        FindingKind::KycMerge {
+            kyc: 1,
+            non_kyc: 1,
+            sources: vec![],
+        }
+    );
+    assert_eq!(
+        merge(&named).level,
+        Level::Exposed,
+        "the level does not change"
+    );
+}
+
+#[test]
+fn non_kyc_deposit_needs_a_named_deposit_tag_and_a_non_kyc_input() {
+    use crate::labels::{Origin, OriginFrom};
+    let tx = Tx::default()
+        .input(Some(50_000), Some(addr('w', 1)), MINE)
+        .output(30_000, Some(addr('w', 0xaa)), EXT)
+        .output(19_000, Some(addr('w', 2)), MY_CHANGE);
+    let view = tx.view().with_txid("deposit");
+    let key = input_outpoint(&tx, 0);
+    let deposit = |sources: &[Option<&str>]| -> HashMap<String, Vec<Option<String>>> {
+        HashMap::from([(
+            "deposit".to_string(),
+            sources
+                .iter()
+                .map(|s| s.map(str::to_string))
+                .collect::<Vec<_>>(),
+        )])
+    };
+    let found = |ix: &HistoryIndex| -> Vec<Finding> {
+        analyze(&view, ix, &settings())
+            .into_iter()
+            .filter(|f| matches!(f.kind, FindingKind::NonKycDeposit { .. }))
+            .collect()
+    };
+    let origin = |o: Origin| -> HashMap<String, (Origin, OriginFrom)> {
+        HashMap::from([(key.clone(), (o, OriginFrom::Coin))])
+    };
+    // A named deposit tag spends a coin marked non-KYC: Exposed, naming the source.
+    let non = HistoryIndex::default()
+        .with_origins(origin(Origin::NonKyc))
+        .with_deposit_label_sources(deposit(&[Some("exchange-a")]));
+    assert_eq!(
+        found(&non),
+        [Finding {
+            kind: FindingKind::NonKycDeposit {
+                sources: vec!["exchange-a".into()],
+                non_kyc: 1,
+            },
+            level: Level::Exposed,
+            outputs: vec![],
+            inputs: vec![0],
+        }]
+    );
+    // A wallet's default non-KYC origin counts too.
+    let defaulted = HistoryIndex::default()
+        .with_wallet_origins(HashMap::from([(W.to_string(), Origin::NonKyc)]))
+        .with_deposit_label_sources(deposit(&[Some("exchange-a")]));
+    assert_eq!(found(&defaulted).len(), 1);
+    // KYC coins deposited to another named source: no warning.
+    let kyc = HistoryIndex::default()
+        .with_origins(origin(Origin::Kyc))
+        .with_deposit_label_sources(deposit(&[Some("exchange-b")]));
+    assert!(
+        found(&kyc).is_empty(),
+        "coins of a source aren't a non-KYC deposit"
+    );
+    // An unnamed deposit and an unknown-origin coin: nothing.
+    let unnamed = HistoryIndex::default()
+        .with_origins(origin(Origin::NonKyc))
+        .with_deposit_label_sources(deposit(&[None]));
+    assert!(found(&unnamed).is_empty());
+    let unknown = HistoryIndex::default()
+        .with_origins(origin(Origin::Unknown))
+        .with_deposit_label_sources(deposit(&[Some("exchange-a")]));
+    assert!(found(&unknown).is_empty());
+    // Without a txid (or without deposit facts) the rule stays silent.
+    assert!(
+        analyze(&tx.view(), &non, &settings())
+            .iter()
+            .all(|f| !matches!(f.kind, FindingKind::NonKycDeposit { .. }))
+    );
+    assert!(found(&HistoryIndex::default().with_origins(origin(Origin::NonKyc))).is_empty());
+    // Together with kyc_merge: neither replaces the other.
+    let mixed = two_input_spend();
+    let mview = mixed.view().with_txid("deposit");
+    let mix_key = input_outpoint(&mixed, 0);
+    let mixed_ix = HistoryIndex::default()
+        .with_origins(HashMap::from([
+            (mix_key.clone(), (Origin::Kyc, OriginFrom::Coin)),
+            (
+                input_outpoint(&mixed, 1),
+                (Origin::NonKyc, OriginFrom::Coin),
+            ),
+        ]))
+        .with_direct_sources(HashMap::from([(
+            mix_key,
+            known_sources(&[Some("exchange-a")]),
+        )]))
+        .with_deposit_label_sources(deposit(&[Some("exchange-b")]));
+    let all = analyze(&mview, &mixed_ix, &settings());
+    assert!(all.iter().any(|f| f.kind
+        == FindingKind::KycMerge {
+            kyc: 1,
+            non_kyc: 1,
+            sources: vec!["exchange-a".into()],
+        }));
+    assert!(all.iter().any(|f| f.kind
+        == FindingKind::NonKycDeposit {
+            sources: vec!["exchange-b".into()],
+            non_kyc: 1,
+        }));
 }

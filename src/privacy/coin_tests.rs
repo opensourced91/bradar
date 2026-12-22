@@ -529,7 +529,10 @@ fn a_tagged_payment_is_a_deposit_and_its_spent_coins_are_known() {
     assert!(reused.kyc_linked);
     assert!(
         reused.notes.contains(&coins::CoinNote {
-            kind: FindingKind::KycLink { kyc_coins: 2 },
+            kind: FindingKind::KycLink {
+                kyc_coins: 2,
+                sources: vec![]
+            },
             level: Level::Caution,
         }),
         "{reused:?}"
@@ -581,7 +584,10 @@ fn a_deposit_with_three_outputs_does_not_pass_its_tag_to_the_change() {
                 level: Level::Caution,
             },
             coins::CoinNote {
-                kind: FindingKind::KycLink { kyc_coins: 1 },
+                kind: FindingKind::KycLink {
+                    kyc_coins: 1,
+                    sources: vec![]
+                },
                 level: Level::Caution,
             }
         ]
@@ -622,7 +628,10 @@ fn tags_on_the_change_or_its_address_still_decide() {
         (Origin::NonKyc, Some(OriginFrom::Address))
     );
     assert!(non.notes.contains(&coins::CoinNote {
-        kind: FindingKind::KycLink { kyc_coins: 1 },
+        kind: FindingKind::KycLink {
+            kyc_coins: 1,
+            sources: vec![]
+        },
         level: Level::Exposed,
     }));
 }
@@ -716,7 +725,10 @@ fn a_pending_deposit_counts() {
     let spent = coin(&r, &fund.at(0));
     assert_eq!((spent.origin, spent.kyc_linked), (Origin::Unknown, true));
     assert!(spent.notes.contains(&coins::CoinNote {
-        kind: FindingKind::KycLink { kyc_coins: 1 },
+        kind: FindingKind::KycLink {
+            kyc_coins: 1,
+            sources: vec![]
+        },
         level: Level::Caution,
     }));
     assert_eq!(coin(&r, &pending.at(1)).origin, Origin::Unknown);
@@ -725,7 +737,14 @@ fn a_pending_deposit_counts() {
 #[test]
 fn plain_and_named_tags_both_mark_a_deposit() {
     let (a1, a2) = (addr('w', 1), addr('w', 2));
-    for (n, tag) in [(1u8, "#kyc"), (3, "Bitstamp #KYC:Exchange-A")] {
+    for (n, tag, names) in [
+        (1u8, "#kyc", Vec::new()),
+        (
+            3,
+            "Bitstamp #KYC:Exchange-A",
+            vec!["exchange-a".to_string()],
+        ),
+    ] {
         let fund = funding(n, 50_000, &a1);
         let later = funding(n + 1, 10_000, &a1);
         let deposit = tx(n + 2)
@@ -741,7 +760,10 @@ fn plain_and_named_tags_both_mark_a_deposit() {
         assert!(reused.kyc_linked, "{tag}");
         assert!(
             reused.notes.contains(&coins::CoinNote {
-                kind: FindingKind::KycLink { kyc_coins: 2 },
+                kind: FindingKind::KycLink {
+                    kyc_coins: 2,
+                    sources: names.clone(),
+                },
                 level: Level::Caution,
             }),
             "{tag}: {reused:?}"
@@ -768,7 +790,10 @@ fn a_deposited_non_kyc_coin_stays_non_kyc_and_its_change_is_exposed() {
     assert_eq!(change.origin, Origin::NonKyc);
     assert_eq!(change.level, Some(Level::Exposed));
     assert!(change.notes.contains(&coins::CoinNote {
-        kind: FindingKind::KycLink { kyc_coins: 1 },
+        kind: FindingKind::KycLink {
+            kyc_coins: 1,
+            sources: vec![]
+        },
         level: Level::Exposed,
     }));
 }
@@ -819,7 +844,10 @@ fn kyc_links_are_exposed_for_non_kyc_coins_and_caution_for_unknown_ones() {
     let rows = [kyc_fund, non_fund, merge, tagged_non, lone_kyc, plain];
     let r = report(&rows, &labels);
     assert_eq!(r.len(), 4);
-    let link = |kyc_coins| FindingKind::KycLink { kyc_coins };
+    let link = |kyc_coins| FindingKind::KycLink {
+        kyc_coins,
+        sources: vec![],
+    };
     let swept = coin(&r, &rows[2].at(0));
     assert_eq!((swept.origin, swept.kyc_linked), (Origin::Unknown, true));
     assert!(swept.notes.contains(&coins::CoinNote {
@@ -857,7 +885,11 @@ fn kyc_links_are_exposed_for_non_kyc_coins_and_caution_for_unknown_ones() {
     assert_eq!(
         merge,
         Some(&Finding {
-            kind: FindingKind::KycMerge { kyc: 1, non_kyc: 1 },
+            kind: FindingKind::KycMerge {
+                kyc: 1,
+                non_kyc: 1,
+                sources: vec![]
+            },
             level: Level::Exposed,
             outputs: vec![],
             inputs: vec![0, 1],
@@ -1009,11 +1041,17 @@ fn a_coin_of_a_kyc_wallet_exposes_a_linked_non_kyc_coin() {
         (kyc.origin, kyc.origin_default, kyc.kyc_linked),
         (Origin::Kyc, true, true)
     );
-    assert!(!note_kinds(kyc).contains(&&FindingKind::KycLink { kyc_coins: 1 }));
+    assert!(!note_kinds(kyc).contains(&&FindingKind::KycLink {
+        kyc_coins: 1,
+        sources: vec![]
+    }));
     let non = coin(&r, &rows[1].at(0));
     assert_eq!((non.origin, non.origin_default), (Origin::NonKyc, false));
     assert!(non.notes.contains(&coins::CoinNote {
-        kind: FindingKind::KycLink { kyc_coins: 1 },
+        kind: FindingKind::KycLink {
+            kyc_coins: 1,
+            sources: vec![]
+        },
         level: Level::Exposed
     }));
     assert_eq!(non.level, Some(Level::Exposed));
@@ -1038,7 +1076,14 @@ fn spending_a_defaulted_kyc_coin_with_a_non_kyc_one_is_a_kyc_merge() {
     let merges = |ix: &HistoryIndex| {
         analyze(&txs[2].view, ix, &settings())
             .into_iter()
-            .filter(|f| f.kind == FindingKind::KycMerge { kyc: 1, non_kyc: 1 })
+            .filter(|f| {
+                f.kind
+                    == FindingKind::KycMerge {
+                        kyc: 1,
+                        non_kyc: 1,
+                        sources: vec![],
+                    }
+            })
             .count()
     };
     let ix = history::coins_index(&txs, &labels, &config(), &Default::default());
@@ -1201,7 +1246,10 @@ fn a_two_output_deposits_change_follows_its_own_label_and_agrees_with_its_group(
     assert_eq!(names_of(&r, change), [Some("exchange-a".to_string())]);
     assert!(
         change.notes.contains(&coins::CoinNote {
-            kind: FindingKind::KycLink { kyc_coins: 1 },
+            kind: FindingKind::KycLink {
+                kyc_coins: 1,
+                sources: vec!["exchange-a".into()],
+            },
             level: Level::Exposed,
         }),
         "{change:?}"
@@ -1393,7 +1441,10 @@ fn a_coin_serializes_with_its_notes_level_links_and_origin() {
         level: Some(Level::Exposed),
         notes: vec![
             coins::CoinNote {
-                kind: FindingKind::KycLink { kyc_coins: 2 },
+                kind: FindingKind::KycLink {
+                    kyc_coins: 2,
+                    sources: vec![],
+                },
                 level: Level::Exposed,
             },
             coins::CoinNote {
@@ -1432,7 +1483,11 @@ fn a_coin_serializes_with_its_notes_level_links_and_origin() {
         serde_json::to_value(&tagged).unwrap()["origin_from"],
         "transaction"
     );
-    let merge = FindingKind::KycMerge { kyc: 1, non_kyc: 2 };
+    let merge = FindingKind::KycMerge {
+        kyc: 1,
+        non_kyc: 2,
+        sources: vec![],
+    };
     assert_eq!(
         serde_json::to_value(&merge).unwrap(),
         json!({"kind": "kyc_merge", "kyc": 1, "non_kyc": 2})
@@ -1622,7 +1677,14 @@ fn the_coins_report_from_a_store_with_labels_and_a_pending_tx() {
     ] {
         store::insert_tx_atomic(&mut conn, &rec).unwrap();
     }
-    labels::store::save(&mut conn, LabelType::Tx, &id(1), "Exchange #kyc", None).unwrap();
+    labels::store::save(
+        &mut conn,
+        LabelType::Tx,
+        &id(1),
+        "Exchange #kyc:exchange-a",
+        None,
+    )
+    .unwrap();
     labels::store::save(
         &mut conn,
         LabelType::Output,
@@ -1685,7 +1747,10 @@ fn the_coins_report_from_a_store_with_labels_and_a_pending_tx() {
             &FindingKind::ChangeIdentifiable {
                 reasons: vec![ChangeReason::RoundPayment, ChangeReason::UnnecessaryInput]
             },
-            &FindingKind::KycLink { kyc_coins: 1 }
+            &FindingKind::KycLink {
+                kyc_coins: 1,
+                sources: vec!["exchange-a".into()]
+            }
         ]
     );
     assert_eq!(
@@ -1709,7 +1774,11 @@ fn the_coins_report_from_a_store_with_labels_and_a_pending_tx() {
     let view = TxView::new(&detail.inputs, &detail.outputs);
     let dix = history::index(&conn, &view, &[], &config(), &labels, &Default::default()).unwrap();
     assert!(analyze(&view, &dix, &settings()).iter().any(|f| f.kind
-        == FindingKind::KycMerge { kyc: 1, non_kyc: 1 }
+        == FindingKind::KycMerge {
+            kyc: 1,
+            non_kyc: 1,
+            sources: vec!["exchange-a".into()]
+        }
         && f.level == Level::Exposed));
 }
 
@@ -1782,7 +1851,15 @@ fn the_three_loading_paths_agree_on_a_deposits_change() {
     ] {
         store::insert_tx_atomic(&mut conn, &rec).unwrap();
     }
-    labels::store::save(&mut conn, LabelType::Tx, &id(2), "#kyc", None).unwrap();
+    labels::store::save(&mut conn, LabelType::Tx, &id(2), "#kyc:exchange-a", None).unwrap();
+    labels::store::save(
+        &mut conn,
+        LabelType::Output,
+        &format!("{}:0", id(1)),
+        "#nokyc",
+        None,
+    )
+    .unwrap();
     let channels = ChannelIndex::new(vec![ChannelTx {
         txid: id(3),
         role: Role::Open,
@@ -1804,6 +1881,17 @@ fn the_three_loading_paths_agree_on_a_deposits_change() {
     assert_eq!(full.origin(&id(2), 0, Some(W)), Origin::Unknown);
     assert!(full.is_deposit_input(&id(1), 0));
     assert!(!full.is_deposit_input(&id(2), 2));
+    assert_eq!(
+        full.deposit_sources(&id(2)),
+        [Some("exchange-a".to_string())]
+    );
+    assert_eq!(
+        full.coin_sources(&id(1), 0, Some(W)),
+        [sources::KnownSource {
+            source: Some("exchange-a".to_string()),
+            how: Knows::Deposit,
+        }]
+    );
 
     // 2. The detail's one-tx index: the coin tx 3 spends is the deposit's change.
     let detail = crate::wallet::transactions::detail(&conn, &[W.to_string()], &id(3))
@@ -1812,6 +1900,27 @@ fn the_three_loading_paths_agree_on_a_deposits_change() {
     let view = TxView::new(&detail.inputs, &detail.outputs);
     let one = history::index(&conn, &view, &[], &cfg, &labels, &fundings).unwrap();
     assert_eq!(one.origin(&id(2), 2, Some(W)), Origin::Unknown);
+    // The detail of the deposit itself sees its named tag and the non-KYC coin it spent.
+    let detail2 = crate::wallet::transactions::detail(&conn, &[W.to_string()], &id(2))
+        .unwrap()
+        .unwrap();
+    let view2 = TxView::new(&detail2.inputs, &detail2.outputs);
+    let deposit_txid = id(2);
+    let view2 = view2.with_txid(&deposit_txid);
+    let one2 = history::index(&conn, &view2, &[], &cfg, &labels, &fundings).unwrap();
+    let found = analyze(&view2, &one2, &settings());
+    assert!(
+        found.contains(&Finding {
+            kind: FindingKind::NonKycDeposit {
+                sources: vec!["exchange-a".into()],
+                non_kyc: 1,
+            },
+            level: Level::Exposed,
+            outputs: vec![],
+            inputs: vec![0],
+        }),
+        "{found:?}"
+    );
 
     // 3. Lightning facts: the funding coin's origin.
     let ln_view = crate::lightning::LightningView::new(crate::lightning::State::NotConfigured);
@@ -1823,5 +1932,107 @@ fn the_three_loading_paths_agree_on_a_deposits_change() {
             .map(|f| (f.txid.as_str(), f.yours.clone()))
             .collect::<Vec<_>>(),
         [(id(3).as_str(), vec![Origin::Unknown])]
+    );
+}
+
+// ---------- KYC source names in the findings (D67 §5) ----------
+
+#[test]
+fn two_named_sources_spent_together_and_a_named_deposit_from_the_history() {
+    let (a1, a2, a3, a4, a5) = (
+        addr('w', 1),
+        addr('w', 2),
+        addr('w', 3),
+        addr('w', 4),
+        addr('w', 5),
+    );
+    // Two withdrawals, each named to a different source, spent together.
+    let f1 = funding(1, 50_000, &a1);
+    let f2 = funding(2, 40_000, &a2);
+    let spend = tx(3)
+        .spend(&f1, 0)
+        .spend(&f2, 0)
+        .out(80_000, Some(addr('w', 0xaa)), EXT)
+        .out(9_000, Some(a3.clone()), MY_CHANGE);
+    let mut labels = LabelIndex::default();
+    labels.insert(LabelType::Tx, f1.txid.clone(), "#kyc:alpha".into());
+    labels.insert(LabelType::Tx, f2.txid.clone(), "#kyc:beta".into());
+    let rows = [f1, f2, spend];
+    let txs = history(&rows);
+    let ix = history::coins_index(&txs, &labels, &config(), &Default::default());
+    let found = analyze(&txs[2].view, &ix, &settings());
+    assert!(
+        found.contains(&Finding {
+            kind: FindingKind::SourcesTogether {
+                sources: vec!["alpha".into(), "beta".into()],
+            },
+            level: Level::Caution,
+            outputs: vec![],
+            inputs: vec![0, 1],
+        }),
+        "{found:?}"
+    );
+    // The change's group holds both spent coins: its KycLink names both sources.
+    let r = coins::analyze(&txs, &ix, &settings());
+    let change = coin(&r, &rows[2].at(1));
+    assert!(change.notes.contains(&coins::CoinNote {
+        kind: FindingKind::KycLink {
+            kyc_coins: 2,
+            sources: vec!["alpha".into(), "beta".into()],
+        },
+        level: Level::Caution,
+    }));
+
+    // The same source on both coins, or an unnamed one beside a named one: no SourcesTogether.
+    for (tag1, tag2) in [("#kyc:alpha", "#kyc:alpha"), ("#kyc:alpha", "#kyc")] {
+        let f1 = funding(1, 50_000, &a1);
+        let f2 = funding(2, 40_000, &a2);
+        let spend = tx(3)
+            .spend(&f1, 0)
+            .spend(&f2, 0)
+            .out(80_000, Some(addr('w', 0xaa)), EXT)
+            .out(9_000, Some(a3.clone()), MY_CHANGE);
+        let mut labels = LabelIndex::default();
+        labels.insert(LabelType::Tx, f1.txid.clone(), tag1.into());
+        labels.insert(LabelType::Tx, f2.txid.clone(), tag2.into());
+        let rows = [f1, f2, spend];
+        let txs = history(&rows);
+        let ix = history::coins_index(&txs, &labels, &config(), &Default::default());
+        assert!(
+            analyze(&txs[2].view, &ix, &settings())
+                .iter()
+                .all(|f| !matches!(f.kind, FindingKind::SourcesTogether { .. })),
+            "{tag1} + {tag2}"
+        );
+    }
+
+    // A named deposit spending a coin marked non-KYC: Exposed, naming the source.
+    let f3 = funding(4, 60_000, &a4);
+    let deposit = tx(5)
+        .spend(&f3, 0)
+        .out(30_000, Some(addr('w', 0xab)), EXT)
+        .out(29_000, Some(a5.clone()), MY_CHANGE);
+    let mut labels = LabelIndex::default();
+    labels.insert(LabelType::Output, f3.at(0), "#nokyc".into());
+    labels.insert(
+        LabelType::Tx,
+        deposit.txid.clone(),
+        "Sold #kyc:exchange-a".into(),
+    );
+    let rows = [f3, deposit];
+    let txs = history(&rows);
+    let ix = history::coins_index(&txs, &labels, &config(), &Default::default());
+    let found = analyze(&txs[1].view, &ix, &settings());
+    assert!(
+        found.contains(&Finding {
+            kind: FindingKind::NonKycDeposit {
+                sources: vec!["exchange-a".into()],
+                non_kyc: 1,
+            },
+            level: Level::Exposed,
+            outputs: vec![],
+            inputs: vec![0],
+        }),
+        "{found:?}"
     );
 }

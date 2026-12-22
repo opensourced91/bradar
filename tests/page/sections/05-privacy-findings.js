@@ -68,6 +68,51 @@
     check(!PV.includes("546") && !PV.includes("019 000") && !PV.includes("19,000"), "hidden: no amount leaks from a finding");
     $("hide-toggle").click(); await settle();
 
+    // D67 §5: the KYC findings name the source when it is known, read as before when it is not,
+    // escape hostile names, and fold a long list of names with the shared helper.
+    const d67Pv = (f, extra = {}) => BT.privacyHTML({ ...pvBase, privacy: [f], ...extra });
+    const d67Text = (f, extra = {}) => unesc(d67Pv(f, extra).replace(/<[^>]*>/g, ""));
+    const d67Merge = sources => ({ kind: "kyc_merge", kyc: 2, non_kyc: 1, level: "exposed", outputs: [], inputs: [0], ...(sources ? { sources } : {}) });
+    check(d67Text(d67Merge()).includes("2 coins you marked KYC and 1 coin you marked non-KYC are spent together — an observer who knows the KYC coins are yours can now tie the others to you too.") &&
+          !d67Text(d67Merge()).includes("known to"), "kyc_merge without a named source reads exactly as before");
+    check(d67Text(d67Merge(["exchange-a"])).includes("2 coins you marked KYC (known to exchange-a) and 1 coin you marked non-KYC are spent together — an observer who knows the KYC coins are yours can now tie the others to you too."),
+          "kyc_merge names the source when it is known, at the same Exposed level");
+    const D67_ESC = "<img src=x onerror=alert(1)>";
+    const d67HostileMerge = d67Pv(d67Merge([D67_ESC]));
+    check(!d67HostileMerge.includes("<img") && d67HostileMerge.includes("&lt;img src=x onerror=alert(1)&gt;"), "a hostile source name in kyc_merge is escaped");
+    const d67Link = (sources, origin = "non_kyc") => ({ kind: "kyc_link", kyc_coins: 2, level: origin === "non_kyc" ? "exposed" : "caution", outputs: [1], inputs: [], ...(sources ? { sources } : {}) });
+    check(d67Text(d67Link(), { origin: "non_kyc" }).includes("This coin, marked non-KYC, is linked to 2 coins known to a KYC source — an observer who knows those are yours can tie this one to you too."),
+          "kyc_link without names reads as before");
+    check(d67Text(d67Link(["exchange-a"]), { origin: "non_kyc" }).includes("This coin, marked non-KYC, is linked to 2 coins known to exchange-a — an observer who knows those are yours can tie this one to you too."),
+          "kyc_link names the source when it is known");
+    check(d67Text(d67Link(["exchange-a"], "unknown"), { origin: "unknown" }).includes("This coin is linked to 2 coins known to exchange-a — an observer who knows those are yours could conclude this one is too."),
+          "kyc_link names the source for a coin of unknown origin too");
+    check(d67Pv(d67Link([D67_ESC]), { origin: "unknown" }).includes("&lt;img src=x"), "a hostile source name in kyc_link is escaped");
+    const d67Together = sources => ({ kind: "sources_together", sources, level: "caution", outputs: [], inputs: [0, 1] });
+    check(d67Text(d67Together(["exchange-a", "exchange-b"])).includes("Coins known to exchange-a and exchange-b are spent together — a source that knows one of them can now link the coins only another knew."),
+          "two sources together: Caution, naming both");
+    check(d67Pv(d67Together(["exchange-a", "exchange-b"])).includes('<span class="pv-badge pv-caution">Caution</span>'), "two sources together is Caution");
+    check(d67Text(d67Together(["a", "b", "c", "d"])).includes("known to a, b, c and d"), "a short list of source names reads inline");
+    const d67ManyNames = ["a", "b", "c", "d", "e", "f"];
+    const d67Folded = d67Pv(d67Together(d67ManyNames));
+    const d67FoldId = /data-fold="([^"]+)"/.exec(d67Folded)?.[1];
+    check(d67Folded.includes(">Show 3 more sources</button>") && d67Folded.includes('aria-expanded="false"') &&
+          (d67Folded.match(/hidden class="fold-inline"/g) || []).length === 3,
+          "a long list of source names folds with Show 3 more sources");
+    BT.S.fold.add(d67FoldId);
+    const d67OpenNames = d67Pv(d67Together(d67ManyNames));
+    BT.S.fold.delete(d67FoldId);
+    check(d67OpenNames.includes(">Show fewer sources</button>") && unesc(d67OpenNames.replace(/<[^>]*>/g, "")).includes("known to a, b, c, d, e and f"),
+          "opened: every name reads inline");
+    const d67Dep = sources => ({ kind: "non_kyc_deposit", sources, non_kyc: 2, level: "exposed", outputs: [], inputs: [0, 1] });
+    check(d67Text(d67Dep(["exchange-a"])).includes("This deposit to exchange-a spends 2 coins you marked non-KYC — a source that knows the deposit can now tie those coins to your identity.") &&
+          d67Pv(d67Dep(["exchange-a"])).includes('<span class="pv-badge pv-exposed">Exposed</span>'),
+          "a non-KYC deposit is Exposed and names the source");
+    check(d67Text(d67Dep(["exchange-a", "exchange-b"])).includes("This deposit to exchange-a and exchange-b spends 2 coins"), "a deposit label naming two sources reads as a short list");
+    const d67HostileDep = d67Pv(d67Dep([D67_ESC]));
+    check(!d67HostileDep.includes("<img") && d67HostileDep.includes("&lt;img src=x onerror=alert(1)&gt;"), "a hostile source name in a non-KYC deposit is escaped");
+    check(d67Text(d67Together([D67_ESC])).includes("<img src=x onerror=alert(1)>"), "…and in two sources together (unescaped only by the test)");
+
     // Settings in five sections (D58); Privacy prefilled, saving only its fields.
     const INDEX3 = readFile(`${root}/src/web/index.html`);
     const subnav = INDEX3.slice(INDEX3.indexOf('<div class="subnav"'), INDEX3.indexOf('id="cfg-load-error"'));
