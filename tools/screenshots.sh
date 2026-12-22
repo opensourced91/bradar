@@ -4,8 +4,9 @@
 # Lightning node (examples/fake_cln), reached through the fakes' proxy — public BIP84 test-vector
 # keys and made-up channels only, no Tor, no node. The fake LND lists made-up payments and
 # invoices (its demo ledger), and announces a made-up onion and a documentation-range IP
-# (203.0.113.7) — the page shows only their kinds; the Lightning tab itself is captured with a
-# Core Lightning node (the fake CLN), then the fake LND is put back for the LND-backed shots.
+# (203.0.113.7) — the page shows only their kinds; the Lightning tab and Activity's Lightning
+# rows are captured with a Core Lightning node (the fake CLN), then the fake LND is put back for
+# the LND-backed shots.
 #
 #   tools/screenshots.sh              # macOS only (WKWebView via JXA, sips)
 #   SHOTS_OUT=tmp/shots-try tools/screenshots.sh   # install into a scratch folder instead
@@ -643,7 +644,7 @@ cat >"$SCRATCH/plan-lightning.json" <<EOF
 EOF
 capture "$SCRATCH/plan-lightning.json"
 
-echo "== Lightning tab with a Core Lightning node: the fake CLN, connected in Settings → Node"
+echo "== Lightning tab and Activity with a Core Lightning node: the fake CLN, connected in Settings → Node"
 "$TARGET/release/examples/fake_cln" "$CLN_PORT" >"$SCRATCH/cln.log" 2>&1 &
 CLN_PID=$!
 wait_for "$SCRATCH/cln.log" "^ready"
@@ -675,7 +676,11 @@ cat >"$SCRATCH/plan-lightning-cln.json" <<EOF
   {"shot": "lightning", "height": "full"},
   {"js": "click(\$('hide-toggle'))", "wait": 1},
   {"shot": "lightning-hidden", "height": 900},
-  {"js": "click(\$('hide-toggle'))", "wait": 0.5} ]
+  {"js": "click(\$('hide-toggle'))", "wait": 0.5},
+  {"js": "location.hash = '#activity?source=lightning'", "wait": 2},
+  {"until": "!!document.querySelector('#tx-list .ln-tx')", "timeout": 30, "wait": 0.5},
+  {"js": "window.scrollTo(0, 0)", "wait": 0.5},
+  {"shot": "activity-lightning-cln", "height": "full"} ]
 EOF
 capture "$SCRATCH/plan-lightning-cln.json"
 

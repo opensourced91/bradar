@@ -214,4 +214,31 @@ pub(super) const MIGRATIONS: &[&str] = &[
     r#"
     CREATE INDEX idx_ln_channel_txs_node_point ON ln_channel_txs(node_pubkey, channel_point);
     "#,
+    // ---- v16: Core Lightning payments (D62 Choice 5) and deleted invoices (Choice 6) ----
+    // One `ln_payments` head per CLN payment, grouped by `(payment_hash, groupid)`, plus its
+    // live parts in `ln_payment_parts` while the group is open. LND rows stay in `ln_payments`
+    // with `groupid` NULL, `compacted` 0 and `sealed_upto` NULL. `groupid` is stored as decimal
+    // text so CLN's full unsigned 64-bit id is exact. The head lookup's index gains `groupid`
+    // so two hashes that reuse a small group id never merge. A deleted CLN invoice is a stored
+    // history status (`deleted_unknown`), not a schema constraint.
+    r#"
+    ALTER TABLE ln_payments ADD COLUMN groupid     TEXT;    -- CLN's group id (decimal); NULL = LND row
+    ALTER TABLE ln_payments ADD COLUMN compacted   INTEGER NOT NULL DEFAULT 0; -- CLN: 1 once final and compacted
+    ALTER TABLE ln_payments ADD COLUMN sealed_upto INTEGER; -- CLN failed group's ln_cln_payments_seen at the seal
+    DROP INDEX idx_ln_payments_hash;
+    CREATE INDEX idx_ln_payments_hash ON ln_payments(node_pubkey, payment_hash, groupid);
+    CREATE TABLE ln_payment_parts (
+        node_pubkey  TEXT    NOT NULL,
+        payment_hash TEXT    NOT NULL,
+        groupid      TEXT    NOT NULL,  -- decimal text, exact for CLN's u64
+        idx          INTEGER NOT NULL,  -- created_index
+        amount_msat  INTEGER NOT NULL,
+        fee_msat     INTEGER NOT NULL,
+        status       TEXT    NOT NULL,  -- in_flight | succeeded | failed
+        created      INTEGER NOT NULL,
+        settled      INTEGER,
+        destination  TEXT,
+        PRIMARY KEY (node_pubkey, payment_hash, groupid, idx)
+    );
+    "#,
 ];

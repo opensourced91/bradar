@@ -273,7 +273,7 @@ a.wcard:hover .wlink { color: var(--ink); }
               stroke-linecap: round; stroke-linejoin: round; }
 .tx-ico.in { color: var(--ok); }
 .tx-ico.out { color: var(--ink); }
-.tx-ico.self { color: var(--muted); }
+.tx-ico.self, .tx-ico.note { color: var(--muted); }
 .tx-main { display: flex; flex-direction: column; min-width: 0; }
 .tx-type { font-weight: 550; }
 .tx-sub { color: var(--muted); font-size: .8rem; }
@@ -855,6 +855,7 @@ a.ln-card:focus-visible { outline: 2px solid var(--btc); outline-offset: 2px; }
 .ln-fee { color: var(--muted); font-size: .78rem; }
 .ln-failed, .ln-failed .tx-type { color: var(--muted); }
 .tx-amt.failed, .tx-amt.failed .amt { color: var(--muted); }
+.tx-amt.note, .tx-amt.note .amt { color: var(--muted); }
 .ln-memo { overflow-wrap: anywhere; }
 .ln-failed-line { color: var(--muted); font-size: .86rem; margin: 0 0 .3rem; }
 .ln-missing pre.cmd { margin-bottom: .4rem; }

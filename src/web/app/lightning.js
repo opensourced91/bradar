@@ -67,13 +67,17 @@
   }
   const lnFee = msat => S.hide ? `fee <span class="amt masked"><span aria-hidden="true">${MASK}</span><span class="sr">amount hidden</span></span>`
     : `fee ${lnSatsText(msat)} sats`;
-  // A row's direction class: in (received), out (sent), self (to yourself), failed.
-  const lnDir = r => r.status === "failed" ? "failed" : r.kind === "received" ? "in" : r.kind === "self" ? "self" : "out";
+  // A row's direction class: in (received), out (sent), self (to yourself), failed, or note
+  // for a deleted invoice whose final state is unknown (its own neutral icon, muted, no sign).
+  const lnDir = r => r.status === "failed" ? "failed" : r.status === "deleted_unknown" ? "note"
+    : r.kind === "received" ? "in" : r.kind === "self" ? "self" : "out";
   // The amount as HTML in the current unit (pure): green "+" received, "−" sent (never red), no
   // sign to yourself or for a failed payment; masked when hidden.
   const lnAmt = (msat, dir) => msatAmt(msat, dir === "in" ? "+" : dir === "out" ? MINUS : "");
   const LN_KINDS = { sent: "Sent", received: "Received", self: "To yourself" };
-  const lnKindText = r => r.status === "failed" ? "Failed payment" : esc(word(LN_KINDS, r.kind) || "Payment");
+  const lnKindText = r => r.status === "failed" ? "Failed payment"
+    : r.status === "deleted_unknown" ? "Deleted on the node · final state unknown"
+    : esc(word(LN_KINDS, r.kind) || "Payment");
   // A memo (the node's text, untrusted): bidi controls stripped, cut for the row, escaped,
   // isolated — and masked with the amounts, like a label.
   const MEMO_SHOWN = 120;
@@ -109,10 +113,13 @@
       ? `<p class="stat-line pending" role="status">Loading your history from your node… ${fmtNum(h.payments)} payment${h.payments === 1 ? "" : "s"} and ${fmtNum(h.invoices)} invoice${h.invoices === 1 ? "" : "s"} so far</p>` : "";
     const capped = h && h.capped
       ? `<p class="hint">Only your newest 100,000 payments and 100,000 invoices are kept here; older ones aren't shown.</p>` : "";
-    return `<p class="ln-pay-link"><a class="link" href="#activity?source=lightning">Payments and invoices → Activity</a></p>${progress}${capped}`;
+    const inexact = h && h.payments_inexact
+      ? `<p class="hint">In this history, some payments have no exact amount and aren't listed.</p>` : "";
+    return `<p class="ln-pay-link"><a class="link" href="#activity?source=lightning">Payments and invoices → Activity</a></p>${progress}${inexact}${capped}`;
   }
-  // What changes the feed's Lightning rows: the counts and the newest movement (pure).
-  const lnPaySig = v => v && v.history ? `${v.history.payments}:${v.history.invoices}:${(v.latest || [])[0]?.cursor ?? ""}:${(v.latest || []).map(r => r.status).join(",")}` : "";
+  // What changes the feed's Lightning rows: the counts, the skipped-amount note and the newest
+  // movement (pure).
+  const lnPaySig = v => v && v.history ? `${v.history.payments}:${v.history.invoices}:${v.history.payments_inexact ? 1 : 0}:${(v.latest || [])[0]?.cursor ?? ""}:${(v.latest || []).map(r => r.status).join(",")}` : "";
   const UNAVAILABLE = (v, feature) => (v.unavailable || []).find(u => u.feature === feature);
   const unavailableHTML = (v, feature) => {
     const u = UNAVAILABLE(v, feature);

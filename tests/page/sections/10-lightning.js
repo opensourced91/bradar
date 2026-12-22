@@ -221,6 +221,28 @@
     BT = boot({ hash: "#activity" }); await settle();
     check($("act-source").hidden, "no Lightning node: no source filter");
 
+    // A Core Lightning invoice deleted on the node shows its unknown final state, never canceled.
+    const deletedInvoice = { source: "lightning", amount_msat: 15000000, cursor: "1763372800:i:5", destination: null,
+      fee_msat: null, keysend: false, kind: "invoice", memo: "Invoice 43 — design work", status: "deleted_unknown", time: 1763372800 };
+    BT = boot({ hash: "#overview", ln: lnFx }); await settle();
+    routes.unshift([/^\/api\/transactions\?source=lightning$/, [200, { items: [deletedInvoice], next_cursor: null }]]);
+    G.location.hash = "#activity?source=lightning"; fire("hashchange"); await settle();
+    const delHTML = $("tx-list").innerHTML;
+    check(delHTML.includes("Deleted on the node · final state unknown") && delHTML.includes("Invoice 43 — design work") &&
+          !delHTML.includes("canceled") && !delHTML.includes("+15,000") && /tx-amt note/.test(delHTML) &&
+          /tx-ico note/.test(delHTML) && !/tx-ico self/.test(delHTML) && !delHTML.includes("M3 6h9l") &&
+          css.includes(".tx-ico.self, .tx-ico.note") && css.includes(".tx-amt.note"),
+      "a deleted invoice shows as deleted with an unknown final state, its own neutral icon and no sign");
+    // Raw sendonion entries are skipped and explained in one line on Activity and the Lightning tab.
+    BT = boot({ hash: "#overview", ln: { ...lnFx, history: { ...lnFx.history, payments_inexact: true } } }); await settle();
+    routes.unshift([/^\/api\/transactions\?source=lightning$/, [200, { items: [deletedInvoice], next_cursor: null }]]);
+    G.location.hash = "#activity?source=lightning"; fire("hashchange"); await settle();
+    check($("tx-list").innerHTML.includes("some payments have no exact amount and aren't listed"),
+      "Activity explains skipped payments without an exact amount");
+    G.location.hash = "#lightning"; fire("hashchange"); await settle();
+    check($("ln-body").innerHTML.includes("some payments have no exact amount and aren't listed"),
+      "the Lightning tab gives the same line");
+
     // Hide amounts: every amount and fee, and the memos (like labels).
     const toLnActivity = async () => { G.location.hash = "#activity?source=lightning"; fire("hashchange"); await settle(); };
     BT = boot({ hash: "#overview", ln: lnFx }); await settle();
@@ -269,3 +291,7 @@
     routes.unshift(["/api/lightning", [200, { ...lnFx, history: { payments: 1501, invoices: 20, loading: true, capped: false } }]]);
     sources[0].emit("lightning", 100); await settle();
     eq(feedReads(), before2 + 1, "a changed history: read again");
+    routes.unshift(["/api/lightning", [200, { ...lnFx, history: { ...lnFx.history, payments_inexact: true } }]]);
+    const before3 = feedReads();
+    sources[0].emit("lightning", 101); await settle();
+    eq(feedReads(), before3 + 1, "a changed skipped-amount note: read again");

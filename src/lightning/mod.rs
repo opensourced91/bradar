@@ -302,6 +302,33 @@ pub trait LightningNode: Send + Sync + 'static {
         &self,
         page: PageRequest,
     ) -> impl Future<Output = Result<Vec<Payment>, NodeError>> + Send;
+    /// One page of payments with the node's raw page size and highest raw index (D62 choice 4:
+    /// a backend may skip an entry without an exact amount). Defaults to [`Self::payments`].
+    fn payments_page(
+        &self,
+        page: PageRequest,
+    ) -> impl Future<Output = Result<history::PaymentPage, NodeError>> + Send {
+        async move {
+            let rows = self.payments(page).await?;
+            let raw_count = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+            let seen = rows.iter().map(|p| p.index).max().unwrap_or(0);
+            Ok(history::PaymentPage {
+                rows,
+                raw_count,
+                seen,
+            })
+        }
+    }
+    /// Remember stored invoice metadata (index, created time, route-hint count) so `invoices`
+    /// need not decode those entries again (D62). Only called when
+    /// [`Self::caches_invoice_metadata`] is true.
+    fn seed_invoice_metadata(&self, _rows: &[(u64, i64, u32)]) {}
+    /// Whether [`Self::seed_invoice_metadata`] is used by this backend (Core Lightning decodes
+    /// invoices in memory; LND reads them directly). Defaults to false, so LND does no extra
+    /// DB read.
+    fn caches_invoice_metadata(&self) -> bool {
+        false
+    }
     /// One page of invoices, every value checked.
     fn invoices(
         &self,
@@ -354,7 +381,8 @@ pub struct LightningView {
     pub pending: Option<PendingChannels>,
     pub closed: Option<Vec<ClosedChannel>>,
     /// How far the copy of your payments and invoices is (D46); `None` before the first sync,
-    /// or when the credential allows neither list.
+    /// or when the credential allows neither list. `payments_inexact` says some payments were
+    /// skipped for lack of an exact amount (D62 choice 4); the page says so.
     pub history: Option<HistorySummary>,
     /// The newest movements, for the Overview card (at most 3; failed payments left out).
     pub latest: Vec<Movement>,

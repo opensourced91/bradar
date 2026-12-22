@@ -143,7 +143,7 @@ fn a_new_db_has_an_empty_labels_table() {
     let v: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 15);
+    assert_eq!(v, 16);
     assert_eq!(counts(&conn).unwrap(), Counts::default());
     let cols: Vec<String> = conn
         .prepare("SELECT name FROM pragma_table_info('labels')")

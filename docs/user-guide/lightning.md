@@ -70,6 +70,11 @@ there (*Payments and invoices → Activity*).
 
 ![Activity with Lightning chosen in All · On-chain · Lightning: Pending, an invoice "Invoice 43 — design work" waiting to be paid, with when it expires; "1 failed Lightning payment · hide"; then November 2026: a payment sent, In flight; a keysend payment received; a payment to yourself with its memo and its fee in sats; payments sent to a shortened node key and to peer-alpha, each with its fee; a received invoice "Coffee beans — November"; a failed payment, muted and unsigned — every amount in BTC, a fraction of a sat as one more group (−0.00 120 500 250 BTC)](../images/activity-lightning.png)
 
+With a Core Lightning node, its payments and invoices fill the same list; a payment made of
+several parts is one row with the summed amount and fee:
+
+![Activity with Lightning chosen and a Core Lightning node: Pending, an invoice "Invoice 43 — design work" waiting to be paid; when shown, "1 failed Lightning payment · hide"; the months with a sent payment, a payment to yourself with its memo and fee in sats, payments to shortened node keys, and received invoices "Podcast donation" and "Coffee beans — November" — every amount in BTC, a fraction of a sat as one more group](../images/activity-lightning-cln.png)
+
 - **Received** (green, `+`) — an invoice of yours that was paid: its description (the *memo*
   you gave it), or **Keysend** when someone paid without an invoice.
 - **Sent** (`−`) — a payment you made: the amount the payee got, the **fee** you paid for the
@@ -84,7 +89,12 @@ there (*Payments and invoices → Activity*).
 - **Failed payments are hidden.** *N failed Lightning payments · show* lists them (muted, no
   sign: no money moved); **hide** hides them again.
 - **Waiting to be paid** — your invoices nobody has paid yet, in the **Pending** group, with
-  when each expires. An invoice your node has discarded after cancellation leaves this group.
+  when each expires. An invoice paid, expired or removed from your node leaves this group.
+- **Deleted on the node · final state unknown** — with Core Lightning, an invoice deleted on the
+  node while it was still open is listed in Activity (with the default *All* filter) at the time
+  it was made, marked *Deleted on the node · final state unknown* instead of canceled: its final
+  state is unknown, and it leaves Pending at once. A paid invoice the node deletes after it was
+  seen stays *Received*.
 - **Hide amounts** masks every amount and fee, and the memos too (like your labels).
 
 **What isn't shown**
@@ -93,13 +103,18 @@ there (*Payments and invoices → Activity*).
 - **Routing income** — fees your node earns forwarding other people's payments.
 - **What you paid for**, for a payment you sent: the description is in the payee's invoice,
   which the app doesn't read; it shows the node the payment went to instead.
+- **Payments without an exact amount** — with Core Lightning, a raw `sendonion` entry has no
+  exact amount or fee, so it isn't listed; the page says *some payments have no exact amount
+  and aren't listed*.
 
 **The first time** the app copies your whole history, a page at a time:
 *Loading your history from your node… N payments and M invoices so far* — with many payments
 over Tor it can take a few minutes. Locking pauses it; at the next unlock it resumes from the
-progress stored in `history.db`. Then new and still-open ones are read. The latest canceled
+progress stored in `history.db`. Then new and still-open ones are read. With LND, the latest canceled
 invoice is checked too, so a payment to a different invoice that reuses
-its number is included. The newest 100,000 payments and 100,000 invoices are kept; beyond that the
+its number is included. Core Lightning has no reverse paging, so its first catch-up reads
+forward from the first entry, keeping the newest payments and invoices as the cap trims older
+ones. The newest 100,000 payments and 100,000 invoices are kept; beyond that the
 Lightning tab says older ones aren't shown.
 
 **A macaroon for the channel reads only** (the first five calls, without `ListPayments` and

@@ -227,9 +227,9 @@ fn a_v8_db_migrates_to_v15_keeping_its_rows_and_leaving_the_new_columns_null() {
     .unwrap();
     drop(conn);
     assert_eq!(BASELINE_VERSION, 8);
-    assert_eq!(latest_version(), 15);
+    assert_eq!(latest_version(), 16);
     let conn = open(&path, &DbKey::test()).unwrap();
-    assert_eq!(user_version(&conn), 15);
+    assert_eq!(user_version(&conn), 16);
     // v12 (D48): the channel txs' table and its txid index, empty; v13 (D50) adds what the
     // node says of a channel while it is open.
     assert_eq!(
@@ -311,7 +311,7 @@ fn a_v14_db_migrates_to_v15_with_the_channel_point_index_and_its_history() {
     drop(conn);
 
     let conn = open(&path, &DbKey::test()).unwrap();
-    assert_eq!(user_version(&conn), 15);
+    assert_eq!(user_version(&conn), 16);
     assert!(
         indexes(&conn, "ln_channel_txs").contains(&"idx_ln_channel_txs_node_point".to_string())
     );
@@ -328,6 +328,126 @@ fn a_v14_db_migrates_to_v15_with_the_channel_point_index_and_its_history() {
             ("close-tx".to_string(), None, None),
             ("open-tx".to_string(), Some(true), Some(false)),
         ]
+    );
+}
+
+/// The Lightning fixture at v15 gains Core Lightning's payment columns and parts table
+/// without touching a single LND row (D62): `groupid` stays NULL, `compacted` 0 and
+/// `sealed_upto` NULL, and the old hash index becomes the three-column head lookup.
+#[test]
+fn a_v15_db_migrates_to_v16_keeping_lnd_payments_and_invoices_unchanged() {
+    let path = temp_path("v15_cln_history");
+    let conn = create_at_version(&path, &DbKey::test(), 15);
+    conn.execute_batch(
+        "INSERT INTO ln_payments (node_pubkey, idx, payment_hash, amount_msat, fee_msat, \
+             status, created, settled, destination) VALUES \
+             ('node', 1, 'hash-one', 1200, 7, 'succeeded', 1700000000, 1700000001, 'peer'), \
+             ('node', 2, 'hash-two', 500, 0, 'in_flight', 1700000002, NULL, NULL); \
+         INSERT INTO ln_invoices (node_pubkey, idx, payment_hash, amount_msat, status, \
+             created, settled, expires, memo, keysend, route_hints) VALUES \
+             ('node', 3, 'hash-three', 2000, 'settled', 1700000003, 1700000004, 1700003603, \
+              'Coffee', 0, 1), \
+             ('node', 4, 'hash-four', 3000, 'open', 1700000005, NULL, 1700003605, NULL, 0, 0);",
+    )
+    .unwrap();
+    drop(conn);
+
+    let conn = open(&path, &DbKey::test()).unwrap();
+    assert_eq!(user_version(&conn), 16);
+    type StoredPayment = (
+        i64,
+        String,
+        i64,
+        i64,
+        String,
+        Option<String>,
+        i64,
+        Option<i64>,
+    );
+    let payments: Vec<StoredPayment> = conn
+        .prepare(
+            "SELECT idx, payment_hash, amount_msat, fee_msat, status, groupid, compacted, \
+                    sealed_upto FROM ln_payments ORDER BY idx",
+        )
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        payments,
+        [
+            (
+                1,
+                "hash-one".into(),
+                1200,
+                7,
+                "succeeded".into(),
+                None,
+                0,
+                None
+            ),
+            (
+                2,
+                "hash-two".into(),
+                500,
+                0,
+                "in_flight".into(),
+                None,
+                0,
+                None
+            ),
+        ]
+    );
+    let invoices: Vec<(i64, i64, String, Option<String>)> = conn
+        .prepare("SELECT idx, amount_msat, status, memo FROM ln_invoices ORDER BY idx")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        invoices,
+        [
+            (3, 2000, "settled".into(), Some("Coffee".into())),
+            (4, 3000, "open".into(), None),
+        ]
+    );
+    let parts: i64 = conn
+        .query_row("SELECT COUNT(*) FROM ln_payment_parts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(parts, 0, "parts start empty");
+    assert_eq!(
+        indexes(&conn, "ln_payments"),
+        [
+            "idx_ln_payments_hash",
+            "idx_ln_payments_status",
+            "idx_ln_payments_time"
+        ]
+    );
+    let head_lookup: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_ln_payments_hash'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        head_lookup
+            .replace(char::is_whitespace, "")
+            .contains("(node_pubkey,payment_hash,groupid)"),
+        "{head_lookup}"
     );
 }
 
@@ -470,7 +590,7 @@ fn bundled_sqlite_supports_drop_column() {
 fn open_reaches_the_latest_version_with_ownership_tables_and_no_legacy_columns() {
     let path = temp_path("v7");
     let conn = open(&path, &DbKey::test()).unwrap();
-    assert_eq!(user_version(&conn), 15);
+    assert_eq!(user_version(&conn), 16);
     let n: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE name IN \

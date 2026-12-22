@@ -108,7 +108,8 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 
 ## `src/lightning/` — your Lightning node, read-only
 
-- `mod.rs` — `LightningNode` (the trait), `LightningView`, `Hub`, `Lightning`, `Poll`;
+- `mod.rs` — `LightningNode` (the trait, with `payments_page`, `seed_invoice_metadata` and
+  `caches_invoice_metadata`), `LightningView`, `Hub`, `Lightning`, `Poll`;
   test-only `Lightning::history_db` and `Lightning::hub_weak` for teardown interleavings and
   idle-task release checks.
 - `kind.rs` — the neutral node-kind / credential seam (D62): `NodeKind` (`lnd`, `cln`; the
@@ -117,9 +118,11 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
   the accounts read.
 - `lnd.rs` — `Lnd` (the real LND node over Tor), `Endpoint`, the LND arm of the seam (credential
   check and normalization, call names, accounts, poll construction).
-- `cln.rs` — `Cln` (the Core Lightning node over Tor, D62 §3), `Endpoint` (the four fixed
-  snapshot reads), `PIN_MISMATCH`, `CHAIN_MOVE_PAGES`; the Core Lightning snapshot mapping, the
-  forward chain-move cursor and the locked-money rule of D62's amendment.
+- `cln.rs` — `Cln` (the Core Lightning node over Tor, D62 §3), `Endpoint` (the seven fixed
+  reads: the four snapshot reads, `listsendpays`, `listinvoices`, `decode`), `PIN_MISMATCH`,
+  `CHAIN_MOVE_PAGES`, `MAX_INVOICE_TEXT_BYTES`, `MAX_INVOICE_CACHE`; the Core Lightning
+  snapshot, payment-part and invoice mapping, the forward chain-move cursor and the locked-money
+  rule of D62's amendment.
 - `transport.rs` — `Transport` (the Tor HTTPS client the node kinds share: SOCKS5 by name, TLS,
   one keep-alive HTTP/1.1 connection), `MAX_RESPONSE_BYTES`, `REQUEST_TIMEOUT`, `IDLE_REUSE`,
   `MAX_NODE_MESSAGE`.
@@ -129,11 +132,14 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
   `normalize_credential`, `allowed`, `call_name`, `METHODS`, `CREATE_COMMAND`,
   `MAX_RUNE_BASE64`, `MAX_RUNE_BYTES`.
 - `tls.rs` — `client_config`, `NodeVerifier`, `cert_from_pem`.
-- `history.rs` — `Payment`, `Invoice`, `HistoryMode`, `HistoryDb`, `sync`, `check_page`,
-  `CANCELED_TOP_PAGE`.
+- `history.rs` — `Payment`, `PaymentPage`, `Invoice`, `HistoryMode`, `HistorySummary`,
+  `HistoryDb`, `sync`, `check_page`, `CANCELED_TOP_PAGE`.
 - `store.rs` — payments and invoices in `history.db`: `store`, `stored_indexes`, `next_unfinished`,
-  `top_invoice_canceled`, `cancel_absent`, `list` (the feed's Lightning part), `waiting`, `LnCursor`,
-  `bind_node`, `invoice_hints`.
+  `top_invoice_canceled`, `cancel_absent`, `deleted_absent`, `store_cln_payments`,
+  `seal_cln_payments`, `next_unfinished_cln_payments`, `cln_payments_seen`,
+  `CLN_PAYMENTS_INEXACT_KEY`, `ClnProgress`, `invoice_metadata`, `CLN_PAYMENTS_SEEN_KEY`,
+  `CLN_PARTS_PER_GROUP`, `CLN_MAX_PART_ROWS`, `list` (the feed's Lightning part), `waiting`,
+  `LnCursor`, `bind_node`, `invoice_hints`.
 - `channels.rs` — `ChannelTx`, `from_node`, `tag_of`, `ChannelIndex`.
 - `accounts.rs` — `NodeAccount`, `mainnet_xpub`, `propose` → `Proposal`.
 - Tests: `lightning/tests.rs` (`history_fixture`), `<file>/tests.rs` beside each.
