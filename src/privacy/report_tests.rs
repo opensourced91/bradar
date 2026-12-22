@@ -1145,6 +1145,35 @@ fn sources_carry_their_dates_and_spent_only_ones_keep_their_row() {
 }
 
 #[test]
+fn a_deposit_without_change_is_dated_by_its_own_tx() {
+    let time = |h: u64| 1_600_000_000 + h * 600;
+    // A whole coin sent to a source, with no change output: the only date is the deposit tx's
+    // own block time (the pass over inputs), and the source has no unspent coins left.
+    let fund = funding(1, 20_000, &addr('w', 3));
+    let deposit = tx(2)
+        .spend(&fund, 0)
+        .out(19_000, Some(addr('w', 0xab)), EXT);
+    let rows = [fund, deposit];
+    let mut labels = LabelIndex::default();
+    labels.insert(
+        LabelType::Tx,
+        rows[1].txid.clone(),
+        "#kyc:exchange-b".into(),
+    );
+    let txs = history(&rows);
+    let ix = history::coins_index(&txs, &labels, &config(), &Default::default());
+    let r = report(&txs, &ix, &settings());
+    assert_eq!(
+        r.spent_sources,
+        [sources::SourceInfo {
+            source: Some("exchange-b".to_string()),
+            first_time: Some(time(2)),
+            last_time: Some(time(2)),
+        }]
+    );
+}
+
+#[test]
 fn close_in_time_comparison_work_stops_at_the_budget() {
     let tier = crate::testing::large_fixtures::Tier::L;
     // The same pairs, but 400 rather than 379 rounds: the comparison bound trips before the pair
