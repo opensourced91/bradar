@@ -32,7 +32,8 @@
 //! parts grouped by `(payment_hash, groupid)` into one head row; its open parts live in
 //! `ln_payment_parts` (see `crate::lightning::store::store_cln_payments`). Pages are forward
 //! only from the persisted `ln_cln_payments_seen` cursor; a page's raw count and highest index
-//! (`PaymentPage`) still count and advance even when a backend skips an unamountable entry. A
+//! (`PaymentPage`) still count and advance even when a backend skips an unamountable entry, and
+//! that skip is saved with the page as the summary's `payments_inexact`. A
 //! succeeded group compacts during catch-up once a newer page holds an entry created strictly
 //! after its earliest completion (D62's 2026-12-22 amendment), otherwise only once the newer
 //! pass reached a short page: a succeeded group sets `compacted = 1` and drops its parts, an
@@ -481,6 +482,10 @@ pub struct HistorySummary {
     pub loading: bool,
     /// [`MAX_ROWS`] reached for a kind: older entries aren't fetched.
     pub capped: bool,
+    /// Some payments were skipped because the node gave no exact amount or fee (D62 choice 4):
+    /// the page says so; stored with the history (`meta.ln_cln_payments_inexact`) and cleared
+    /// with it on rescan, node change or removal.
+    pub payments_inexact: bool,
 }
 
 /// The task's memory between rounds (lost with the task: it only tunes the next requests).
@@ -648,13 +653,23 @@ async fn sync_grouped_payments<N: LightningNode>(
         budget -= 1;
         let (request, page) = fetch_payment_page(node, cursor, &mut state.page_size[slot]).await?;
         let full = page.raw_count as usize == request.max as usize;
+        let raw_count = page.raw_count;
         let parts = page.rows;
         let seen = page.seen;
         let key = key.clone();
         let end = !full;
         let stored = db
             .run(move |c| {
-                store::store_cln_payments(c, &key, &parts, seen, store::Mark::Newer, cap, end)
+                store::store_cln_payments(
+                    c,
+                    &key,
+                    &parts,
+                    raw_count,
+                    seen,
+                    store::Mark::Newer,
+                    cap,
+                    end,
+                )
             })
             .await?;
         cursor = stored.seen;
@@ -682,6 +697,7 @@ async fn sync_grouped_payments<N: LightningNode>(
         let (request, page) =
             fetch_payment_page(node, next - 1, &mut state.page_size[slot]).await?;
         let full = page.raw_count as usize == request.max as usize;
+        let raw_count = page.raw_count;
         let parts = page.rows;
         let last = parts
             .iter()
@@ -694,8 +710,17 @@ async fn sync_grouped_payments<N: LightningNode>(
         let key = key.clone();
         let end = at_end && !full;
         db.run(move |c| {
-            store::store_cln_payments(c, &key, &parts, seen, store::Mark::Reread, cap, end)
-                .map(|_| ())
+            store::store_cln_payments(
+                c,
+                &key,
+                &parts,
+                raw_count,
+                seen,
+                store::Mark::Reread,
+                cap,
+                end,
+            )
+            .map(|_| ())
         })
         .await?;
         state.reread_after[slot] = last;

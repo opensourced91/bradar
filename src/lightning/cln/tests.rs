@@ -1182,7 +1182,10 @@ async fn a_missing_exact_amount_is_skipped_and_unknown_statuses_stay_unfinished(
     let sent = node.payments_page(page(30, 5, false)).await.unwrap();
     assert!(sent.rows.is_empty(), "no zero amount is stored");
     assert_eq!((sent.raw_count, sent.seen), (1, 31));
-    assert!(node.payments_inexact(), "the page says some are missing");
+    assert!(
+        sent.raw_count as usize > sent.rows.len(),
+        "the page shows a skipped entry"
+    );
 
     let fake = FakeCln::start(Mode::Normal).await;
     let node = cln(&fake, None);
@@ -1259,7 +1262,6 @@ async fn a_raw_sendonion_entry_is_skipped_and_later_payments_are_read() {
     assert_eq!((third.raw_count, third.seen), (2, 6));
     let empty = node.payments_page(page(6, 2, false)).await.unwrap();
     assert_eq!((empty.rows.len(), empty.raw_count, empty.seen), (0, 0, 0));
-    assert!(node.payments_inexact());
 
     let (_path, db, writer) = history_setup("sendonion_skip");
     let mut state = SyncState::small(2, 1_000);
@@ -1282,7 +1284,66 @@ async fn a_raw_sendonion_entry_is_skipped_and_later_payments_are_read() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(heads, [hash_hex(0x61), hash_hex(0x63), hash_hex(0x65)]);
-    assert_eq!(synced.summary.unwrap().payments, 3);
+    let summary = synced.summary.unwrap();
+    assert_eq!(summary.payments, 3);
+    assert!(
+        summary.payments_inexact,
+        "the skipped entries are explained by the stored summary"
+    );
+}
+
+/// The skipped-amount note is saved with the history: the page's meta key survives an app
+/// restart (when the skipped entry is never read again) and a node change clears it with the
+/// purged history. Regression test for the persisted `HistorySummary.payments_inexact`.
+#[tokio::test]
+async fn the_inexact_payments_note_survives_a_restart_and_clears_on_node_change() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let t = 1_700_000_000u64;
+    let dest = format!("02{}", "33".repeat(32));
+    {
+        let mut ledger = fake.ledger();
+        let mut no_amount = payment_json(2, "pending", 0x62, 0, 0, 5_000_000, 10, t + 1, &dest);
+        no_amount.as_object_mut().unwrap().remove("amount_msat");
+        ledger.payments = vec![
+            payment_json(1, "complete", 0x61, 0, 0, 1_000, 10, t, &dest),
+            no_amount,
+            payment_json(3, "complete", 0x63, 0, 0, 3_000, 30, t + 3, &dest),
+        ];
+    }
+    let (_path, _db, writer) = history_setup("inexact_restart");
+    let mut state = SyncState::small(500, 1_000);
+    let first = cln(&fake, None);
+    let synced = history::sync(&first, Allowed::all(), &writer, &demo_pubkey(), &mut state)
+        .await
+        .unwrap();
+    assert!(synced.summary.unwrap().payments_inexact);
+    let second = cln(&fake, None); // app restart
+    let mut state = SyncState::small(500, 1_000);
+    let synced = history::sync(&second, Allowed::all(), &writer, &demo_pubkey(), &mut state)
+        .await
+        .unwrap();
+    assert!(
+        synced.summary.unwrap().payments_inexact,
+        "the note survives a restart although the skipped entry is never read again"
+    );
+
+    // A node change behind the same address purges the history and its note; the new node's
+    // ledger has no skipped entry, so the summary no longer reports one.
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments.retain(|p| p["created_index"] != json!(2));
+    }
+    let other = format!("02{}", "44".repeat(32));
+    let mut state = SyncState::small(500, 1_000);
+    let synced = history::sync(&second, Allowed::all(), &writer, &other, &mut state)
+        .await
+        .unwrap();
+    let summary = synced.summary.unwrap();
+    assert_eq!(summary.payments, 2);
+    assert!(
+        !summary.payments_inexact,
+        "a node change clears the note with the purged history"
+    );
 }
 
 /// A full reread page carrying entries created after the newer pass must not compact the fresh
@@ -1485,6 +1546,108 @@ async fn stored_invoice_metadata_avoids_decoding_known_invoices_on_reread() {
     assert_eq!(decodes(), 7, "no decode on the next round");
 }
 
+/// A full invoice cache drops its lowest created index first, matching the store's eviction of
+/// the oldest invoices: past a small cap, a new open invoice is decoded once and every reread
+/// of the stored open invoices (same task or a fresh task seeded from history.db) decodes none.
+#[tokio::test]
+async fn a_full_invoice_cache_keeps_new_open_invoices_remembered() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let t = 1_790_000_000u64;
+    {
+        let mut ledger = fake.ledger();
+        ledger.invoices = (1..=3)
+            .map(|i| {
+                invoice_json(
+                    i,
+                    "unpaid",
+                    Some(1_000 * i),
+                    &format!("Open {i}"),
+                    t + i,
+                    86_400,
+                    0x40 + i as u8,
+                    false,
+                    0,
+                )
+            })
+            .collect();
+    }
+    let (_path, db, writer) = history_setup("invoice_cache_cap");
+    let decodes = || {
+        fake.requests()
+            .iter()
+            .filter(|r| r.path == "/v1/decode")
+            .count()
+    };
+    // Cache cap 2, store row cap 2: index 1 goes from both, the newest invoices stay remembered.
+    let node = cln(&fake, None).with_invoice_cache_cap(2);
+    let mut state = SyncState::small(10, 2);
+    let synced = history::sync(&node, Allowed::all(), &writer, &demo_pubkey(), &mut state)
+        .await
+        .unwrap();
+    assert!(!synced.more);
+    assert_eq!(
+        decodes(),
+        3,
+        "all three invoices decoded once on first catch-up"
+    );
+    let synced = history::sync(&node, Allowed::all(), &writer, &demo_pubkey(), &mut state)
+        .await
+        .unwrap();
+    assert!(!synced.more);
+    assert_eq!(
+        decodes(),
+        3,
+        "the stored open invoices (2, 3) are still remembered"
+    );
+
+    // A new open invoice past the cap is decoded once and stays remembered on the next reread.
+    {
+        let mut ledger = fake.ledger();
+        ledger.invoices.push(invoice_json(
+            4,
+            "unpaid",
+            Some(20_000),
+            "Open 4",
+            t + 4,
+            86_400,
+            0x44,
+            false,
+            0,
+        ));
+    }
+    let synced = history::sync(&node, Allowed::all(), &writer, &demo_pubkey(), &mut state)
+        .await
+        .unwrap();
+    assert!(!synced.more);
+    assert_eq!(decodes(), 4, "only the new invoice decoded");
+    assert_eq!(
+        pcount(&db, "ln_invoices"),
+        2,
+        "the store kept the newest two"
+    );
+    let synced = history::sync(&node, Allowed::all(), &writer, &demo_pubkey(), &mut state)
+        .await
+        .unwrap();
+    assert!(!synced.more);
+    assert_eq!(
+        decodes(),
+        4,
+        "the new open invoice is remembered on the next reread"
+    );
+
+    // A fresh task seeds from history.db and still decodes none of the stored open invoices.
+    let fresh = cln(&fake, None).with_invoice_cache_cap(2);
+    let mut state = SyncState::small(10, 2);
+    history::sync(&fresh, Allowed::all(), &writer, &demo_pubkey(), &mut state)
+        .await
+        .unwrap();
+    assert_eq!(
+        decodes(),
+        4,
+        "a new task decodes only invoices not stored yet"
+    );
+}
+
 fn history_setup(tag: &str) -> (TempPath, Arc<Mutex<Connection>>, HistoryDb) {
     let path = TempPath::db(&format!("cln_history_{tag}"));
     let conn = crate::storage::store::open(&path, &crate::storage::db_key::DbKey::test()).unwrap();
@@ -1603,6 +1766,7 @@ async fn a_split_and_retried_group_is_one_payment_and_resolves_its_pending_part(
         &mut conn,
         &demo_pubkey(),
         &stale,
+        stale.len() as u32,
         stale_seen,
         store::Mark::Reread,
         1_000,
@@ -2234,8 +2398,8 @@ async fn the_poll_loop_over_the_real_client() {
     task.abort();
 }
 
-/// The poll loop carries `payments_inexact` to the view when a page skipped a raw sendonion
-/// entry without an exact amount (D62 choice 4), so the page can show its line.
+/// The poll loop carries the stored summary's `payments_inexact` to the view when a page skipped
+/// a raw sendonion entry without an exact amount (D62 choice 4), so the page can show its line.
 #[tokio::test]
 async fn the_poll_loop_reports_inexact_payments() {
     let fake = FakeCln::start(Mode::Normal).await;
@@ -2274,16 +2438,18 @@ async fn the_poll_loop_reports_inexact_payments() {
     for _ in 0..400 {
         let v = hub.view();
         if v.state == State::Connected
-            && v.history.as_ref().is_some_and(|h| h.invoices == 6)
-            && v.payments_inexact
+            && v.history
+                .as_ref()
+                .is_some_and(|h| h.invoices == 6 && h.payments_inexact)
         {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     let view = hub.view();
-    assert!(view.payments_inexact);
-    assert_eq!(view.history.unwrap().payments, 5);
+    let history = view.history.expect("the synced summary");
+    assert!(history.payments_inexact);
+    assert_eq!(history.payments, 5);
     task.abort();
 }
 

@@ -530,13 +530,14 @@ exact amount or fee (raw `sendonion`) is skipped, never zero, and the raw page s
 index still advance the cursor and decide short pages. `Cln::invoices` reads `listinvoices` and
 decodes an entry for creation time and route hints (bounded by `MAX_INVOICE_TEXT_BYTES` = 64 KiB)
 only when its created index is not already remembered: the client keeps a map of at most
-`MAX_INVOICE_CACHE` (100,000) entries `index → (created, route_hints)`, seeded once per task from
-stored `ln_invoices` rows and filled on first decode. The encode string is dropped after its
-call. A reread of stored invoices therefore issues no `decode` request at all; the worst case is
-5 pages × 500 = 2,500 `decode` requests in a catch-up round for genuinely new invoices (one per
-new invoice, bounded by the 5-page catch-up budget and never repeated), and the first 100,000
-invoices decode once. An ordinary node with 1–10 invoices a day decodes 1–10 requests a day
-(≈ 1–2.5 KB each, a few KB a day).
+`MAX_INVOICE_CACHE` (100,000) entries `index → (created, route_hints)`, seeded from stored
+`ln_invoices` rows and filled on first decode; when full it drops the lowest created index first,
+matching the store's eviction of the oldest invoices. The encoded string is dropped after its
+call. A reread of stored invoices in the cache therefore issues no `decode` request; the worst
+case is 5 pages × 500 = 2,500 `decode` requests in a catch-up round for genuinely new invoices
+(one per new invoice, bounded by the 5-page catch-up budget, plus at most one reread page reaching
+past the last new one), and each invoice read in the first catch-up decodes once. An ordinary
+node with 1–10 invoices a day decodes 1–10 requests a day (≈ 1–2.5 KB each, a few KB a day).
 
 `ln_cln_payments_seen` is the persisted high-water cursor (0 for a fresh node, purged with the
 other `ln_` keys and `ln_payment_parts`). An entry at or below it with no stored head is
@@ -563,22 +564,28 @@ an entry created strictly after the group's earliest `completed_at` (`settled`).
 every part before one can complete and Lightning releases the preimage only when every part has
 arrived
 ([`xpay.c`](https://github.com/ElementsProject/lightning/blob/v26.06.10/plugins/xpay/xpay.c#L462-L490)),
-and created indexes follow creation time, so that entry proves every part of the group was read;
-the capture is what lets a long first catch-up finish succeeded groups instead of filling
-`ln_payment_parts`. The short-page rule still governs an all-failed group's seal and every reread:
-a reread page compacts only when that page itself is short, so a full reread page that reaches
-entries created after the newer pass cannot compact a fresh MPP group on only some of its parts.
-The per-group and part-row caps remain a last resort; a part-cap tombstone marks the history
-capped. A raw `sendonion` entry without `amount_msat` (or without `amount_sent_msat` for an exact
-fee) is skipped instead of refusing its page, never stored as a zero or partial amount; reading
+and created indexes follow creation time, so that entry proves every part of the group was read.
+This lets a long first catch-up compact succeeded groups instead of filling `ln_payment_parts`.
+The short-page rule still governs an all-failed group's seal and every reread: a reread page
+compacts only when that page itself is short, so a full reread page that reaches entries created
+after the newer pass cannot compact a fresh MPP group on only some of its parts. The per-group and
+part-row caps remain a last resort; a part-cap tombstone marks the history capped. A raw
+`sendonion` entry without `amount_msat` (or without `amount_sent_msat` for an exact fee) is
+skipped instead of refusing its page, never stored as a zero or partial amount; reading
 continues past it, the raw page size and highest created index still decide short pages and
-advance the cursor, and the page shows one line: *some payments have no exact amount and aren't
-listed* (Choice 4's explain, don't drop). Invoices already stored with a creation time (or
-decoded in this task) are remembered by created index with their route-hint count in a cache of
-at most `MAX_INVOICE_CACHE` = 100,000 entries, seeded once per task from `history.db` and dropped
-with the task, so `decode` runs only for invoices not already stored. A steady-state reread of
-stored invoices therefore costs one `listinvoices` page and no `decode` requests; the worst case
-is 5 pages × 500 = 2,500 `decode` requests in a catch-up round for genuinely new invoices (one
-per new invoice, bounded by the 5-page catch-up budget and restarted only for entries created
-between passes, never repeated for stored rows). An ordinary node with 1–10 invoices a day
-decodes 1–10 requests a day (each ≤ 64 KiB string and a few KB response).
+advance the cursor. The fact is persisted with the history: when the raw page count exceeds the
+kept rows, `store_cln_payments` writes `meta.ln_cln_payments_inexact` in the same transaction as
+that page, and `HistorySummary.payments_inexact` reports it, so the page's line *some payments
+have no exact amount and aren't listed* stays after a restart; the existing `ln_` purge (rescan,
+node change or removal) removes it with the history. Invoices decoded in this task or already
+stored with a creation time are remembered by created index with their route-hint count in a
+cache of at most `MAX_INVOICE_CACHE` = 100,000 entries, seeded from `history.db` (and reseeded
+after another node's rows are purged) and dropped with the task; when full, the cache drops the
+lowest created index first, matching the store's eviction of the oldest invoices. `decode`
+therefore runs only for invoices not already stored: a steady-state reread of stored invoices
+costs one `listinvoices` page for an ordinary node (up to 5 if many open invoices rotate) and no
+`decode` requests, and the worst case is 5 pages × 500 = 2,500 `decode` requests in a catch-up
+round for genuinely new invoices (one per new invoice, bounded by the 5-page catch-up budget,
+plus at most one reread page reaching past the last new one); a new task decodes only invoices
+that are not stored yet. An ordinary node with 1–10 invoices a day decodes 1–10 requests a day
+(each ≤ 64 KiB string and a few KB response).

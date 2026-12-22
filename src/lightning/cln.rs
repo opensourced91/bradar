@@ -15,10 +15,11 @@
 //!   RPC name supplied by the node or the page is forwarded (D62 §1). The history pages are
 //!   forward-only (`index=created`, `start = offset + 1`, inclusive; never `reversed`): payments
 //!   are sendpay attempt / MPP parts grouped by the store (an entry without an exact amount or
-//!   fee is skipped, never zero, and the page carries `payments_inexact`), invoices are decoded
-//!   one by one in memory for creation time and route-hint count only when their created index
-//!   is not already remembered (seeded from stored rows; at most [`MAX_INVOICE_CACHE`]), and
-//!   the encoded text is never kept.
+//!   fee is skipped, never zero, and the store records the skipped-amount note in `history.db`),
+//!   invoices are decoded one by one in memory for creation time and route-hint count only when
+//!   their created index is not already remembered (seeded from stored rows; at most
+//!   [`MAX_INVOICE_CACHE`] entries, dropping the lowest created index first when full), and the
+//!   encoded text is never kept.
 //! - **One connection, reused within a fetch.** Over Tor every new stream costs seconds; the
 //!   requests of one fetch share one keep-alive connection ([`super::transport`]).
 //! - **Bounded everywhere.** The shared transport bounds the proxy connect, each whole request
@@ -84,9 +85,8 @@ use hyper::body::Bytes;
 use hyper::http::{HeaderValue, StatusCode};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(test)]
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -112,9 +112,58 @@ pub const MAX_INVOICE_TEXT_BYTES: usize = 65_536;
 /// Most invoice metadata entries remembered for one client task (D62): the creation time and
 /// route-hint count of invoices already decoded or loaded from `history.db`, keyed by created
 /// index. Equal to the stored invoice cap (`history::MAX_ROWS` = 100,000), so every stored
-/// invoice fits; the map is at most about 4 MB (entries plus table) and is dropped with the
-/// task. It lets a reread decode only invoices not already stored with a creation time.
+/// invoice fits; the map is at most a few MB (entries plus tree) and is dropped with the task.
+/// When full, the lowest created index is dropped first, matching the store's eviction of the
+/// oldest invoices, so the newest stored and open invoices stay remembered and each new invoice
+/// is decoded once.
 pub const MAX_INVOICE_CACHE: usize = 100_000;
+
+/// Bounded invoice metadata cache for one client task: created index → (created unix seconds,
+/// route-hint count). When full, inserting a new index drops the lowest one first.
+struct InvoiceCache {
+    entries: BTreeMap<u64, (i64, u32)>,
+    cap: usize,
+}
+
+impl InvoiceCache {
+    fn new(cap: usize) -> Self {
+        InvoiceCache {
+            entries: BTreeMap::new(),
+            cap,
+        }
+    }
+
+    fn get(&self, index: u64) -> Option<(i64, u32)> {
+        self.entries.get(&index).copied()
+    }
+
+    fn seed(&mut self, rows: &[(u64, i64, u32)]) {
+        self.entries.clear();
+        for &(index, created, route_hints) in rows {
+            self.insert(index, created, route_hints);
+        }
+    }
+
+    fn insert(&mut self, index: u64, created: i64, route_hints: u32) {
+        if self.cap == 0 {
+            return;
+        }
+        if let Some(slot) = self.entries.get_mut(&index) {
+            *slot = (created, route_hints);
+            return;
+        }
+        if self.entries.len() >= self.cap {
+            let Some(&lowest) = self.entries.keys().next() else {
+                return;
+            };
+            if index <= lowest {
+                return; // older than every remembered index: the store evicts oldest first too
+            }
+            self.entries.pop_first();
+        }
+        self.entries.insert(index, (created, route_hints));
+    }
+}
 
 /// Build the Core Lightning client for a checked config; the concrete type stays in this module.
 pub fn connect(ln: &LightningConfig, proxy: &str) -> Result<(impl LightningNode, Allowed), String> {
@@ -221,10 +270,9 @@ pub struct Cln {
     chain: Mutex<ChainMoves>,
     /// Decoded invoice metadata: created index → (created unix seconds, route-hint count).
     /// Seeded from stored rows (`seed_invoice_metadata`) and filled on first decode; bounded
-    /// by [`MAX_INVOICE_CACHE`]. Never holds the invoice string or preimage.
-    decoded_invoices: Mutex<HashMap<u64, (i64, u32)>>,
-    /// A sent `listsendpays` page skipped an entry with no exact amount (D62 choice 4).
-    inexact_payments: AtomicBool,
+    /// by [`MAX_INVOICE_CACHE`], dropping the lowest created index first when full. Never holds
+    /// the invoice string or preimage.
+    decoded_invoices: Mutex<InvoiceCache>,
 }
 
 /// One `channel_close` chain move for a channel account: its actual close txid (when valid
@@ -291,8 +339,7 @@ impl Cln {
             rune: Zeroizing::new(stored.to_string()),
             block_height: Mutex::new(None),
             chain: Mutex::new(ChainMoves::default()),
-            decoded_invoices: Mutex::new(HashMap::new()),
-            inexact_payments: AtomicBool::new(false),
+            decoded_invoices: Mutex::new(InvoiceCache::new(MAX_INVOICE_CACHE)),
         };
         Ok((cln, allowed))
     }
@@ -301,6 +348,13 @@ impl Cln {
     #[cfg(test)]
     pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
         self.transport = self.transport.with_request_timeout(timeout);
+        self
+    }
+
+    /// Tests: a smaller invoice metadata cache cap, to reach eviction with few invoices.
+    #[cfg(test)]
+    pub fn with_invoice_cache_cap(mut self, cap: usize) -> Self {
+        self.decoded_invoices = Mutex::new(InvoiceCache::new(cap));
         self
     }
 
@@ -695,7 +749,7 @@ impl LightningNode for Cln {
     }
 
     async fn payments_page(&self, page: PageRequest) -> Result<history::PaymentPage, NodeError> {
-        let (rows, raw_count, seen, _) = self.list_sendpays(page).await?;
+        let (rows, raw_count, seen) = self.list_sendpays(page).await?;
         Ok(history::PaymentPage {
             rows,
             raw_count,
@@ -703,16 +757,8 @@ impl LightningNode for Cln {
         })
     }
 
-    fn payments_inexact(&self) -> bool {
-        self.inexact_payments.load(Ordering::Relaxed)
-    }
-
     fn seed_invoice_metadata(&self, rows: &[(u64, i64, u32)]) {
-        let mut cache = locked(&self.decoded_invoices);
-        cache.clear();
-        for &(index, created, route_hints) in rows.iter().take(MAX_INVOICE_CACHE) {
-            cache.insert(index, (created, route_hints));
-        }
+        locked(&self.decoded_invoices).seed(rows);
     }
 
     fn caches_invoice_metadata(&self) -> bool {
@@ -738,7 +784,7 @@ impl LightningNode for Cln {
             let index = history::check_index(entry.created_index).map_err(invalid_invoice)?;
             let cached = {
                 let cache = locked(&self.decoded_invoices);
-                cache.get(&index).copied()
+                cache.get(index)
             };
             if let Some((created, route_hints)) = cached {
                 // Already stored or decoded in this task: no decode request for this entry.
@@ -775,9 +821,7 @@ impl LightningNode for Cln {
             let route_hints = u32::try_from(route_hints).unwrap_or(u32::MAX);
             {
                 let mut cache = locked(&self.decoded_invoices);
-                if cache.len() < MAX_INVOICE_CACHE {
-                    cache.insert(index, (created, route_hints));
-                }
+                cache.insert(index, created, route_hints);
             }
             let invoice =
                 cln_invoice_with(&entry, created, route_hints, now).map_err(invalid_invoice)?;
@@ -794,7 +838,7 @@ impl Cln {
     async fn list_sendpays(
         &self,
         page: PageRequest,
-    ) -> Result<(Vec<Payment>, u32, u64, bool), NodeError> {
+    ) -> Result<(Vec<Payment>, u32, u64), NodeError> {
         if page.reversed {
             return Err(NodeError::Invalid(
                 "your node's payment list can't be paged backwards on Core Lightning, so it isn't shown"
@@ -811,19 +855,14 @@ impl Cln {
         let raw_count = u32::try_from(raw.payments.len()).unwrap_or(u32::MAX);
         let mut rows = Vec::with_capacity(raw.payments.len());
         let mut seen = 0u64;
-        let mut skipped = false;
         for entry in raw.payments {
             let index = history::check_index(entry.created_index).map_err(payment_list_error)?;
             seen = seen.max(index);
-            match cln_payment(entry, now).map_err(payment_list_error)? {
-                Some(payment) => rows.push(payment),
-                None => skipped = true,
+            if let Some(payment) = cln_payment(entry, now).map_err(payment_list_error)? {
+                rows.push(payment);
             }
         }
-        if skipped {
-            self.inexact_payments.store(true, Ordering::Relaxed);
-        }
-        Ok((rows, raw_count, seen, skipped))
+        Ok((rows, raw_count, seen))
     }
 }
 

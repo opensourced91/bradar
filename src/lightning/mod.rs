@@ -319,10 +319,6 @@ pub trait LightningNode: Send + Sync + 'static {
             })
         }
     }
-    /// Whether a payment was skipped because the node gave no exact amount (D62 choice 4).
-    fn payments_inexact(&self) -> bool {
-        false
-    }
     /// Remember stored invoice metadata (index, created time, route-hint count) so `invoices`
     /// need not decode those entries again (D62). Only called when
     /// [`Self::caches_invoice_metadata`] is true.
@@ -385,11 +381,9 @@ pub struct LightningView {
     pub pending: Option<PendingChannels>,
     pub closed: Option<Vec<ClosedChannel>>,
     /// How far the copy of your payments and invoices is (D46); `None` before the first sync,
-    /// or when the credential allows neither list.
+    /// or when the credential allows neither list. `payments_inexact` says some payments were
+    /// skipped for lack of an exact amount (D62 choice 4); the page says so.
     pub history: Option<HistorySummary>,
-    /// Some payments were skipped because the node gave no exact amount (D62 choice 4: raw
-    /// `sendonion` entries); the page says so.
-    pub payments_inexact: bool,
     /// The newest movements, for the Overview card (at most 3; failed payments left out).
     pub latest: Vec<Movement>,
     pub unavailable: Vec<Unavailable>,
@@ -411,7 +405,6 @@ impl LightningView {
             pending: None,
             closed: None,
             history: None,
-            payments_inexact: false,
             latest: Vec::new(),
             unavailable: Vec::new(),
             version: 0,
@@ -853,7 +846,6 @@ impl<N: LightningNode> Poll<N> {
                     } else {
                         timing.refresh
                     };
-                    let payments_inexact = node.payments_inexact();
                     hub.update(generation, |v| {
                         v.state = if f.node.synced_to_chain {
                             State::Connected
@@ -869,7 +861,6 @@ impl<N: LightningNode> Poll<N> {
                         v.pending = f.pending;
                         v.closed = f.closed;
                         v.history = synced.summary;
-                        v.payments_inexact = payments_inexact;
                         v.latest = synced.latest;
                         v.unavailable = f.unavailable;
                         v.unavailable.extend(synced.unavailable);

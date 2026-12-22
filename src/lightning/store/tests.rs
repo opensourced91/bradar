@@ -556,7 +556,17 @@ fn cln_progress(
     end_reached: bool,
 ) -> ClnProgress {
     let seen = rows.iter().map(|p| p.index).max().unwrap_or(0);
-    store_cln_payments(conn, NODE, rows, seen, mark, max_rows, end_reached).unwrap()
+    store_cln_payments(
+        conn,
+        NODE,
+        rows,
+        rows.len() as u32,
+        seen,
+        mark,
+        max_rows,
+        end_reached,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -879,6 +889,7 @@ fn cln_part_row_cap_tombstones_the_oldest_open_group() {
         &mut conn,
         NODE,
         &old_a,
+        old_a.len() as u32,
         None,
         Mark::Newer,
         100,
@@ -915,6 +926,7 @@ fn cln_part_row_cap_tombstones_the_oldest_open_group() {
         &mut conn,
         NODE,
         &newer_b,
+        newer_b.len() as u32,
         None,
         Mark::Newer,
         100,
@@ -1187,6 +1199,7 @@ fn catch_up_part_cap_does_not_hide_succeeded_payments() {
             &mut conn,
             NODE,
             &[f, s],
+            2,
             None,
             Mark::Newer,
             1000,
@@ -1196,8 +1209,19 @@ fn catch_up_part_cap_does_not_hide_succeeded_payments() {
         )
         .unwrap();
     }
-    store_cln_payments_with_limits(&mut conn, NODE, &[], None, Mark::Newer, 1000, true, 4096, 6)
-        .unwrap();
+    store_cln_payments_with_limits(
+        &mut conn,
+        NODE,
+        &[],
+        0,
+        None,
+        Mark::Newer,
+        1000,
+        true,
+        4096,
+        6,
+    )
+    .unwrap();
     seal_cln_payments(&mut conn, NODE).unwrap();
     let hidden: u64 = conn
         .query_row(
@@ -1232,6 +1256,7 @@ fn catch_up_part_cap_does_not_hide_succeeded_payments() {
         &mut conn,
         NODE,
         &rows[..2],
+        2,
         None,
         Mark::Newer,
         1000,
@@ -1245,6 +1270,7 @@ fn catch_up_part_cap_does_not_hide_succeeded_payments() {
         &mut conn,
         NODE,
         &rows[2..],
+        2,
         None,
         Mark::Newer,
         1000,
@@ -1288,6 +1314,105 @@ fn cln_parts_and_cursor_are_purged_with_the_node() {
     assert_eq!(forget(&mut conn).unwrap(), 2);
     assert_eq!(count(&conn, "ln_payment_parts"), 0);
     assert_eq!(cln_payments_seen(&conn, &other).unwrap(), 0);
+}
+
+/// A skipped raw entry (raw page count above the kept rows) writes the `ln_` note key in the
+/// page's transaction; the summary reports it, and `bind_node` / `forget` delete it with the
+/// other `ln_` metadata.
+#[test]
+fn cln_skipped_page_sets_the_inexact_summary_and_purges_clear_it() {
+    let (_p, mut conn) = open("cln_inexact");
+    let t = 1_700_000_000;
+    let rows = [cln_part(
+        1,
+        PaymentStatus::Succeeded,
+        1,
+        0,
+        1_000,
+        10,
+        t,
+        Some(t + 1),
+        None,
+    )];
+    assert!(!summary(&conn, NODE).unwrap().payments_inexact);
+    store_cln_payments_with_limits(
+        &mut conn,
+        NODE,
+        &rows,
+        rows.len() as u32,
+        None,
+        Mark::Newer,
+        100,
+        true,
+        4_096,
+        100,
+    )
+    .unwrap();
+    assert!(
+        !summary(&conn, NODE).unwrap().payments_inexact,
+        "no skip, no note"
+    );
+
+    // The page's raw count is 2 with one kept row: an entry without an exact amount was skipped.
+    store_cln_payments_with_limits(
+        &mut conn,
+        NODE,
+        &rows,
+        2,
+        None,
+        Mark::Newer,
+        100,
+        true,
+        4_096,
+        100,
+    )
+    .unwrap();
+    assert!(summary(&conn, NODE).unwrap().payments_inexact);
+    let stored: String = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [CLN_PAYMENTS_INEXACT_KEY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "1");
+
+    let other = format!("03{}", "e".repeat(64));
+    bind_node(&mut conn, &other).unwrap();
+    assert!(!summary(&conn, &other).unwrap().payments_inexact);
+    let keys: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM meta WHERE key = ?1",
+            [CLN_PAYMENTS_INEXACT_KEY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(keys, 0, "node change removes the note");
+
+    store_cln_payments_with_limits(
+        &mut conn,
+        &other,
+        &rows,
+        2,
+        None,
+        Mark::Newer,
+        100,
+        true,
+        4_096,
+        100,
+    )
+    .unwrap();
+    assert!(summary(&conn, &other).unwrap().payments_inexact);
+    forget(&mut conn).unwrap();
+    assert!(!summary(&conn, &other).unwrap().payments_inexact);
+    let keys: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM meta WHERE key = ?1",
+            [CLN_PAYMENTS_INEXACT_KEY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(keys, 0, "forget removes the note");
 }
 
 #[test]

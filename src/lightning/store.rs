@@ -11,7 +11,9 @@
 //! list, count and summary, ignores later parts, and a part-cap tombstone marks the history
 //! capped. [`CLN_PAYMENTS_SEEN_KEY`] is the persisted high-water cursor; entries at or below it
 //! with no stored head are never resurrected, and a skipped unamountable entry still advances it
-//! through the node's raw page index. A stored in-flight part that turns failed while another
+//! through the node's raw page index. The skipped-amount note is stored in the same page's
+//! transaction under [`CLN_PAYMENTS_INEXACT_KEY`] and removed by the `ln_` purge, so the summary
+//! keeps reporting it after a restart. A stored in-flight part that turns failed while another
 //! failed part is kept is deleted (failed parts add nothing, so it cannot stay pending). During
 //! catch-up a succeeded group compacts once a fetched page holds an entry created strictly after
 //! its earliest completion (D62's 2026-12-22 amendment); otherwise compaction waits for the end
@@ -56,6 +58,12 @@ pub const NODE_KEY: &str = "ln_node";
 /// choice 5), stored or not; absent = 0. It is the newer pass's position because compaction
 /// deletes part indexes, and it is purged with the node's other `ln_` keys.
 pub const CLN_PAYMENTS_SEEN_KEY: &str = "ln_cln_payments_seen";
+
+/// The `meta` key saying a Core Lightning payment page skipped an entry without an exact amount
+/// or fee (D62 choice 4), so the stored history is missing it; absent = false. Written in the
+/// page's transaction when the raw count exceeds the kept rows, reported by [`HistorySummary`]
+/// and deleted with the other `ln_` keys on rescan, node change or removal.
+pub const CLN_PAYMENTS_INEXACT_KEY: &str = "ln_cln_payments_inexact";
 
 /// Most open Core Lightning payment parts kept for one group (D62 choice 5): pending and
 /// complete parts together; failed parts are capped at one separately. xpay sets six parts
@@ -638,14 +646,18 @@ fn compact_group_if_final(
 /// newer pass reached the end of the node's list, evict the oldest succeeded or failed-sealed
 /// head at the head cap, and advance `ln_cln_payments_seen` to the higher of the page's kept
 /// rows and the node's raw highest page index `seen` (covering entries a backend skipped) in
-/// the same transaction. An entry at or below the cursor whose group has no head is ignored; a
+/// the same transaction. When the raw page count `raw_count` is above the kept rows, the page
+/// skipped an entry without an exact amount: [`CLN_PAYMENTS_INEXACT_KEY`] is set in that same
+/// transaction. An entry at or below the cursor whose group has no head is ignored; a
 /// compacted head ignores later entries except a retry above a failed seal's watermark. A
 /// stored in-flight part that turns failed while another failed part is kept is deleted; a
 /// part-cap tombstone marks the history capped.
+#[allow(clippy::too_many_arguments)]
 pub fn store_cln_payments(
     conn: &mut Connection,
     pubkey: &str,
     rows: &[Payment],
+    raw_count: u32,
     seen: u64,
     mark: Mark,
     max_rows: u64,
@@ -655,6 +667,7 @@ pub fn store_cln_payments(
         conn,
         pubkey,
         rows,
+        raw_count,
         Some(seen),
         mark,
         max_rows,
@@ -664,13 +677,15 @@ pub fn store_cln_payments(
     )
 }
 
-/// [`store_cln_payments`] with shrunken caps for tests (`page_seen`: the node's raw highest
-/// page index including skipped entries; `None` uses the rows' highest index).
+/// [`store_cln_payments`] with shrunken caps for tests (`raw_count`: the node's raw page size;
+/// `page_seen`: the node's raw highest page index including skipped entries, `None` uses the
+/// rows' highest index).
 #[allow(clippy::too_many_arguments)]
 fn store_cln_payments_with_limits(
     conn: &mut Connection,
     pubkey: &str,
     rows: &[Payment],
+    raw_count: u32,
     page_seen: Option<u64>,
     mark: Mark,
     max_rows: u64,
@@ -680,6 +695,9 @@ fn store_cln_payments_with_limits(
 ) -> Result<ClnProgress, Box<dyn Error>> {
     let sql = conn.transaction()?;
     let seen_before = cln_payments_seen(&sql, pubkey)?;
+    if raw_count as usize > rows.len() {
+        set_meta(&sql, CLN_PAYMENTS_INEXACT_KEY, "1")?;
+    }
     let page_max = page_seen
         .unwrap_or(0)
         .max(rows.iter().map(|p| p.index).max().unwrap_or(0));
@@ -1244,11 +1262,13 @@ pub fn summary(conn: &Connection, pubkey: &str) -> Result<HistorySummary, Box<dy
         .collect::<Result<Vec<_>, _>>()?
         .iter()
         .any(|v| v.as_deref() == Some("capped"));
+    let payments_inexact = meta(conn, CLN_PAYMENTS_INEXACT_KEY)?.is_some_and(|v| v == "1");
     Ok(HistorySummary {
         payments,
         invoices,
         loading: false,
         capped,
+        payments_inexact,
     })
 }
 

@@ -113,12 +113,13 @@
       ? `<p class="stat-line pending" role="status">Loading your history from your node… ${fmtNum(h.payments)} payment${h.payments === 1 ? "" : "s"} and ${fmtNum(h.invoices)} invoice${h.invoices === 1 ? "" : "s"} so far</p>` : "";
     const capped = h && h.capped
       ? `<p class="hint">Only your newest 100,000 payments and 100,000 invoices are kept here; older ones aren't shown.</p>` : "";
-    const inexact = v && v.payments_inexact
+    const inexact = h && h.payments_inexact
       ? `<p class="hint">In this history, some payments have no exact amount and aren't listed.</p>` : "";
     return `<p class="ln-pay-link"><a class="link" href="#activity?source=lightning">Payments and invoices → Activity</a></p>${progress}${inexact}${capped}`;
   }
-  // What changes the feed's Lightning rows: the counts and the newest movement (pure).
-  const lnPaySig = v => v && v.history ? `${v.history.payments}:${v.history.invoices}:${(v.latest || [])[0]?.cursor ?? ""}:${(v.latest || []).map(r => r.status).join(",")}` : "";
+  // What changes the feed's Lightning rows: the counts, the skipped-amount note and the newest
+  // movement (pure).
+  const lnPaySig = v => v && v.history ? `${v.history.payments}:${v.history.invoices}:${v.history.payments_inexact ? 1 : 0}:${(v.latest || [])[0]?.cursor ?? ""}:${(v.latest || []).map(r => r.status).join(",")}` : "";
   const UNAVAILABLE = (v, feature) => (v.unavailable || []).find(u => u.feature === feature);
   const unavailableHTML = (v, feature) => {
     const u = UNAVAILABLE(v, feature);

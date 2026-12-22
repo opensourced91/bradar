@@ -234,7 +234,7 @@
           css.includes(".tx-ico.self, .tx-ico.note") && css.includes(".tx-amt.note"),
       "a deleted invoice shows as deleted with an unknown final state, its own neutral icon and no sign");
     // Raw sendonion entries are skipped and explained in one line on Activity and the Lightning tab.
-    BT = boot({ hash: "#overview", ln: { ...lnFx, payments_inexact: true } }); await settle();
+    BT = boot({ hash: "#overview", ln: { ...lnFx, history: { ...lnFx.history, payments_inexact: true } } }); await settle();
     routes.unshift([/^\/api\/transactions\?source=lightning$/, [200, { items: [deletedInvoice], next_cursor: null }]]);
     G.location.hash = "#activity?source=lightning"; fire("hashchange"); await settle();
     check($("tx-list").innerHTML.includes("some payments have no exact amount and aren't listed"),
@@ -291,3 +291,7 @@
     routes.unshift(["/api/lightning", [200, { ...lnFx, history: { payments: 1501, invoices: 20, loading: true, capped: false } }]]);
     sources[0].emit("lightning", 100); await settle();
     eq(feedReads(), before2 + 1, "a changed history: read again");
+    routes.unshift(["/api/lightning", [200, { ...lnFx, history: { ...lnFx.history, payments_inexact: true } }]]);
+    const before3 = feedReads();
+    sources[0].emit("lightning", 101); await settle();
+    eq(feedReads(), before3 + 1, "a changed skipped-amount note: read again");

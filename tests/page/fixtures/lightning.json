@@ -73,10 +73,10 @@
     "capped": false,
     "invoices": 6,
     "loading": false,
-    "payments": 5
+    "payments": 5,
+    "payments_inexact": false
   },
   "last_contact": 1794870828,
-  "payments_inexact": false,
   "latest": [
     {
       "amount_msat": 8000000,

@@ -200,11 +200,14 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   `destination` for complete parts. A raw `sendonion` entry without `amount_msat` (or
   `amount_sent_msat`) is skipped, never zero or partial; `payments_page` reports the raw page
   size and highest raw index (`PaymentPage`), so a page with a skipped entry still counts as
-  full and the cursor advances past it. `invoices` reads
+  full and the cursor advances past it; `store_cln_payments` also saves the skip in
+  `meta.ln_cln_payments_inexact` in that page's transaction, and
+  `HistorySummary.payments_inexact` reports it. `invoices` reads
   `listinvoices` forwards the same way, then calls `decode` once per entry whose created index is
   not already remembered (seeded from stored rows by `seed_invoice_metadata` and filled on first
-  decode, at most `MAX_INVOICE_CACHE` = 100,000 entries) with its `bolt11` or
-  `bolt12` string (at most `MAX_INVOICE_TEXT_BYTES` = 64 KiB) in memory only: BOLT11 `created_at`
+  decode, at most `MAX_INVOICE_CACHE` = 100,000 entries; the lowest created index is dropped
+  first when full) with its `bolt11` or `bolt12` string (at most `MAX_INVOICE_TEXT_BYTES` = 64
+  KiB) in memory only: BOLT11 `created_at`
   and `routes`, BOLT12 `invoice_created_at` and `invoice_paths`; the encoded text and preimage are
   never retained. Status maps paid → settled (`paid_at`, `amount_received_msat`), unpaid → open,
   expired → canceled, unknown → open; an any-amount invoice stores 0; `keysend` is false
@@ -389,9 +392,11 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
 - **Skipped raw sendonion entries (D62 choice 4, 2026-12-22 amendment).** An entry without
   `amount_msat` or `amount_sent_msat` is skipped, never stored as zero or a partial amount;
   reading continues past it, the raw page size and highest raw index still decide short pages and
-  advance the cursor past it (even when the whole page was skipped), and the view carries
-  `payments_inexact` so Activity and the Lightning tab show *In this history, some payments have
-  no exact amount and aren't listed.*
+  advance the cursor past it (even when the whole page was skipped). The skip is saved in
+  `meta.ln_cln_payments_inexact` in the page's transaction when the raw page count exceeds the
+  kept rows, and `HistorySummary.payments_inexact` reports it: it survives a restart (when the
+  skipped entry is never read again) and the `ln_` purge clears it with the history. Activity and
+  the Lightning tab show *In this history, some payments have no exact amount and aren't listed.*
 - **Deleted invoices (D62 choice 6).** `cancel_absent` never runs for CLN: `delinvoice` can delete
   an unpaid, paid or expired invoice, so absence never proves cancellation. A checked reread page
   proving an `open` row absent marks it `deleted_unknown` (`store::deleted_absent`), never
@@ -405,17 +410,20 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
   for an entry whose created index is not yet remembered (BOLT11 `created_at` / `routes`; BOLT12
   `invoice_created_at` / `invoice_paths`), keeping only the creation time and hint count in memory;
   the encoded text is dropped after its call and limited to `MAX_INVOICE_TEXT_BYTES` = 64 KiB
-  before sending. Remembered metadata (index → created time, hint count) is seeded once per task
-  from `history.db` rows and filled on first decode, bounded by `MAX_INVOICE_CACHE` = 100,000
-  entries (~4 MB, dropped with the task). A steady-state reread of stored invoices costs one
-  `listinvoices` page (~125 KB for 500 entries) and no `decode` requests; the worst case is 5
-  pages × 500 = 2,500 `decode` requests in a catch-up round for genuinely new invoices (one per
-  new invoice, bounded by the 5-page catch-up budget and restarted only for entries created
-  between passes, never repeated for stored rows). Each carries an invoice string (ordinarily
+  before sending. Remembered metadata (index → created time, hint count) is seeded from
+  `history.db` rows when the task starts (and again after another node's rows are purged), filled
+  on first decode, and bounded by `MAX_INVOICE_CACHE` = 100,000 entries (a few MB, dropped with
+  the task); when full, the lowest created index is dropped first, matching the store's eviction
+  of the oldest invoices. A steady-state reread of stored invoices costs one `listinvoices` page
+  for an ordinary node (up to `REREAD_PAGES` = 5 if many open invoices rotate) and no `decode`
+  requests; the worst case is 5 pages × 500 = 2,500 `decode` requests in a catch-up round for
+  genuinely new invoices (one per new invoice, bounded by the 5-page catch-up budget, plus at
+  most one reread page reaching past the last new one). Each carries an invoice string (ordinarily
   0.3–7 KB for BOLT11) and answers with ~1–4 KB. An ordinary node with 1–10 invoices a day decodes
-  1–10 requests a day (~1–10 KB of requests, a few KB of answers). The first catch-up decodes at
-  most 100,000 invoices once (≤ 5 pages of 500 a round, at the 2 s catch-up pace). `decode`
-  needs the rune's `decode` method (`Call::Invoices` requires both `listinvoices` and `decode`).
+  1–10 requests a day (~1–10 KB of requests, a few KB of answers). The first catch-up decodes each
+  invoice it reads once (≤ 5 pages of 500 a round, at the 2 s catch-up pace); a new task decodes
+  only invoices that are not stored yet. `decode` needs the rune's `decode` method (`Call::Invoices`
+  requires both `listinvoices` and `decode`).
 
 ### The store: one node at a time
 
