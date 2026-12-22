@@ -13,6 +13,14 @@
   // A KYC source's name in words (pure): the name, or "Source not named" for null.
   const sourceText = s => s === null ? "Source not named" : String(s);
   const sourceValue = s => `source:${s === null ? "*" : s}`;
+  // A source entry of the privacy report (D67 §4), parsed from the server's
+  // {source, first_time, last_time}: {source, first, last}; a missing or malformed time is no date.
+  const sourceTime = t => typeof t === "number" && Number.isFinite(t) && t > 0 ? t : null;
+  const parseSource = s => ({
+    source: typeof s?.source === "string" ? s.source : null,
+    first: sourceTime(s?.first_time),
+    last: sourceTime(s?.last_time),
+  });
   // Does the privacy filter keep coin `ref`? (pure) Without privacy data, a filter keeps nothing.
   function pvKeeps(pv, ref) {
     if (!pv) return true;
@@ -54,6 +62,23 @@
     const select = $("coins-pv");
     select.innerHTML = options.join("");
     select.value = S.coins.pvFilter;
+  }
+  // "Show coins" on the Privacy tab (D67 §4): open Coins filtered to a source through the Coins
+  // privacy filter, clearing the other Coins filters that could hide its coins, and leave the
+  // focus on the Coins heading as a tab change does.
+  function showCoinsFor(filter) {
+    S.coins.wallet = "";
+    fillWalletSelect($("coins-wallet"), "");
+    S.coins.q = "";
+    $("coins-q").value = "";
+    S.coins.gen += 1;
+    S.coins.matches = null;
+    S.coins.error = "";
+    S.coins.group = null;
+    S.coins.pvFilter = filter;
+    S.dirty.add("coins");
+    if (location.hash === "#coins") showTab("coins", true);
+    else location.hash = "#coins";
   }
   // How a KYC source directly knows the opened coin, and how it knows the nearest coin that
   // explains a link (D67 §3). The words live here; the route sends the enums.
@@ -384,7 +409,10 @@
       const j = await r.json();
       if (gen !== P.gen) return;
       const list = a => Array.isArray(a) ? a : [];
-      P.sources = list(j.sources).map(s => typeof s === "string" ? s : null);
+      const held = list(j.sources).map(parseSource);
+      P.sources = held.map(s => s.source);
+      P.sourceInfo = held;
+      P.spentSources = list(j.spent_sources).map(parseSource);
       P.coins = new Map(list(j.coins).map(c => [`${c.txid}:${c.vout}`, c]));
       P.groups = list(j.groups).filter(g => g && Array.isArray(g.coins));
       P.advice = list(j.advice).filter(a => a && typeof a === "object");

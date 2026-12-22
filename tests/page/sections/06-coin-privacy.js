@@ -646,7 +646,7 @@
       };
       const px = fx("privacy");
       const sameSources = {
-        ...px, sources: ["exchange-a", null],
+        ...px, sources: [{ source: "exchange-a" }, { source: null }],
         coins: px.coins.map(c => ({ ...c, sources: (c.sources || []).filter(i => i === 0) })),
       };
       routes.unshift(["/api/privacy", [200, sameSources]]);
@@ -654,7 +654,7 @@
       eq([$("coins-pv").value, BT.S.coins.pvFilter], ["source:exchange-a", "source:exchange-a"],
          "the source filter keeps its choice on a live update");
       const sourceGone = {
-        ...px, sources: [null],
+        ...px, sources: [{ source: null }],
         coins: px.coins.map(c => ({ ...c, sources: (c.sources || []).some(i => i === 1) ? [0] : [] })),
       };
       routes.unshift(["/api/privacy", [200, sourceGone]]);
@@ -677,7 +677,7 @@
       BT = boot({ hash: "#coins" }); await settle();
       const badName = "<img src=x onerror=alert(1)>";
       const badPv = {
-        ...px, sources: [badName, null],
+        ...px, sources: [{ source: badName }, { source: null }],
         coins: px.coins.map((c, i) => ({ ...c, sources: i === 1 ? [0] : [] })),
       };
       routes.unshift(["/api/privacy", [200, badPv]]);

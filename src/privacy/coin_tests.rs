@@ -197,8 +197,13 @@ fn source_report(rows: &[Rows], labels: &LabelIndex) -> Report {
 fn names_of(r: &Report, c: &CoinPrivacy) -> Vec<Option<String>> {
     c.sources
         .iter()
-        .filter_map(|&i| r.sources.get(i).cloned())
+        .filter_map(|&i| r.sources.get(i).map(|s| s.source.clone()))
         .collect()
+}
+
+/// The report's source names in index order (D67 §3).
+fn report_source_names(r: &Report) -> Vec<Option<String>> {
+    r.sources.iter().map(|s| s.source.clone()).collect()
 }
 
 /// The reason route's answer for `outpoint` over `rows` with `labels`.
@@ -1059,7 +1064,7 @@ fn a_group_links_one_or_two_sources_to_every_coin_in_it() {
     );
     let rows = [f1, f2];
     let r = source_report(&rows, &labels);
-    assert_eq!(r.sources, [Some("alpha".to_string())]);
+    assert_eq!(report_source_names(&r), [Some("alpha".to_string())]);
     for coin_ref in [&f1_ref, &f2_ref] {
         let c = coin(&r.coins, coin_ref);
         assert!(c.kyc_linked);
@@ -1069,7 +1074,7 @@ fn a_group_links_one_or_two_sources_to_every_coin_in_it() {
     labels.insert(LabelType::Output, f2_ref.clone(), "#kyc:Beta".into());
     let r = source_report(&rows, &labels);
     assert_eq!(
-        r.sources,
+        report_source_names(&r),
         [Some("alpha".to_string()), Some("beta".to_string())]
     );
     for coin_ref in [rows[0].at(0), rows[1].at(0)] {
@@ -1140,7 +1145,10 @@ fn a_named_source_and_an_unnamed_one_are_both_linked() {
     labels.insert(LabelType::Output, alone_ref.clone(), "Cash #kyc:".into());
     let rows = [named, plain, alone];
     let r = source_report(&rows, &labels);
-    assert_eq!(r.sources, [Some("exchange-a".to_string()), None]);
+    assert_eq!(
+        report_source_names(&r),
+        [Some("exchange-a".to_string()), None]
+    );
     for outpoint in [&named_ref, &plain_ref] {
         let c = coin(&r.coins, outpoint);
         assert!(c.kyc_linked);
@@ -1218,7 +1226,7 @@ fn a_coin_without_an_address_carries_its_own_sources() {
     labels.insert(LabelType::Tx, tagged.txid.clone(), "#kyc:exchange-a".into());
     let rows = [untagged, tagged];
     let r = source_report(&rows, &labels);
-    assert_eq!(r.sources, [Some("exchange-a".to_string())]);
+    assert_eq!(report_source_names(&r), [Some("exchange-a".to_string())]);
     let tagged_coin = coin(&r.coins, &rows[1].at(0));
     assert!(tagged_coin.kyc_linked);
     assert_eq!(names_of(&r, tagged_coin), [Some("exchange-a".to_string())]);
@@ -1293,7 +1301,7 @@ fn a_deposit_and_its_change_carry_their_sources_and_how_they_know() {
     let ix = history::coins_index(&txs, &LabelIndex::default(), &config(), &Default::default())
         .with_wallet_origins(kyc_default());
     let r = super::report(&txs, &ix, &settings());
-    assert_eq!(r.sources, [None]);
+    assert_eq!(report_source_names(&r), [None]);
     assert!(r.coins[0].kyc_linked);
     let graph = graph::build(&txs, &ix, &settings());
     let reason = sources::reasons(&txs, &graph, &ix, (txs[0].txid, 0)).unwrap();

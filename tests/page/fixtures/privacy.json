@@ -1,8 +1,15 @@
 {
  "sources": [
-  "exchange-a",
-  null
+  {
+   "source": "exchange-a",
+   "first_time": 1600072000,
+   "last_time": 1600072000
+  },
+  {
+   "source": null
+  }
  ],
+ "spent_sources": [],
  "coins": [
   {
    "txid": "2c39c1ac9df3e02797ce9587841a737617aaed98872ceaea6bbd4a466971523e",

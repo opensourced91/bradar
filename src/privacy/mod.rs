@@ -743,19 +743,24 @@ fn is_false(value: &bool) -> bool {
 /// Everything the Privacy tab shows (and the Coins tab reads), from **one** computation over
 /// the history: each unspent coin's notes, the groups an observer could link, the advice, your
 /// wallets' fingerprints and — with a Lightning node — what the node shows. Serialized as
-/// `{"sources": […], "coins": […], "groups": […], "advice": […], "wallets": […],
-/// "lightning": {…}, "next_spend": {"checking": …, "unchecked": …}}`
-/// (`GET /api/privacy`; `sources` is the report's distinct KYC sources — a name, or `null` for
-/// *Source not named* — indexed by each coin's `sources`; `lightning` absent without a node;
+/// `{"sources": […], "spent_sources": […], "coins": […], "groups": […], "advice": […],
+/// "wallets": […], "lightning": {…}, "next_spend": {"checking": …, "unchecked": …}}`
+/// (`GET /api/privacy`; `sources` is the report's distinct KYC sources linked to at least one
+/// unspent coin — a name or `null` for *Source not named*, with the times of their tagged
+/// withdrawals and deposits — indexed by each coin's `sources` (D67 §3–4); `spent_sources` is
+/// the same for sources linked only to spent coins; `lightning` absent without a node;
 /// `next_spend` is D53's summary — the setting on, and how many of your payments can't be
 /// decided yet).
 /// `close_in_time_truncated: true` is
 /// present only when the close-in-time sweep reached a bound; its absence means it completed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Report {
-    /// The report's distinct KYC sources, named ones sorted then *Source not named* (`null`),
-    /// indexed by each coin's `sources` (D67 §3).
-    pub sources: Vec<Option<String>>,
+    /// The report's distinct KYC sources linked to at least one unspent coin, named ones sorted
+    /// then *Source not named* (`null`), indexed by each coin's `sources` (D67 §3–4).
+    pub sources: Vec<sources::SourceInfo>,
+    /// The KYC sources linked only to spent coins, named ones sorted then *Source not named*
+    /// (D67 §4).
+    pub spent_sources: Vec<sources::SourceInfo>,
     /// Every unspent coin's privacy ([`coins::CoinPrivacy`]).
     pub coins: Vec<coins::CoinPrivacy>,
     /// The groups of those coins, named ones first ([`groups::Group`]).
@@ -805,7 +810,7 @@ pub fn report_with(
 ) -> Report {
     let graph = graph::build(txs, index, settings);
     let unspent = coins::unspent(txs);
-    let (mut coins, sources) = coins::analyze_with(txs, &graph, &unspent, index, settings);
+    let (mut coins, report_sources) = coins::analyze_with(txs, &graph, &unspent, index, settings);
     // One entry per unspent coin, in `unspent`'s order: zip pairs each with its tx. `iter_mut`
     // lends each coin mutably, one at a time — the notes are added in place.
     for (coin, &(t, _)) in coins.iter_mut().zip(&unspent) {
@@ -823,7 +828,8 @@ pub fn report_with(
     let lightning = node.map(|facts| lightning::report(facts, &coins));
     let (groups, close_in_time_truncated) = group_analysis.emit();
     Report {
-        sources,
+        sources: report_sources.held,
+        spent_sources: report_sources.spent_only,
         coins,
         groups,
         close_in_time_truncated,

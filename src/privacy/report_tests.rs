@@ -1000,7 +1000,10 @@ fn every_coin_of_the_large_fixture_has_a_source_exactly_when_it_is_linked_to_kyc
     let ix = history::coins_index(&txs, &labels, &config(), &Default::default());
     let r = report(&txs, &ix, &settings());
     assert_eq!(
-        r.sources,
+        r.sources
+            .iter()
+            .map(|s| s.source.clone())
+            .collect::<Vec<_>>(),
         [
             Some("exchange-a".to_string()),
             Some("exchange-b".to_string()),
@@ -1044,6 +1047,129 @@ fn every_coin_of_the_large_fixture_has_a_source_exactly_when_it_is_linked_to_kyc
     assert!(
         linked > 0 && unlinked > 0,
         "both sides of the property appear"
+    );
+}
+
+#[test]
+fn sources_carry_their_dates_and_spent_only_ones_keep_their_row() {
+    let a1 = addr('w', 1);
+    let time = |h: u64| 1_600_000_000 + h * 600;
+    // Two withdrawals at one address (a shared group, two sources), a third source whose coin
+    // is spent with no change (spent-only), a deposit to the second source, a wallet default
+    // (unnamed, no date) and two pending txs (no dates).
+    let f_a = funding(1, 50_000, &a1);
+    let f_b = funding(2, 40_000, &a1);
+    let gone = funding(3, 30_000, &addr('w', 2));
+    let gone_spend = tx(4)
+        .spend(&gone, 0)
+        .out(29_000, Some(addr('w', 0xaa)), EXT);
+    let deposit_fund = funding(5, 20_000, &addr('w', 3));
+    let deposit = tx(6)
+        .spend(&deposit_fund, 0)
+        .out(9_000, Some(addr('w', 0xab)), EXT)
+        .out(10_000, Some(a1.clone()), MY_CHANGE);
+    let default_coin = tx(7)
+        .foreign(Some(16_000))
+        .out(15_000, Some(addr('w', 4)), Some((W2, 0)));
+    let pending_a = funding(8, 12_000, &addr('w', 5)).pending();
+    let pending_named = funding(9, 11_000, &addr('w', 6)).pending();
+    let rows = [
+        f_a,
+        f_b,
+        gone,
+        gone_spend,
+        deposit_fund,
+        deposit,
+        default_coin,
+        pending_a,
+        pending_named,
+    ];
+    let mut labels = LabelIndex::default();
+    labels.insert(LabelType::Output, rows[0].at(0), "#kyc:exchange-a".into());
+    labels.insert(LabelType::Output, rows[1].at(0), "#kyc:exchange-b".into());
+    labels.insert(LabelType::Output, rows[2].at(0), "#kyc:gone".into());
+    labels.insert(
+        LabelType::Tx,
+        rows[5].txid.clone(),
+        "#kyc:exchange-b".into(),
+    );
+    labels.insert(LabelType::Output, rows[7].at(0), "#kyc:exchange-a".into());
+    labels.insert(LabelType::Output, rows[8].at(0), "#kyc:pending".into());
+    let txs = history(&rows);
+    let ix = history::coins_index(&txs, &labels, &config(), &Default::default())
+        .with_wallet_origins([(W2.to_string(), Origin::Kyc)].into_iter().collect());
+    let r = report(&txs, &ix, &settings());
+    let info = |source: Option<&str>, first: Option<u64>, last: Option<u64>| sources::SourceInfo {
+        source: source.map(str::to_string),
+        first_time: first,
+        last_time: last,
+    };
+    assert_eq!(
+        r.sources,
+        [
+            info(Some("exchange-a"), Some(time(1)), Some(time(1))),
+            info(Some("exchange-b"), Some(time(2)), Some(time(6))),
+            info(Some("pending"), None, None),
+            info(None, None, None),
+        ],
+        "held sources by name, then Source not named; a pending tx and a wallet default give no dates"
+    );
+    assert_eq!(
+        r.spent_sources,
+        [info(Some("gone"), Some(time(3)), Some(time(3)))],
+        "a source linked only to spent coins keeps its row and dates"
+    );
+    // A shared coin is counted in both sources' lists, each source's index pointing at its name.
+    let shared = r
+        .coins
+        .iter()
+        .find(|c| c.txid == rows[0].txid && c.vout == 0)
+        .unwrap();
+    assert_eq!(shared.sources, [0, 1]);
+    let deposit_change = r
+        .coins
+        .iter()
+        .find(|c| c.txid == rows[5].txid && c.vout == 1)
+        .unwrap();
+    assert_eq!(deposit_change.sources, [0, 1]);
+    let json = serde_json::to_value(&r).unwrap();
+    assert_eq!(
+        json["sources"][0],
+        json!({"source": "exchange-a", "first_time": time(1), "last_time": time(1)})
+    );
+    assert_eq!(json["sources"][3], json!({"source": null}));
+    assert_eq!(
+        json["spent_sources"],
+        json!([{"source": "gone", "first_time": time(3), "last_time": time(3)}])
+    );
+}
+
+#[test]
+fn a_deposit_without_change_is_dated_by_its_own_tx() {
+    let time = |h: u64| 1_600_000_000 + h * 600;
+    // A whole coin sent to a source, with no change output: the only date is the deposit tx's
+    // own block time (the pass over inputs), and the source has no unspent coins left.
+    let fund = funding(1, 20_000, &addr('w', 3));
+    let deposit = tx(2)
+        .spend(&fund, 0)
+        .out(19_000, Some(addr('w', 0xab)), EXT);
+    let rows = [fund, deposit];
+    let mut labels = LabelIndex::default();
+    labels.insert(
+        LabelType::Tx,
+        rows[1].txid.clone(),
+        "#kyc:exchange-b".into(),
+    );
+    let txs = history(&rows);
+    let ix = history::coins_index(&txs, &labels, &config(), &Default::default());
+    let r = report(&txs, &ix, &settings());
+    assert_eq!(
+        r.spent_sources,
+        [sources::SourceInfo {
+            source: Some("exchange-b".to_string()),
+            first_time: Some(time(2)),
+            last_time: Some(time(2)),
+        }]
     );
 }
 
@@ -1111,9 +1237,10 @@ fn the_report_agrees_with_the_coins_analysis_and_serializes_flat() {
             "groups",
             "next_spend",
             "sources",
+            "spent_sources",
             "wallets"
         ],
-        "six parts (serde_json sorts keys)"
+        "seven parts (serde_json sorts keys)"
     );
     // The other advice kinds' JSON.
     let shapes = [
@@ -1242,7 +1369,7 @@ fn an_empty_history_gives_an_empty_report() {
     let r = report_of(&[], &LabelIndex::default());
     assert_eq!(
         serde_json::to_value(&r).unwrap(),
-        json!({"sources": [], "coins": [], "groups": [], "advice": [], "wallets": [],
-               "next_spend": {"checking": false, "unchecked": 0}})
+        json!({"sources": [], "spent_sources": [], "coins": [], "groups": [], "advice": [],
+               "wallets": [], "next_spend": {"checking": false, "unchecked": 0}})
     );
 }

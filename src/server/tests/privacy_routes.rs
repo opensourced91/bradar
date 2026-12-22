@@ -793,7 +793,12 @@ async fn coin_sources_route_is_gated_strict_and_explains_sources() {
     let change_ref = format!("{spend_s}:1");
     let (report, change) =
         wait_coin(&state, &jar, (&spend_s, 1), |c| c["sources"] == json!([0])).await;
-    assert_eq!(report["sources"], json!(["exchange-a"]));
+    assert_eq!(
+        report["sources"],
+        json!([{"source": "exchange-a", "first_time": fake::block_time(100),
+                "last_time": fake::block_time(100)}])
+    );
+    assert_eq!(report["spent_sources"], json!([]));
     assert_eq!(change["kyc_linked"], true);
     let sources = coin_sources_json(&state, &jar, &change_ref).await.unwrap();
     assert_eq!(
@@ -828,6 +833,58 @@ async fn coin_sources_route_is_gated_strict_and_explains_sources() {
             "{missing}"
         );
     }
+    lock_session(&state).await;
+}
+
+// D67 §4 end to end: `GET /api/privacy` sends each source's first and last tagged withdrawal or
+// deposit (a deposit is dated by its own transaction's block time), and the sources linked only
+// to spent coins as `spent_sources`.
+#[tokio::test]
+async fn privacy_report_dates_sources_and_lists_spent_only_ones() {
+    let seg = fake::segwit_descriptor();
+    let mut chain = fake::FakeChain::new(200);
+    let bought = chain.fund(&fake::address(&seg, 0, 0), 50_000, 100);
+    let gone = chain.fund(&fake::address(&seg, 0, 1), 20_000, 110);
+    let sold = chain.fund(&fake::address(&seg, 0, 2), 30_000, 130);
+    let _gone_spend = chain.spend(&[gone], &[(&fake::foreign_address(0xb1), 19_000)], 120);
+    let deposit = chain.spend(
+        &[sold],
+        &[
+            (&fake::foreign_address(0xb2), 10_000),
+            (&fake::address(&seg, 1, 0), 19_000),
+        ],
+        140,
+    );
+    let node = FakeElectrum::start(chain).unwrap();
+    let path = TempPath::db("main_privacy_source_dates");
+    let (state, jar) = unlocked(demo_config(node.proxy()), &path);
+    wait_view(&state, "live", |v| v.phase == "live").await;
+    let bought_txid = bought.txid.to_string();
+    put_label(&state, &jar, "tx", &bought_txid, "#kyc:exchange-a")
+        .await
+        .unwrap();
+    let gone_ref = format!("{}:0", gone.txid);
+    put_label(&state, &jar, "output", &gone_ref, "#kyc:old-exchange")
+        .await
+        .unwrap();
+    put_label(&state, &jar, "tx", &deposit.to_string(), "#kyc:exchange-a")
+        .await
+        .unwrap();
+    let report = coins_privacy_json(&state, &jar).await;
+    assert_eq!(
+        report["sources"],
+        json!([{"source": "exchange-a",
+                "first_time": fake::block_time(100),
+                "last_time": fake::block_time(140)}]),
+        "{report}"
+    );
+    assert_eq!(
+        report["spent_sources"],
+        json!([{"source": "old-exchange",
+                "first_time": fake::block_time(110),
+                "last_time": fake::block_time(110)}]),
+        "{report}"
+    );
     lock_session(&state).await;
 }
 

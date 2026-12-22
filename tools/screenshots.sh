@@ -431,7 +431,7 @@ until [ "$(get "/api/transactions" | jq '[.items[] | select(.net == 60000)] | le
   i=$((i + 1)); [ $i -le 300 ] || die "the app never stored the coin privacy scenario"; sleep 0.2
 done
 TXS=$(get "/api/transactions")
-label tx "$(tx_paying 800000)" "Bitstamp withdrawal #kyc:exchange-a"
+label tx "$(tx_paying 800000)" "Bitstamp withdrawal #kyc:exchange-a #kyc:exchange-b"
 label output "$(tx_paying 350000):0" "Meetup — cash #nokyc"
 label output "$(tx_paying 60000):0" "Meetup again #nokyc"
 label addr "$S7" "Invoice 42 — design work #nokyc"

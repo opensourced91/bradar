@@ -640,6 +640,25 @@ button.chip:hover { border-color: var(--btc); }
 .tree.overview [data-zoomin] { cursor: zoom-in; }
 .tree.overview [data-zoomin]:hover { border-color: var(--btc); }
 
+/* Who knows what (D67 §4): one row per KYC source, amounts right-aligned; never red */
+.who-list { list-style: none; margin: .6rem 0 0; padding: 0; }
+.who-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: start;
+           gap: .3rem .9rem; padding: .55rem .2rem; border-top: 1px solid var(--line-2); }
+.who-row:first-child { border-top: 0; }
+.who-all { border-bottom: 1px solid var(--line-2); }
+.who-main { min-width: 0; display: flex; flex-direction: column; gap: .1rem; }
+.who-name { font-weight: 600; overflow-wrap: anywhere; }
+.who-sub, .who-dates { color: var(--muted); font-size: .8rem; }
+.who-dates { font-size: .76rem; }
+.who-fig { display: flex; flex-direction: column; align-items: flex-end; gap: .05rem; text-align: right; }
+.who-count { color: var(--muted); font-size: .82rem; white-space: nowrap; }
+.who-gone .who-count { color: var(--muted); }
+.who-amt { font-size: .86rem; white-space: nowrap; }
+.who-share { color: var(--muted); font-size: .76rem; white-space: nowrap; }
+.who-act { align-self: center; }
+.who-show { white-space: nowrap; }
+#pv-who-shared { margin: .4rem 0 0; }
+
 /* ---- Receive ---- */
 .receive { display: flex; gap: 2rem; align-items: center; flex-wrap: wrap; padding: 1.4rem; }
 .qr-box { background: #ffffff; border-radius: 12px; padding: 0; width: 300px; height: 300px;
@@ -877,6 +896,12 @@ textarea.mono { font-family: var(--mono); font-size: .78rem; }
   .crow .cval { grid-column: 2; align-items: flex-start; }
   .crow .clevel { grid-column: 3; grid-row: 1; }
   .crow-notes { padding-left: .2rem; }
+  /* Who knows what: the name and Show coins on one line, the figures right-aligned below */
+  .who-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .who-main { grid-column: 1; grid-row: 1; }
+  .who-act { grid-column: 2; grid-row: 1; }
+  .who-fig { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; align-items: baseline;
+             justify-content: flex-end; gap: .15rem .6rem; }
   /* a coin's history: the coin's own line fits the screen; branches scroll sideways */
   .tree > .tl { width: calc(100vw - 3.5rem); }
   .tree-scroll { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent);

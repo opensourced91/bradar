@@ -10,7 +10,7 @@ your history and the origins in your labels and wallets, plus your own server's 
 how the payments you made were spent next (see [Settings → Privacy](settings.md#settings--privacy)). There is no score: like everywhere else, findings are **Note**, **Caution** or
 **Exposed**, in amber.
 
-![The Privacy tab, top to bottom. Summary: "1 of your 13 coins is Exposed and 4 need caution. 1 has a note; the other 7 have none. Your coins form 1 group an observer could link. 11 coins aren't linked to any other.", the sentence on how many coins have their public key visible and their total, and the balance-by-level bar (Exposed <1%, Caution 3%, Note 6%, No notes 91%). Then What you can do, numbered: 1 Exposed "Never spend group A with your unlinked non-KYC coin", saying only "Group A links non-KYC coins to a coin known to a KYC source and already spent. An observer who knows a KYC coin is yours can tie the others to you as well.", with the coin "Invoice 42 — design work #nokyc" as a button and its Why? · What you can do opened; 2 Exposed "Never spend your unlinked KYC coin with your unlinked non-KYC coin" with its two coins; 3 Caution "Keep the dust frozen"; 4 Caution "Your change is always the last output in Savings" — "In all 5 of this wallet's spends with change" — with "Fingerprint: Savings"; 5 Note "Don't spend separated groups close together" with its pair: Group A and the coin at bc1q… spent 2 blocks apart, 3 times within 6 blocks. Then Evidence — coins an observer could link: the Group A card (a change coin and "Meetup again #nokyc", tagged KYC + non-KYC, the line "linked: change of 2 payments, then spent together with its change (7249…551a)", Show all 3 transactions, and "Advice: ↑ 1 · ↑ 5") and the Not linked card (five of its eleven coins, Show 6 more coins, "Advice: ↑ 1 · ↑ 2 · ↑ 3 · ↑ 5"); each coin's dot carries only its origin letter, its level a chip. Last, Evidence — your wallets' fingerprint: Savings (its spends span Sep 2020; its six traits: change last 5 of 5, Version 2, no locktime, every input final, RBF on, sorted (BIP69); Advice: ↑ 4) and Spending (one spend, Sep 2020; its three traits)](../images/privacy-tab.png)
+![The Privacy tab, top to bottom. Summary: "1 of your 13 coins is Exposed and 4 need caution. 1 has a note; the other 7 have none. Your coins form 1 group an observer could link. 11 coins aren't linked to any other.", the sentence on how many coins have their public key visible and their total, and the balance-by-level bar (Exposed <1%, Caution 3%, Note 6%, No notes 91%). Then What you can do, numbered: 1 Exposed "Never spend group A with your unlinked non-KYC coin", saying only "Group A links non-KYC coins to a coin known to a KYC source and already spent. An observer who knows a KYC coin is yours can tie the others to you as well.", with the coin "Invoice 42 — design work #nokyc" as a button and its Why? · What you can do opened; 2 Exposed "Never spend your unlinked KYC coin with your unlinked non-KYC coin" with its two coins; 3 Caution "Keep the dust frozen"; 4 Caution "Your change is always the last output in Savings" — "In all 5 of this wallet's spends with change" — with "Fingerprint: Savings"; 5 Note "Don't spend separated groups close together" with its pair: Group A and the coin at bc1q… spent 2 blocks apart, 3 times within 6 blocks. Then Who knows what: "All sources together" ("If all your sources shared their data.") and one row per source — exchange-a, exchange-b and Source not named — with the coins, amount, share of your balance, tagged dates and Show coins, and the line "A coin can be linked to more than one source." Then Evidence — coins an observer could link: the Group A card (a change coin and "Meetup again #nokyc", tagged KYC + non-KYC, the line "linked: change of 2 payments, then spent together with its change (7249…551a)", Show all 3 transactions, and "Advice: ↑ 1 · ↑ 5") and the Not linked card (five of its eleven coins, Show 6 more coins, "Advice: ↑ 1 · ↑ 2 · ↑ 3 · ↑ 5"); each coin's dot carries only its origin letter, its level a chip. Last, Evidence — your wallets' fingerprint: Savings (its spends span Sep 2020; its six traits: change last 5 of 5, Version 2, no locktime, every input final, RBF on, sorted (BIP69); Advice: ↑ 4) and Spending (one spend, Sep 2020; its three traits)](../images/privacy-tab.png)
 
 **Summary**
 
@@ -30,11 +30,11 @@ how the payments you made were spent next (see [Settings → Privacy](settings.m
   each share. With **Hide amounts** on, the bar **counts coins** instead (*Your coins by level —
   counted, not weighed*), so it reveals nothing about amounts.
 
-The tab reads top to bottom: the **summary**, then **what you can do**, then the **evidence**
-behind it — the coins an observer could link and your wallets' fingerprint — and last your
-Lightning node. **Each finding is said once**, in *What you can do*; the evidence cards hold the
-facts (coins, the links between them, traits) and end with **Advice: ↑ 1 · ↑ 5**, buttons that
-take you to those items.
+The tab reads top to bottom: the **summary**, then **what you can do**, then **who knows
+what**, then the **evidence** behind it — the coins an observer could link and your wallets'
+fingerprint — and last your Lightning node. **Each finding is said once**, in *What you can
+do*; the evidence cards hold the facts (coins, the links between them, traits) and end with
+**Advice: ↑ 1 · ↑ 5**, buttons that take you to those items.
 
 **What you can do** — advice for your signing wallet (this app only watches), numbered, the most
 serious first. Each item has its level, a title, a sentence, the coins it is about (each a
@@ -64,6 +64,26 @@ you to that group's card. The first five show; **Show N more** opens the rest. W
 nothing to advise, the tab says so.
 
 ![Item 6 of What you can do, Caution "Don't spend separated groups close together": "Timing alone can link groups that share no transaction — here a group tied to a coin known to a KYC source and one of only non-KYC coins." and one line per pair — Note: Group A and the coin at bc1q… were spent close in time, 2 blocks apart (two transactions), 3 times within 6 blocks; Caution: Group B and the coin at bc1q… 1 block apart, "an observer who knows the KYC coins are yours could tie the non-KYC ones to you too" — with Why? · What you can do opened](../images/privacy-close-in-time.png)
+
+**Who knows what** — the KYC sources your coins can be linked to, and how much of your balance
+each of them can tie to you:
+
+- **All sources together** is the first row, worded as the worst case: *If all your sources
+  shared their data.* Each coin is counted once, even when several sources can link it.
+- Then **one row per source**, the largest amount first (ties by name), *Source not named*
+  (plain `#kyc` and a wallet's default) included. Each row shows how many coins it is linked to,
+  their amount, their share of your balance, and the dates of its first and last tagged
+  withdrawal or deposit. A source known only through a wallet's default has no dates. When a
+  coin is linked to more than one source, the rows add up to more than the total and a line
+  says *A coin can be linked to more than one source.*
+- **Show coins** opens [Coins](everyday-use.md#coins) filtered to *Linked to that source*
+  (and clears the other Coins filters); *All sources together* opens the existing *Linked to
+  KYC* filter. A source linked only to coins you have already spent keeps its row at the end,
+  by name, marked *no coins left*, with its dates and no *Show coins*.
+- With **Hide amounts** on, the section has no amounts or shares and sorts the rows by name, so
+  the order gives nothing away; the counts, dates and *Show coins* stay. With no KYC origin at
+  all in your labels or wallets' defaults, the section is one sentence on how to tag a coin or
+  a payment you made (a deposit). Many sources fold behind **Show N more sources**.
 
 **Evidence — coins an observer could link**
 
@@ -165,9 +185,10 @@ the transaction in Activity, *spent together to open a Lightning channel*) and *
 of a public channel's funding apart*. Without a node the section isn't shown.
 
 **With Hide amounts on**, amounts and labels are masked and the value bars disappear; each coin
-still shows its address and origin dot, and the summary bar counts coins.
+still shows its address and origin dot, and the summary bar counts coins. *Who knows what* shows
+no amounts or shares and sorts its rows by name; its counts and dates stay.
 
-![The same tab with Hide amounts on: amounts and labels masked (in the advice's coin buttons too), no value bars; each coin still shows its origin dot and short address, and the bar reads "Your coins by level (counted, not weighed — amounts are hidden)": Exposed 1 coin, Caution 4 coins, Note 1 coin, No notes 7 coins; the fingerprint cards unchanged — they show counts and months, not amounts](../images/privacy-tab-hidden.png)
+![The same tab with Hide amounts on: amounts and labels masked (in the advice's coin buttons too), no value bars; Who knows what shows no amounts or shares and sorts its rows by name; each coin still shows its origin dot and short address, and the bar reads "Your coins by level (counted, not weighed — amounts are hidden)": Exposed 1 coin, Caution 4 coins, Note 1 coin, No notes 7 coins; the fingerprint cards unchanged — they show counts and months, not amounts](../images/privacy-tab-hidden.png)
 
 The tab works its findings out when you open it, and again when your coins or labels change. If
 they can't be worked out, it says why above the page.

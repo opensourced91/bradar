@@ -90,7 +90,9 @@
     // Your coins' privacy (/api/privacy), shared by Coins and Privacy: computed by the server
     // on request, fetched only while one of the two tabs is shown.
     privacy: {
-      sources: [],         // the report's KYC source names (null = Source not named), by index
+      sources: [],         // the report's KYC source names linked to unspent coins (null = Source not named), by index
+      sourceInfo: [],      // aligned with `sources`: { source, first, last } — tagged withdrawal/deposit block times (D67 §4)
+      spentSources: [],    // sources linked only to spent coins: { source, first, last } (D67 §4)
       coins: null,         // Map "txid:vout" → the coin's notes, level, origin, linked coins, sources
       groups: [],          // the groups an observer could link, named ones first
       advice: [],          // what you can do, most serious first
