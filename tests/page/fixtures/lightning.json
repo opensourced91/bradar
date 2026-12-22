@@ -76,6 +76,7 @@
     "payments": 5
   },
   "last_contact": 1794870828,
+  "payments_inexact": false,
   "latest": [
     {
       "amount_msat": 8000000,

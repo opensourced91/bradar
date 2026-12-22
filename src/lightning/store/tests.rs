@@ -555,7 +555,8 @@ fn cln_progress(
     max_rows: u64,
     end_reached: bool,
 ) -> ClnProgress {
-    store_cln_payments(conn, NODE, rows, mark, max_rows, end_reached).unwrap()
+    let seen = rows.iter().map(|p| p.index).max().unwrap_or(0);
+    store_cln_payments(conn, NODE, rows, seen, mark, max_rows, end_reached).unwrap()
 }
 
 #[test]
@@ -819,6 +820,10 @@ fn cln_group_over_the_part_limit_is_a_tombstone_not_shown() {
     assert_eq!(progress(&conn, NODE, Kind::Payments).unwrap().count, 0);
     assert_eq!(summary(&conn, NODE).unwrap().payments, 0);
     assert!(
+        summary(&conn, NODE).unwrap().capped,
+        "the part cap shows capped"
+    );
+    assert!(
         list(&conn, NODE, &query(Filter::All, None, 50, true))
             .unwrap()
             .rows
@@ -870,8 +875,18 @@ fn cln_part_row_cap_tombstones_the_oldest_open_group() {
             None,
         ),
     ];
-    store_cln_payments_with_limits(&mut conn, NODE, &old_a, Mark::Newer, 100, false, 10, 3)
-        .unwrap();
+    store_cln_payments_with_limits(
+        &mut conn,
+        NODE,
+        &old_a,
+        None,
+        Mark::Newer,
+        100,
+        false,
+        10,
+        3,
+    )
+    .unwrap();
     let newer_b = vec![
         cln_part(
             3,
@@ -896,9 +911,18 @@ fn cln_part_row_cap_tombstones_the_oldest_open_group() {
             None,
         ),
     ];
-    let progress =
-        store_cln_payments_with_limits(&mut conn, NODE, &newer_b, Mark::Newer, 100, false, 10, 3)
-            .unwrap();
+    let progress = store_cln_payments_with_limits(
+        &mut conn,
+        NODE,
+        &newer_b,
+        None,
+        Mark::Newer,
+        100,
+        false,
+        10,
+        3,
+    )
+    .unwrap();
     assert_eq!((progress.count, progress.seen), (1, 4));
     let a: (String, i64) = conn
         .query_row(
@@ -929,6 +953,7 @@ fn cln_part_row_cap_tombstones_the_oldest_open_group() {
     assert_eq!(listed.rows.len(), 1);
     assert_eq!(listed.rows[0].cursor, format!("{}:p:3", t + 2));
     assert_eq!(summary(&conn, NODE).unwrap().payments, 1);
+    assert!(summary(&conn, NODE).unwrap().capped);
 }
 
 /// At the head cap the oldest succeeded or failed-sealed head is evicted whole; while no head
@@ -1069,6 +1094,171 @@ fn cln_head_cap_evicts_the_oldest_terminal_head_and_reports_full_when_none_can_b
 /// A Core Lightning open invoice a checked reread proves absent is stored `deleted_unknown`
 /// (never `canceled`), leaves `waiting` and `next_unfinished` at once, and shows in the history
 /// as a neutral deleted invoice at its creation time.
+/// Findings 1: a stored in-flight part that later turns failed must not stay pending when the
+/// group already keeps another failed part, and one failing while another succeeds must let
+/// the head compact.
+#[test]
+fn two_in_flight_parts_that_both_fail_or_one_succeeds_leave_no_pending_part() {
+    let (_p, mut conn) = open("both_fail");
+    let t = 1_700_000_000;
+    let a = cln_part(1, PaymentStatus::InFlight, 7, 1, 50, 0, t, None, None);
+    let b = cln_part(2, PaymentStatus::InFlight, 7, 1, 50, 0, t, None, None);
+    cln_progress(&mut conn, &[a.clone(), b.clone()], Mark::Newer, 1000, true);
+    let (mut fa, mut fb) = (a.clone(), b.clone());
+    fa.status = PaymentStatus::Failed;
+    fb.status = PaymentStatus::Failed;
+    cln_progress(&mut conn, &[fa, fb], Mark::Reread, 1000, true);
+    seal_cln_payments(&mut conn, NODE).unwrap();
+    let head: (String, i64) = conn
+        .query_row("SELECT status, compacted FROM ln_payments", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(head, ("failed".to_string(), 1));
+    assert_eq!(next_unfinished_cln_payments(&conn, NODE, 0).unwrap(), None);
+
+    let (_p2, mut conn) = open("one_fails");
+    cln_progress(&mut conn, &[a.clone(), b], Mark::Newer, 1000, true);
+    let (mut fa, mut sb) = (
+        a,
+        cln_part(
+            2,
+            PaymentStatus::Succeeded,
+            7,
+            1,
+            50,
+            1,
+            t,
+            Some(t + 9),
+            None,
+        ),
+    );
+    fa.status = PaymentStatus::Failed;
+    sb.status = PaymentStatus::Succeeded;
+    cln_progress(&mut conn, &[fa, sb], Mark::Reread, 1000, true);
+    seal_cln_payments(&mut conn, NODE).unwrap();
+    let head: (String, i64, i64, i64) = conn
+        .query_row(
+            "SELECT status, amount_msat, fee_msat, compacted FROM ln_payments",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(head, ("succeeded".into(), 50, 1, 1));
+    assert_eq!(count(&conn, "ln_payment_parts"), 0);
+    assert_eq!(next_unfinished_cln_payments(&conn, NODE, 0).unwrap(), None);
+}
+
+/// Finding 2 (D62's 2026-12-22 amendment): during catch-up a succeeded group compacts once a
+/// later page holds an entry created strictly after its earliest completion, so the part cap
+/// never hides honest succeeded payments on a long first catch-up; when the cap does tombstone
+/// a group the history is marked capped.
+#[test]
+fn catch_up_part_cap_does_not_hide_succeeded_payments() {
+    let (_p, mut conn) = open("catch_up");
+    let t = 1_700_000_000;
+    let mut idx = 0;
+    for g in 0..6u64 {
+        idx += 1;
+        let f = cln_part(
+            idx,
+            PaymentStatus::Failed,
+            100 + g,
+            1,
+            10,
+            0,
+            t + idx as i64,
+            None,
+            None,
+        );
+        idx += 1;
+        let s = cln_part(
+            idx,
+            PaymentStatus::Succeeded,
+            100 + g,
+            1,
+            10,
+            1,
+            t + idx as i64,
+            Some(t + idx as i64),
+            None,
+        );
+        store_cln_payments_with_limits(
+            &mut conn,
+            NODE,
+            &[f, s],
+            None,
+            Mark::Newer,
+            1000,
+            false,
+            4096,
+            6,
+        )
+        .unwrap();
+    }
+    store_cln_payments_with_limits(&mut conn, NODE, &[], None, Mark::Newer, 1000, true, 4096, 6)
+        .unwrap();
+    seal_cln_payments(&mut conn, NODE).unwrap();
+    let hidden: u64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ln_payments WHERE status = 'not_stored'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(hidden, 0);
+    assert!(!summary(&conn, NODE).unwrap().capped);
+    assert_eq!(count(&conn, "ln_payment_parts"), 0);
+    assert_eq!(progress(&conn, NODE, Kind::Payments).unwrap().count, 6);
+
+    // A group over the per-group cap still tombstones and marks the history capped.
+    let (_p2, mut conn) = open("part_cap_capped");
+    let rows: Vec<Payment> = (1..=4)
+        .map(|i| {
+            cln_part(
+                i,
+                PaymentStatus::InFlight,
+                100,
+                0,
+                10,
+                0,
+                t + i as i64,
+                None,
+                None,
+            )
+        })
+        .collect();
+    store_cln_payments_with_limits(
+        &mut conn,
+        NODE,
+        &rows[..2],
+        None,
+        Mark::Newer,
+        1000,
+        false,
+        2,
+        100,
+    )
+    .unwrap();
+    assert!(!summary(&conn, NODE).unwrap().capped);
+    store_cln_payments_with_limits(
+        &mut conn,
+        NODE,
+        &rows[2..],
+        None,
+        Mark::Newer,
+        1000,
+        false,
+        2,
+        100,
+    )
+    .unwrap();
+    assert!(
+        summary(&conn, NODE).unwrap().capped,
+        "the part cap shows capped"
+    );
+}
+
 /// The node purge (`bind_node` for another node, `forget` for removal or rescan) deletes
 /// `ln_payment_parts` and `ln_cln_payments_seen` with the other `ln_` rows (D62).
 #[test]

@@ -31,13 +31,18 @@
 //! **Core Lightning's contract (D62).** A CLN payment is several `listsendpays` attempts / MPP
 //! parts grouped by `(payment_hash, groupid)` into one head row; its open parts live in
 //! `ln_payment_parts` (see `crate::lightning::store::store_cln_payments`). Pages are forward
-//! only from the persisted `ln_cln_payments_seen` cursor. A group compacts only once the newer
+//! only from the persisted `ln_cln_payments_seen` cursor; a page's raw count and highest index
+//! (`PaymentPage`) still count and advance even when a backend skips an unamountable entry. A
+//! succeeded group compacts during catch-up once a newer page holds an entry created strictly
+//! after its earliest completion (D62's 2026-12-22 amendment), otherwise only once the newer
 //! pass reached a short page: a succeeded group sets `compacted = 1` and drops its parts, an
 //! all-failed group becomes `failed` with `sealed_upto` and ignores entries at or below it (a
-//! retry part above the watermark reopens it). An entry at or below the cursor whose group has
-//! no stored head is ignored, so a reread never resurrects an evicted payment. Invoices are
-//! read with `listinvoices` and each entry decoded in memory for its creation time and route
-//! hints; `cancel_absent` is never run for CLN — a checked reread proving an open invoice absent
+//! retry part above the watermark reopens it). A reread page compacts only when that page is
+//! itself short. An entry at or below the cursor whose group has no stored head is ignored, so a
+//! reread never resurrects an evicted payment. Invoices are read with `listinvoices` and each
+//! entry is decoded in memory for its creation time and route hints only when its index is not
+//! already remembered from `history.db` or a prior decode (seeded by `seed_invoice_metadata`);
+//! `cancel_absent` is never run for CLN — a checked reread proving an open invoice absent
 //! stores `deleted_unknown` (D62 choice 6), never `canceled`. LND's steps ② and ③ and
 //! cancellation stay exactly as they were.
 //!
@@ -143,6 +148,17 @@ pub struct PageRequest {
     pub offset: u64,
     pub max: u32,
     pub reversed: bool,
+}
+
+/// One page of payments as the node answered it: the checked rows the app keeps, the raw page
+/// size (including entries a backend skipped because it had no exact amount, D62 choice 4) and
+/// the highest raw index on the page (0 for an empty page). `raw_count` is how the sync knows
+/// a page was short even when an entry in it was skipped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaymentPage {
+    pub rows: Vec<Payment>,
+    pub raw_count: u32,
+    pub seen: u64,
 }
 
 /// How a node backend's history lists page and treat an invoice missing from a reread (D62).
@@ -345,11 +361,9 @@ fn is_bidi(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}')
 }
 
-/// Does `page` follow the paging contract (see the module notes) for `request`? Indexes
-/// unique, at most `request.max`, and all after the offset (forwards) or before it (reversed,
-/// offset > 0).
-pub fn check_page(request: PageRequest, page: &Batch) -> Result<(), String> {
-    let indexes = page.indexes();
+/// Does `indexes` follow the paging contract (see the module notes) for `request`? Unique, at
+/// most `request.max`, and all after the offset (forwards) or before it (reversed, offset > 0).
+fn check_indexes(request: PageRequest, indexes: &[u64], what: &str) -> Result<(), String> {
     let unique: HashSet<u64> = indexes.iter().copied().collect();
     let beyond = |i: &u64| {
         if request.reversed {
@@ -363,12 +377,40 @@ pub fn check_page(request: PageRequest, page: &Batch) -> Result<(), String> {
         || !indexes.iter().all(beyond)
     {
         return Err(format!(
-            "your node's {} list doesn't page the way this app reads it, so it isn't shown",
-            match page {
-                Batch::Payments(_) => "payment",
-                Batch::Invoices(_) => "invoice",
-            }
+            "your node's {what} list doesn't page the way this app reads it, so it isn't shown"
         ));
+    }
+    Ok(())
+}
+
+/// Does `page` follow the paging contract (see the module notes) for `request`? Indexes
+/// unique, at most `request.max`, and all after the offset (forwards) or before it (reversed,
+/// offset > 0).
+pub fn check_page(request: PageRequest, page: &Batch) -> Result<(), String> {
+    let indexes = page.indexes();
+    let what = match page {
+        Batch::Payments(_) => "payment",
+        Batch::Invoices(_) => "invoice",
+    };
+    check_indexes(request, &indexes, what)
+}
+
+/// Check a payment page with its raw count and highest index: the kept rows follow the paging
+/// contract, the raw page holds no more than asked, `seen` is a valid index no lower than any
+/// kept row and `raw_count` is at least the kept rows' count.
+fn check_payment_page(request: PageRequest, page: &PaymentPage) -> Result<(), String> {
+    let indexes: Vec<u64> = page.rows.iter().map(|p| p.index).collect();
+    check_indexes(request, &indexes, "payment")?;
+    if (page.raw_count as usize) > request.max as usize
+        || (page.raw_count as usize) < indexes.len()
+        || page.seen > MAX_INDEX
+        || (page.raw_count > 0 && page.seen <= request.offset)
+        || page.rows.iter().any(|p| p.index > page.seen)
+    {
+        return Err(
+            "your node's payment list doesn't page the way this app reads it, so it isn't shown"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -450,6 +492,9 @@ pub struct SyncState {
     reread_after: [u64; 2],
     /// Rows kept per kind: [`MAX_ROWS`] (tests use fewer).
     max_rows: u64,
+    /// The backend was given the stored invoice metadata for this task (D62; a new node's
+    /// purge or a task restart seeds it again).
+    invoice_metadata_seeded: bool,
 }
 
 impl Default for SyncState {
@@ -458,6 +503,7 @@ impl Default for SyncState {
             page_size: [PAGE_MAX; 2],
             reread_after: [0; 2],
             max_rows: MAX_ROWS,
+            invoice_metadata_seeded: false,
         }
     }
 }
@@ -470,6 +516,7 @@ impl SyncState {
             page_size: [page; 2],
             reread_after: [0; 2],
             max_rows,
+            invoice_metadata_seeded: false,
         }
     }
 }
@@ -496,6 +543,31 @@ fn not_allowed(allowed: Allowed, kind: Kind) -> String {
         allowed.call_label(call),
         kind.name()
     )
+}
+
+/// Ask for one payment page with the backend's raw-page metadata, at the kind's current size,
+/// halved while the answer is too large, and check it against the paging contract (including
+/// the raw count and highest index a backend reports after skipping an unamountable entry).
+async fn fetch_payment_page<N: LightningNode>(
+    node: &N,
+    offset: u64,
+    size: &mut u32,
+) -> Result<(PageRequest, PaymentPage), NodeError> {
+    loop {
+        let request = PageRequest {
+            offset,
+            max: *size,
+            reversed: false,
+        };
+        match node.payments_page(request).await {
+            Err(NodeError::TooLarge(_)) if *size > PAGE_MIN => *size = (*size / 2).max(PAGE_MIN),
+            Err(e) => return Err(e),
+            Ok(page) => {
+                check_payment_page(request, &page).map_err(NodeError::Invalid)?;
+                return Ok((request, page));
+            }
+        }
+    }
 }
 
 /// Ask for one page — the [`PageRequest`] at the kind's current size, halved while the node's
@@ -549,9 +621,12 @@ impl From<DbStop> for Stop {
 
 /// One kind's round for Core Lightning payments (D62 choice 5): the forward newer pass from
 /// the persisted `ln_cln_payments_seen` cursor (a fresh node starts at 0), then the unfinished
-/// reread over open groups and their pending parts. Compaction and sealing happen only after
-/// the newer pass reached a forward page shorter than asked, which proves every part up to the
-/// end of the node's list has been seen. The cursor never moves backwards, and the pages are
+/// reread over open groups and their pending parts. A succeeded group is also compacted during
+/// catch-up once a page holds an entry created strictly after its earliest completion (D62's
+/// 2026-12-22 amendment); otherwise compaction and sealing happen only after the newer pass
+/// reached a forward page shorter than asked. A reread page compacts only when it is itself
+/// short, so it cannot compact a fresh MPP group on part of its parts. The cursor never moves
+/// backwards, advancing over skipped entries' raw highest index too, and the pages are
 /// inclusive on CLN's side (`offset + 1`), never reversed.
 async fn sync_grouped_payments<N: LightningNode>(
     node: &N,
@@ -571,23 +646,16 @@ async fn sync_grouped_payments<N: LightningNode>(
     let mut at_end = false;
     while budget > 0 {
         budget -= 1;
-        let (request, batch) = fetch_page(
-            node,
-            Kind::Payments,
-            cursor,
-            false,
-            &mut state.page_size[slot],
-        )
-        .await?;
-        let full = batch.indexes().len() == request.max as usize;
-        let parts = match batch {
-            Batch::Payments(parts) => parts,
-            Batch::Invoices(_) => Vec::new(),
-        };
+        let (request, page) = fetch_payment_page(node, cursor, &mut state.page_size[slot]).await?;
+        let full = page.raw_count as usize == request.max as usize;
+        let parts = page.rows;
+        let seen = page.seen;
         let key = key.clone();
         let end = !full;
         let stored = db
-            .run(move |c| store::store_cln_payments(c, &key, &parts, store::Mark::Newer, cap, end))
+            .run(move |c| {
+                store::store_cln_payments(c, &key, &parts, seen, store::Mark::Newer, cap, end)
+            })
             .await?;
         cursor = stored.seen;
         if !full {
@@ -611,22 +679,23 @@ async fn sync_grouped_payments<N: LightningNode>(
             state.reread_after[slot] = 0;
             break;
         };
-        let (_, batch) = fetch_page(
-            node,
-            Kind::Payments,
-            next - 1,
-            false,
-            &mut state.page_size[slot],
-        )
-        .await?;
-        let last = batch.indexes().iter().copied().max().unwrap_or(next);
-        let parts = match batch {
-            Batch::Payments(parts) => parts,
-            Batch::Invoices(_) => Vec::new(),
-        };
+        let (request, page) =
+            fetch_payment_page(node, next - 1, &mut state.page_size[slot]).await?;
+        let full = page.raw_count as usize == request.max as usize;
+        let parts = page.rows;
+        let last = parts
+            .iter()
+            .map(|p| p.index)
+            .max()
+            .unwrap_or(next)
+            .max(page.seen)
+            .max(next);
+        let seen = page.seen;
         let key = key.clone();
+        let end = at_end && !full;
         db.run(move |c| {
-            store::store_cln_payments(c, &key, &parts, store::Mark::Reread, cap, at_end).map(|_| ())
+            store::store_cln_payments(c, &key, &parts, seen, store::Mark::Reread, cap, end)
+                .map(|_| ())
         })
         .await?;
         state.reread_after[slot] = last;
@@ -807,12 +876,29 @@ pub async fn sync<N: LightningNode>(
     };
     // Rows of another node (a different pubkey behind the configured address) go first.
     let key = pubkey.to_string();
-    match db.run(move |c| store::bind_node(c, &key)).await {
-        Ok(_) => {}
+    let rows_purged = match db.run(move |c| store::bind_node(c, &key)).await {
+        Ok(deleted) => deleted > 0,
         Err(DbStop::Stale) => return Ok(synced),
         Err(DbStop::Failed(e)) => {
             synced.unavailable.push(failed(e));
             return Ok(synced);
+        }
+    };
+    // A backend may remember stored invoice metadata (creation time and route hints) so it
+    // does not decode those invoices again. Seed it once for this task (and again after a
+    // purge of another node's rows); the read is bounded by MAX_ROWS. LND needs none.
+    if node.caches_invoice_metadata() && (!state.invoice_metadata_seeded || rows_purged) {
+        let key = pubkey.to_string();
+        match db.run(move |c| store::invoice_metadata(c, &key)).await {
+            Ok(rows) => {
+                node.seed_invoice_metadata(&rows);
+                state.invoice_metadata_seeded = true;
+            }
+            Err(DbStop::Stale) => return Ok(synced),
+            Err(DbStop::Failed(e)) => {
+                synced.unavailable.push(failed(e));
+                return Ok(synced);
+            }
         }
     }
     for kind in kinds {

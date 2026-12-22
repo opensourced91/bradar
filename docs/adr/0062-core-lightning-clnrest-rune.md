@@ -524,16 +524,19 @@ because that was the next version when it was written). `ln_payments` gains `gro
 unsigned 64-bit id as decimal text), `compacted` and `sealed_upto`, `ln_payment_parts` holds an
 open group's parts keyed `(node_pubkey, payment_hash, groupid, idx)`, and `idx_ln_payments_hash`
 becomes `(node_pubkey, payment_hash, groupid)`; LND rows keep `groupid` NULL, `compacted` 0 and
-`sealed_upto` NULL, and every existing LND test name and behaviour is unchanged. `Cln::payments`
-reads `listsendpays` forward-only (inclusive `start = offset + 1`) and maps D62 §3/§5 statuses;
-`Cln::invoices` reads `listinvoices` and decodes every entry once in memory for creation time
-and route hints, bounded by `MAX_INVOICE_TEXT_BYTES` (64 KiB). That is one small decode request
-per invoice on each fetched page (page ≤ 500 entries): an ordinary node with 1–10 invoices a day
-decodes new invoices once and re-decodes the few open invoices on their reread page each minute
-(typically 1–5 requests a minute, ~1,440–7,200 a day, a few MB a day), while an old open invoice
-followed by 500 later invoices puts 500 decodes on each minute's reread, and the first
-catch-up decodes at most 100,000 invoices once. A raw `sendonion` entry without an exact amount
-or fee refuses its page as unavailable, never zero; an any-amount invoice stores 0.
+`sealed_upto` NULL, and every existing LND test name and behaviour is unchanged. `Cln::payments` reads `listsendpays`
+forward-only (inclusive `start = offset + 1`) and maps D62 §3/§5 statuses; an entry without an
+exact amount or fee (raw `sendonion`) is skipped, never zero, and the raw page size and highest
+index still advance the cursor and decide short pages. `Cln::invoices` reads `listinvoices` and
+decodes an entry for creation time and route hints (bounded by `MAX_INVOICE_TEXT_BYTES` = 64 KiB)
+only when its created index is not already remembered: the client keeps a map of at most
+`MAX_INVOICE_CACHE` (100,000) entries `index → (created, route_hints)`, seeded once per task from
+stored `ln_invoices` rows and filled on first decode. The encode string is dropped after its
+call. A reread of stored invoices therefore issues no `decode` request at all; the worst case is
+5 pages × 500 = 2,500 `decode` requests in a catch-up round for genuinely new invoices (one per
+new invoice, bounded by the 5-page catch-up budget and never repeated), and the first 100,000
+invoices decode once. An ordinary node with 1–10 invoices a day decodes 1–10 requests a day
+(≈ 1–2.5 KB each, a few KB a day).
 
 `ln_cln_payments_seen` is the persisted high-water cursor (0 for a fresh node, purged with the
 other `ln_` keys and `ln_payment_parts`). An entry at or below it with no stored head is
@@ -551,4 +554,31 @@ reported full. Forward catch-up continues past the cap to a short page, so the n
 remain. An open invoice a checked reread proves absent is stored `deleted_unknown` — never
 `canceled` — leaves `waiting` and `next_unfinished`, and is listed in Activity (the `All`
 filter) at its creation time as `kind: "invoice"`, `status: "deleted_unknown"`; the page shows
-*Deleted on the node · final state unknown*, neutral and unsigned.
+*Deleted on the node · final state unknown*, with its own neutral note icon, muted and unsigned.
+
+**2026-12-22 — early compaction during catch-up; skipped sendonion entries; decode cost bounded.**
+Choices 5–6's short-page compaction rule is relaxed for one case: while the newer pass is
+catching up, a succeeded group with no pending part left compacts as soon as a fetched page holds
+an entry created strictly after the group's earliest `completed_at` (`settled`). xpay creates
+every part before one can complete and Lightning releases the preimage only when every part has
+arrived
+([`xpay.c`](https://github.com/ElementsProject/lightning/blob/v26.06.10/plugins/xpay/xpay.c#L462-L490)),
+and created indexes follow creation time, so that entry proves every part of the group was read;
+the capture is what lets a long first catch-up finish succeeded groups instead of filling
+`ln_payment_parts`. The short-page rule still governs an all-failed group's seal and every reread:
+a reread page compacts only when that page itself is short, so a full reread page that reaches
+entries created after the newer pass cannot compact a fresh MPP group on only some of its parts.
+The per-group and part-row caps remain a last resort; a part-cap tombstone marks the history
+capped. A raw `sendonion` entry without `amount_msat` (or without `amount_sent_msat` for an exact
+fee) is skipped instead of refusing its page, never stored as a zero or partial amount; reading
+continues past it, the raw page size and highest created index still decide short pages and
+advance the cursor, and the page shows one line: *some payments have no exact amount and aren't
+listed* (Choice 4's explain, don't drop). Invoices already stored with a creation time (or
+decoded in this task) are remembered by created index with their route-hint count in a cache of
+at most `MAX_INVOICE_CACHE` = 100,000 entries, seeded once per task from `history.db` and dropped
+with the task, so `decode` runs only for invoices not already stored. A steady-state reread of
+stored invoices therefore costs one `listinvoices` page and no `decode` requests; the worst case
+is 5 pages × 500 = 2,500 `decode` requests in a catch-up round for genuinely new invoices (one
+per new invoice, bounded by the 5-page catch-up budget and restarted only for entries created
+between passes, never repeated for stored rows). An ordinary node with 1–10 invoices a day
+decodes 1–10 requests a day (each ≤ 64 KiB string and a few KB response).

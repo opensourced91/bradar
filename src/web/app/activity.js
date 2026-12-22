@@ -500,6 +500,9 @@
     } else {
       let html = "";
       if (lnShown && tx.lnMissing.length) html += lnMissingHTML(tx.lnMissing);
+      if (lnShown && S.ln.view?.payments_inexact) {
+        html += `<p class="note">In this history, some payments have no exact amount and aren't listed.</p>`;
+      }
       // Pending: your unconfirmed transactions, and your invoices waiting to be paid.
       const waiting = lnShown ? tx.waiting : [];
       const pendingRows = tx.pending.map(p => row({ ...p, pendingRow: true })).concat(waiting.map(waitingRowHTML));

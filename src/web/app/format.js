@@ -420,6 +420,7 @@
     in: `<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M12 4 4 12M4 5.5V12h6.5"/></svg>`,
     out: `<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 12 12 4M5.5 4H12v6.5"/></svg>`,
     self: `<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6h9l-2.5-2.5M13 10H4l2.5 2.5"/></svg>`,
+    note: `<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 2.5h8v11l-2-1.2-2 1.2-2-1.2-2 1.2z"/><path d="M6 5.5h4M6 8h4"/></svg>`,
   };
   const COINBASE_PREV = "0".repeat(64);
 

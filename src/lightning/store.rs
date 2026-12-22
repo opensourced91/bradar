@@ -8,9 +8,15 @@
 //! into one `ln_payments` head per payment and keeps the live parts in `ln_payment_parts` while
 //! the group is open. The internal `not_stored` status marks a tombstone head (a group wider than
 //! [`CLN_PARTS_PER_GROUP`] or tombstoned at [`CLN_MAX_PART_ROWS`]): it is filtered out of every
-//! list, count and summary, and ignores later parts. [`CLN_PAYMENTS_SEEN_KEY`] is the persisted
-//! high-water cursor; entries at or below it with no stored head are never resurrected. Grouping
-//! and compaction recompute only touched heads; LND rows keep `groupid` NULL and never use parts.
+//! list, count and summary, ignores later parts, and a part-cap tombstone marks the history
+//! capped. [`CLN_PAYMENTS_SEEN_KEY`] is the persisted high-water cursor; entries at or below it
+//! with no stored head are never resurrected, and a skipped unamountable entry still advances it
+//! through the node's raw page index. A stored in-flight part that turns failed while another
+//! failed part is kept is deleted (failed parts add nothing, so it cannot stay pending). During
+//! catch-up a succeeded group compacts once a fetched page holds an entry created strictly after
+//! its earliest completion (D62's 2026-12-22 amendment); otherwise compaction waits for the end
+//! of the node's list. Grouping and compaction recompute only touched heads; LND rows keep
+//! `groupid` NULL and never use parts.
 //!
 //! **One node at a time.** Rows are keyed `(node_pubkey, index)` and the `meta` key
 //! [`NODE_KEY`] names the node they belong to — the pubkey the sync last saw. A sync
@@ -33,7 +39,8 @@
 //! feed carries it as its Lightning part (`crate::wallet::feed`, D58).
 
 use crate::lightning::history::{
-    Batch, HistorySummary, InvoiceStatus, Kind, MAX_INDEX, MAX_MSAT, Payment, PaymentStatus,
+    Batch, HistorySummary, InvoiceStatus, Kind, MAX_INDEX, MAX_MSAT, MAX_ROWS, Payment,
+    PaymentStatus,
 };
 use crate::wallet::transactions::BadRequest;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -624,17 +631,22 @@ fn compact_group_if_final(
     Ok(())
 }
 
-/// Store one page of Core Lightning payment parts (D62 choice 5): group by `(payment_hash,
-/// groupid)` into one head per payment, cap live parts and failed parts, compact final groups
-/// when `end_reached` proves the newer pass reached the end of the node's list, evict the
-/// oldest succeeded or failed-sealed head at the head cap, and advance `ln_cln_payments_seen`
-/// to the page's highest index in the same transaction. An entry at or below the cursor whose
-/// group has no head is ignored; a compacted head ignores later entries except a retry above a
-/// failed seal's watermark.
+/// Store one page of Core Lightning payment parts (D62 choice 5, with the 2026-12-22
+/// amendment): group by `(payment_hash, groupid)` into one head per payment, cap live parts
+/// and failed parts, compact succeeded groups during catch-up when a newer page holds an entry
+/// created after their earliest completion, compact final groups when `end_reached` proves the
+/// newer pass reached the end of the node's list, evict the oldest succeeded or failed-sealed
+/// head at the head cap, and advance `ln_cln_payments_seen` to the higher of the page's kept
+/// rows and the node's raw highest page index `seen` (covering entries a backend skipped) in
+/// the same transaction. An entry at or below the cursor whose group has no head is ignored; a
+/// compacted head ignores later entries except a retry above a failed seal's watermark. A
+/// stored in-flight part that turns failed while another failed part is kept is deleted; a
+/// part-cap tombstone marks the history capped.
 pub fn store_cln_payments(
     conn: &mut Connection,
     pubkey: &str,
     rows: &[Payment],
+    seen: u64,
     mark: Mark,
     max_rows: u64,
     end_reached: bool,
@@ -643,6 +655,7 @@ pub fn store_cln_payments(
         conn,
         pubkey,
         rows,
+        Some(seen),
         mark,
         max_rows,
         end_reached,
@@ -651,12 +664,14 @@ pub fn store_cln_payments(
     )
 }
 
-/// [`store_cln_payments`] with shrunken caps for tests.
+/// [`store_cln_payments`] with shrunken caps for tests (`page_seen`: the node's raw highest
+/// page index including skipped entries; `None` uses the rows' highest index).
 #[allow(clippy::too_many_arguments)]
 fn store_cln_payments_with_limits(
     conn: &mut Connection,
     pubkey: &str,
     rows: &[Payment],
+    page_seen: Option<u64>,
     mark: Mark,
     max_rows: u64,
     end_reached: bool,
@@ -665,12 +680,15 @@ fn store_cln_payments_with_limits(
 ) -> Result<ClnProgress, Box<dyn Error>> {
     let sql = conn.transaction()?;
     let seen_before = cln_payments_seen(&sql, pubkey)?;
-    let page_max = rows.iter().map(|p| p.index).max().unwrap_or(0);
+    let page_max = page_seen
+        .unwrap_or(0)
+        .max(rows.iter().map(|p| p.index).max().unwrap_or(0));
     let new_seen = seen_before.max(page_max);
     let mut touched: Vec<(String, String)> = Vec::new();
     let mut tombstoned: Vec<(String, String)> = Vec::new();
     let mut created_heads: Vec<u64> = Vec::new();
     let mut rejected: Option<u64> = None;
+    let mut part_cap_tombstoned = false;
 
     for p in rows {
         let Some(groupid) = p.groupid else {
@@ -730,8 +748,29 @@ fn store_cln_payments_with_limits(
                     |r| r.get(0),
                 )
                 .optional()?;
-            if failed.is_some_and(|idx| idx != p.index) {
-                continue; // at most one failed part: later failed attempts are not stored
+            if let Some(other) = failed
+                && other != p.index
+            {
+                // A stored in-flight part can turn failed while another failed part is kept:
+                // failed parts add no amount or fee, so delete its row (never leave it pending)
+                // and recompute the touched group. A fresh later failed attempt is just ignored.
+                let stored: Option<String> = sql
+                    .query_row(
+                        "SELECT status FROM ln_payment_parts WHERE node_pubkey = ?1 \
+                           AND payment_hash = ?2 AND groupid = ?3 AND idx = ?4",
+                        params![pubkey, &p.hash, &g, p.index],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if stored.as_deref() == Some("in_flight") {
+                    sql.execute(
+                        "DELETE FROM ln_payment_parts WHERE node_pubkey = ?1 \
+                           AND payment_hash = ?2 AND groupid = ?3 AND idx = ?4",
+                        params![pubkey, &p.hash, &g, p.index],
+                    )?;
+                    push_unique(&mut touched, pair.clone());
+                }
+                continue;
             }
         }
         let exists: bool = sql.query_row(
@@ -750,6 +789,7 @@ fn store_cln_payments_with_limits(
                 )?;
                 if live_parts >= parts_per_group {
                     tombstone_pair(&sql, pubkey, &pair, &mut touched, &mut tombstoned)?;
+                    part_cap_tombstoned = true;
                     continue;
                 }
             }
@@ -771,6 +811,7 @@ fn store_cln_payments_with_limits(
                     .optional()?;
                 let Some(oldest) = oldest else { break };
                 tombstone_pair(&sql, pubkey, &oldest, &mut touched, &mut tombstoned)?;
+                part_cap_tombstoned = true;
                 if oldest == pair {
                     current_tombstoned = true;
                     break;
@@ -791,6 +832,7 @@ fn store_cln_payments_with_limits(
                 } else {
                     tombstone_pair(&sql, pubkey, &pair, &mut touched, &mut tombstoned)?;
                 }
+                part_cap_tombstoned = true;
                 rejected.get_or_insert(p.index);
                 continue;
             }
@@ -804,6 +846,30 @@ fn store_cln_payments_with_limits(
             && !head.compacted
         {
             recompute_head(&sql, pubkey, &pair.0, &pair.1, &head)?;
+        }
+    }
+    // During catch-up a newer page holding an entry created strictly after a succeeded group's
+    // earliest completion proves all its parts were read: xpay creates every part before one
+    // completes and releases the preimage only when every part arrived (D62's 2026-12-22
+    // amendment). Compact those groups now so a long first catch-up does not fill the part cap.
+    if mark == Mark::Newer
+        && let Some(max_created) = rows.iter().map(|p| p.created).max()
+    {
+        let heads: Vec<(String, String)> = {
+            let mut stmt = sql.prepare(
+                "SELECT p.payment_hash, p.groupid FROM ln_payments p \
+                 WHERE p.node_pubkey = ?1 AND p.groupid IS NOT NULL \
+                   AND p.status = 'succeeded' AND p.compacted = 0 \
+                   AND p.settled IS NOT NULL AND p.settled < ?2 \
+                   AND NOT EXISTS (SELECT 1 FROM ln_payment_parts x \
+                     WHERE x.node_pubkey = p.node_pubkey AND x.payment_hash = p.payment_hash \
+                       AND x.groupid = p.groupid AND x.status = 'in_flight')",
+            )?;
+            stmt.query_map(params![pubkey, max_created], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?
+        };
+        for (hash, groupid) in heads {
+            compact_group_if_final(&sql, pubkey, &hash, &groupid, new_seen)?;
         }
     }
     if end_reached {
@@ -896,7 +962,7 @@ fn store_cln_payments_with_limits(
             }
         );
     }
-    if capped || rejected.is_some() {
+    if capped || rejected.is_some() || part_cap_tombstoned {
         set_meta(&sql, &older_key(Kind::Payments), "capped")?;
     }
     let count: u64 = sql.query_row(
@@ -1145,6 +1211,26 @@ pub fn invoice_hints(conn: &Connection, pubkey: &str) -> Result<InvoiceHints, Bo
         latest,
         unchecked,
     })
+}
+
+/// One stored invoice's remembered metadata: `(index, created, route_hints)`.
+type InvoiceMeta = (u64, i64, u32);
+
+/// The stored invoice metadata a Core Lightning client may remember so it decodes only new or
+/// changed invoices (D62): `(index, created, route_hints)` for node `pubkey`, at most
+/// [`MAX_ROWS`] rows. An invoice stored before route hints existed (NULL) is left out.
+pub fn invoice_metadata(
+    conn: &Connection,
+    pubkey: &str,
+) -> Result<Vec<InvoiceMeta>, Box<dyn Error>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT idx, created, route_hints FROM ln_invoices \
+         WHERE node_pubkey = ?1 AND route_hints IS NOT NULL ORDER BY idx LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![pubkey, MAX_ROWS], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// How many rows are stored, and whether a kind stopped at the cap (`loading` is the sync's

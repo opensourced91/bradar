@@ -103,6 +103,9 @@ several parts is one row with the summed amount and fee:
 - **Routing income** — fees your node earns forwarding other people's payments.
 - **What you paid for**, for a payment you sent: the description is in the payee's invoice,
   which the app doesn't read; it shows the node the payment went to instead.
+- **Payments without an exact amount** — with Core Lightning, a raw `sendonion` entry has no
+  exact amount or fee, so it isn't listed; the page says *some payments have no exact amount
+  and aren't listed*.
 
 **The first time** the app copies your whole history, a page at a time:
 *Loading your history from your node… N payments and M invoices so far* — with many payments

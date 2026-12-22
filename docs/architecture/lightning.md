@@ -198,8 +198,12 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   exact `amount_msat` and `amount_sent_msat - amount_msat`, status (`complete` → succeeded,
   `failed` → failed, `pending`/unknown → in flight), `created_at`, `completed_at` and
   `destination` for complete parts. A raw `sendonion` entry without `amount_msat` (or
-  `amount_sent_msat`) refuses the page as unavailable, never stored as zero. `invoices` reads
-  `listinvoices` forwards the same way, then calls `decode` once per entry with its `bolt11` or
+  `amount_sent_msat`) is skipped, never zero or partial; `payments_page` reports the raw page
+  size and highest raw index (`PaymentPage`), so a page with a skipped entry still counts as
+  full and the cursor advances past it. `invoices` reads
+  `listinvoices` forwards the same way, then calls `decode` once per entry whose created index is
+  not already remembered (seeded from stored rows by `seed_invoice_metadata` and filled on first
+  decode, at most `MAX_INVOICE_CACHE` = 100,000 entries) with its `bolt11` or
   `bolt12` string (at most `MAX_INVOICE_TEXT_BYTES` = 64 KiB) in memory only: BOLT11 `created_at`
   and `routes`, BOLT12 `invoice_created_at` and `invoice_paths`; the encoded text and preimage are
   never retained. Status maps paid → settled (`paid_at`, `amount_received_msat`), unpaid → open,
@@ -341,31 +345,37 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
   heads. `groupid` is CLN's full unsigned 64-bit id stored as decimal text (so it is exact);
   LND rows keep `groupid` NULL, `compacted` 0 and `sealed_upto` NULL.
 - An open group keeps at most one failed part: later failed attempts are not stored and add no
-  amount or fee. `idx_ln_payments_hash` is `(node_pubkey, payment_hash, groupid)`, never hash
-  alone, so two hashes that reuse a small group id (legacy `sendpay` / `pay` use 0) stay two
-  payments.
+  amount or fee; a stored in-flight part that later turns failed while another failed part is
+  kept has its row deleted (never left pending, so the group can seal). `idx_ln_payments_hash`
+  is `(node_pubkey, payment_hash, groupid)`, never hash alone, so two hashes that reuse a small
+  group id (legacy `sendpay` / `pay` use 0) stay two payments.
 - The cursor is the highest created index ever processed, stored or not, written in the page's
-  transaction and advanced with `max(cursor, page highest)` — it never moves backwards. An entry
-  at or below the cursor whose group has no stored head is ignored, so a reread page cannot
-  resurrect an evicted group. The cursor and `ln_payment_parts` are purged with the node's other
-  `ln_` rows.
-- A group compacts only when final, with no pending part left, after the newer pass reached a
-  forward page shorter than asked (every part up to the end of the node's list was seen): a
-  succeeded group sets `compacted = 1` and deletes its parts; an all-failed group keeps status
-  `failed`, sets `sealed_upto = ln_cln_payments_seen` at the seal and deletes its parts. A
-  compacted succeeded group ignores later entries even above the cursor; a failed-sealed group
-  ignores entries at or below `sealed_upto`. A retry part above the watermark is accepted, the
-  head reopens as in flight or succeeded while keeping the old watermark (so folded indexes stay
-  ignored), and a later seal moves the watermark on. The reread set is the non-compacted heads
-  (in flight, or succeeded not yet compacted) and their pending part indexes, fetched forward from
-  `next - 1` for ≤ `REREAD_PAGES` pages rotating.
+  transaction and advanced with `max(cursor, page highest raw index)` — including entries a page
+  skipped for lack of an exact amount; it never moves backwards. An entry at or below the cursor
+  whose group has no stored head is ignored, so a reread page cannot resurrect an evicted group.
+  The cursor and `ln_payment_parts` are purged with the node's other `ln_` rows.
+- A group compacts when final with no pending part left. During catch-up a succeeded group
+  compacts as soon as a newer page holds an entry created strictly after its earliest completion
+  (`settled`)—xpay creates every part before one completes, so that proves all parts were read
+  (D62's 2026-12-22 amendment). Otherwise compaction and an all-failed group's seal happen only
+  after the newer pass reached a forward page shorter than asked; a reread page compacts only
+  when that page itself is short, so a full reread page reaching fresh entries cannot compact a
+  new MPP group on part of its parts. A succeeded group sets `compacted = 1` and deletes its
+  parts; an all-failed group keeps status `failed`, sets `sealed_upto = ln_cln_payments_seen` at
+  the seal and deletes its parts. A compacted succeeded group ignores later entries even above
+  the cursor; a failed-sealed group ignores entries at or below `sealed_upto`. A retry part above
+  the watermark is accepted, the head reopens as in flight or succeeded while keeping the old
+  watermark (so folded indexes stay ignored), and a later seal moves the watermark on. The reread
+  set is the non-compacted heads (in flight, or succeeded not yet compacted) and their pending
+  part indexes, fetched forward from `next - 1` for ≤ `REREAD_PAGES` pages rotating.
 - **Bounds** (`lightning/store.rs`, in [Limits and caps](security.md#limits-and-caps)):
   `CLN_PARTS_PER_GROUP = 4_096` live part rows per open group (pending and complete; one failed
   part separate). A wider group becomes a `not_stored` tombstone head (`compacted = 1`, no
   parts), never partial totals, and ignores later parts even above the cursor.
   `CLN_MAX_PART_ROWS = 100_000` rows across all open groups; at the cap the oldest open group is
   tombstoned and its parts deleted. A `not_stored` head is filtered out of every list, count and
-  summary and is never selected by `next_unfinished`. `MAX_ROWS` still bounds `ln_payments`: a new
+  summary and is never selected by `next_unfinished`; a part-cap tombstone marks the history
+  capped. `MAX_ROWS` still bounds `ln_payments`: a new
   CLN group beyond it evicts the oldest succeeded or failed-sealed head entire (succeeded heads
   with a pending part are not evicted); while no head can be evicted (only open or tombstoned
   heads) the new group is not stored and the round logs `history full` and marks the history
@@ -376,6 +386,12 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
   At an ordinary 1–10 payments a day, one head per payment is 365–3,650 rows a year, about
   0.25–2.5 MB a year (30 a day ~7.6 MB a year); a steady state with no new parts does no grouping
   or pruning work.
+- **Skipped raw sendonion entries (D62 choice 4, 2026-12-22 amendment).** An entry without
+  `amount_msat` or `amount_sent_msat` is skipped, never stored as zero or a partial amount;
+  reading continues past it, the raw page size and highest raw index still decide short pages and
+  advance the cursor past it (even when the whole page was skipped), and the view carries
+  `payments_inexact` so Activity and the Lightning tab show *In this history, some payments have
+  no exact amount and aren't listed.*
 - **Deleted invoices (D62 choice 6).** `cancel_absent` never runs for CLN: `delinvoice` can delete
   an unpaid, paid or expired invoice, so absence never proves cancellation. A checked reread page
   proving an `open` row absent marks it `deleted_unknown` (`store::deleted_absent`), never
@@ -383,20 +399,23 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
   it, and the stored settled rows stay. An invoice the node reports `expired` still maps to
   `canceled`. In Activity's history (`Filter::All`) a `deleted_unknown` invoice is listed at its
   creation time as `kind: "invoice"`, `status: "deleted_unknown"`, with the amount it asked and
-  its memo; the page shows *Deleted on the node · final state unknown*, neutral and unsigned,
-  never as canceled. The `Received` filter lists only settled invoices.
-- **Invoice decode cost.** `Cln::invoices` reads `listinvoices` forwards and calls `decode` once
-  per entry (BOLT11 `created_at` / `routes`; BOLT12 `invoice_created_at` / `invoice_paths`),
-  keeping only the creation time and hint count in memory; the encoded text is dropped after its
-  call and limited to `MAX_INVOICE_TEXT_BYTES` = 64 KiB before sending. A page is ≤ 500 invoices
-  (~125 KB of list JSON) plus up to 500 small decode requests on the same keep-alive connection
-  (each carries the invoice string, ordinarily 0.3–7 KB for BOLT11, and answers with ~1–4 KB).
-  An ordinary node with 1–10 invoices a day decodes each new invoice once and re-decodes the few
-  open invoices on their reread page about once a minute (typically 1–5 decode requests a minute,
-  ~1,440–7,200 a day, roughly 1–10 MB a day); an old open invoice followed by 500 later invoices
-  puts 500 decodes on each minute's reread (~720,000 a day). The first catch-up decodes at most
-  100,000 invoices once (≤ 5 pages of 500 a round, at the 2 s catch-up pace). `decode` needs the
-  rune's `decode` method (`Call::Invoices` requires both `listinvoices` and `decode`).
+  its memo; the page shows *Deleted on the node · final state unknown*, with its own neutral note
+  icon, muted and unsigned, never as canceled. The `Received` filter lists only settled invoices.
+- **Invoice decode cost.** `Cln::invoices` reads `listinvoices` forwards and calls `decode` only
+  for an entry whose created index is not yet remembered (BOLT11 `created_at` / `routes`; BOLT12
+  `invoice_created_at` / `invoice_paths`), keeping only the creation time and hint count in memory;
+  the encoded text is dropped after its call and limited to `MAX_INVOICE_TEXT_BYTES` = 64 KiB
+  before sending. Remembered metadata (index → created time, hint count) is seeded once per task
+  from `history.db` rows and filled on first decode, bounded by `MAX_INVOICE_CACHE` = 100,000
+  entries (~4 MB, dropped with the task). A steady-state reread of stored invoices costs one
+  `listinvoices` page (~125 KB for 500 entries) and no `decode` requests; the worst case is 5
+  pages × 500 = 2,500 `decode` requests in a catch-up round for genuinely new invoices (one per
+  new invoice, bounded by the 5-page catch-up budget and restarted only for entries created
+  between passes, never repeated for stored rows). Each carries an invoice string (ordinarily
+  0.3–7 KB for BOLT11) and answers with ~1–4 KB. An ordinary node with 1–10 invoices a day decodes
+  1–10 requests a day (~1–10 KB of requests, a few KB of answers). The first catch-up decodes at
+  most 100,000 invoices once (≤ 5 pages of 500 a round, at the 2 s catch-up pace). `decode`
+  needs the rune's `decode` method (`Call::Invoices` requires both `listinvoices` and `decode`).
 
 ### The store: one node at a time
 
