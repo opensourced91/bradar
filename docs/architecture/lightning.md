@@ -236,7 +236,13 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   backoff 15 s → 5 min, the last data kept; refused by the node → `refused`, retried after 10 min.
 - **The page** (`app.js`): `loadLightning()` at start, on `event: lightning`, after a
   reconnection and after a Lightning save; `lightningHTML` / `lightningCardHTML` /
-  `lnStatusModel` are pure. The Overview total is on-chain + `balance.local`.
+  `lnStatusModel` are pure and follow the view's `kind` for kind-specific words (`Macaroon
+  refused` for LND, `Rune refused` for Core Lightning). Settings → Node offers LND and Core
+  Lightning; the form and its summary follow that kind (LND's lndconnect link, macaroon steps and
+  `tls.cert`; Core Lightning's rune create command, rune field and `server.pem`). Missing calls
+  name the kind's own advice in Activity (`lncli bakemacaroon` or `lightning-cli createrune`),
+  and the unavailable on-chain wallet phrase is plain information, never a missing permission.
+  The Overview total is on-chain + `balance.local`.
 - **Lock** drops the session's `Lightning`: its generation moves on, queued history writes become
   stale and the poll task is aborted. The snapshot and its DB handle are freed once any step already
   inside its DB closure finishes; that one step may commit, but no later step starts.
@@ -473,7 +479,7 @@ this one. The Lightning tab keeps a *Payments* card that links there.
 
 ## Watching the node's wallet (D48)
 
-Settings → Wallets → *Watch the node's on-chain wallet* (shown once a Lightning node is set): a one-time, confirmed import.
+Settings → Wallets → *Watch the node's on-chain wallet* is shown once a Lightning node is set: for LND a one-time, confirmed import; for Core Lightning it reports that the node's on-chain wallet is unavailable (D62 §7) — no descriptor is guessed and nothing is imported.
 
 ```mermaid
 sequenceDiagram
@@ -482,7 +488,7 @@ sequenceDiagram
   participant L as node for the config's kind (over Tor)
   participant A as lightning::accounts
   P->>M: GET /api/lightning/accounts (the button)
-  M->>M: credential allows Accounts? (else {missing})
+  M->>M: credential allows Accounts? (else {missing}; Core Lightning always {missing: "unavailable on Core Lightning"})
   M->>L: GET /v2/wallet/accounts
   L-->>M: accounts (keys, types, paths, counts) — each value checked
   M->>A: propose(accounts, config, last_used from the store)
@@ -491,6 +497,7 @@ sequenceDiagram
   Note over M: the normal config save: validate, vault, engine restart
 ```
 
+- **Core Lightning: unavailable (D62 §7).** Core Lightning has no watch-only descriptor or xpub for its on-chain wallet, so `rune::check` never grants `Call::Accounts`. `GET /api/lightning/accounts` answers `{missing: "unavailable on Core Lightning", proposal: null}` without asking the node, and `GET /api/config` carries the same phrase in `missing` (which the page does not count as a missing call). The page shows it as plain information — no macaroon warning or command and no substitute or guessed descriptor. Independently configured wallets stay when the Lightning node is removed.
 - **One operation at a time.** `AppState::ln_accounts` has one permit. After the route acquires it,
   a spawned operation task owns it through the node read and the store-backed proposal; dropping
   the browser's handler only detaches that task's `JoinHandle`, so the permit is released when the

@@ -45,7 +45,8 @@ inline before anything happens.
   wrong passphrase: reload the dashboard from the address the terminal printed.
 - Edits are checked as at setup: at least one wallet, valid wildcard descriptors, gap limit
   1–1000, auto-lock 1–720 minutes, dust threshold 1–100,000 sats, a local proxy and a v3 onion
-  (for a Lightning node too, plus [its macaroon](#connect-your-lightning-node)). What the page
+  (for a Lightning node too, plus [its credential](#connect-your-lightning-node) — an LND
+  macaroon or a Core Lightning rune). What the page
   can check is said next to the Save button before the passphrase is asked; what the app
   refuses is said in the passphrase box, and nothing is saved.
 - The vault file is replaced atomically: even a crash mid-save leaves the previous one intact.
@@ -111,9 +112,18 @@ labels. Unnamed wallets are listed as *Wallet 1*, *Wallet 2*… by their place, 
 
 #### Watch the node's on-chain wallet
 
-Shown once a [Lightning node is connected](#connect-your-lightning-node). Your node keeps an
-on-chain wallet of its own: the coins it opens channels with and gets back when channels close.
-The app can watch it like any other wallet — you choose, once, and save.
+Shown once a [Lightning node is connected](#connect-your-lightning-node). With **LND**, your node
+keeps an on-chain wallet of its own: the coins it opens channels with and gets back when channels
+close. The app can watch it like any other wallet — you choose, once, and save.
+
+With **Core Lightning**, the node's on-chain wallet is **unavailable on Core Lightning**: Core
+Lightning has no watch-only descriptor or xpub for it, only addresses it already issued, so this
+app shows that plain reason in the section and does not ask for accounts or guess a descriptor.
+Nothing is imported or changed; your other wallets stay as they are.
+
+![Watch the node's on-chain wallet with a Core Lightning node: the plain note that the node's on-chain wallet is unavailable on Core Lightning, with no accounts, tickboxes, import button or macaroon command](../images/settings-wallets-cln.png)
+
+**With LND:**
 
 1. Under **Watch the node's on-chain wallet**, click **Read the node's accounts**. The app asks
    your node for its wallet's account keys (public keys only) — now, and only when you click.
@@ -151,9 +161,9 @@ Take new addresses for your node's wallet **from your node** (for example `lncli
 p2tr`): [Receive](everyday-use.md#receive) leaves the node's wallets out, because your node only sees payments
 to addresses it derived itself.
 
-A macaroon without `ListAccounts` keeps working for everything else; the button then says *Your
-macaroon doesn't allow ListAccounts* and shows the commands. Bake one with the eight calls
-([below](#connect-your-lightning-node)) and save it.
+With LND, a macaroon without `ListAccounts` keeps working for everything else; the button then
+says *Your macaroon doesn't allow ListAccounts* and shows the commands. Bake one with the eight
+calls ([below](#connect-your-lightning-node)) and save it.
 
 ### Settings → Node
 
@@ -166,28 +176,45 @@ its form (**Cancel** closes it with the stored values back in).
 **Electrum server.** The same fields as at [setup](getting-started.md#set-up-your-vault): Tor proxy, Electrum
 port, onion address and gap limit. **Save connection**, then your passphrase.
 
-**Lightning.** The summary line says what is stored: the connection's state, where your node
-is, how many of the eight reads its macaroon allows, and whether a certificate is pinned. The
-macaroon and the certificate themselves are never shown again — only kept, encrypted, in your
-vault. With no node yet, the three steps below are shown at once:
+**Lightning.** The summary line says what is stored and which node kind it is: the connection's
+state, where your node is, whether it has a macaroon (LND) or rune (Core Lightning), how many of
+the app's calls its credential allows, and whether a certificate is pinned. The credential and
+the certificate themselves are never shown again — only kept, encrypted, in your vault. A Core
+Lightning rune that lacks a read names the missing call and says to create a new rune; the
+on-chain wallet's *unavailable on Core Lightning* reason is not counted as a missing call. With
+no node yet, choose **Node software** — **LND** or **Core Lightning** — and the three steps below
+follow the choice:
 
-![Settings → Node without a Lightning node: the Electrum summary line with Change, then Lightning as three numbered steps — 1 Where your node is (lndconnect link with Fill in from the link, the amber warning that an lndconnect link from Umbrel carries the admin macaroon, Node onion address, REST port, TLS certificate behind a disclosure), 2 Bake a macaroon that can only read (an lncli / Umbrel switch, the command, Copy command), 3 Give the app the macaroon (Choose macaroon file… or paste its hex, Save Lightning node)](../images/settings-node-setup.png)
+![Settings → Node with a Core Lightning node connected: Electrum server summary and Change, then Lightning — "Connected · fakenodefa…kenode.onion:3010 · Core Lightning · rune set · 5 of 5 calls allowed · any certificate for this onion" with Change, and the danger area "Remove the Lightning node"](../images/settings-node-cln.png)
+
+![Settings → Node without a Lightning node: Node software set to LND, the Electrum summary line with Change, then Lightning as three numbered steps — 1 Where your node is (lndconnect link with Fill in from the link, the amber warning that an lndconnect link from Umbrel carries the admin macaroon, Node onion address, REST port, TLS certificate behind a disclosure), 2 Bake a macaroon that can only read (an lncli / Umbrel switch, the command, Copy command), 3 Give the app the macaroon (Choose macaroon file… or paste its hex, Save Lightning node)](../images/settings-node-setup.png)
+
+With **Core Lightning** chosen, the form shows its fields and rune command instead:
+
+![Settings → Node with Core Lightning chosen: 1 Where your node is (onion address, REST port, TLS certificate behind a disclosure labelled server.pem), 2 Create a rune that can only read (the lightning-cli createrune command and Copy command), 3 Give the app the rune (Rune field, Save Lightning node)](../images/settings-node-setup-cln.png)
 
 <a id="connect-your-lightning-node"></a>
 
 #### Connect your Lightning node
 
-You need LND with its **REST interface reachable as a Tor onion service** (on Umbrel and most
-node packages it is: the address ends in `.onion`, the port is usually `8080`). The app reaches
-it through the **Tor proxy** of the Electrum connection.
+You can connect one Lightning node at a time: **LND** with its **REST interface**, or **Core
+Lightning** with **clnrest** — each reachable as a **Tor onion service** (on Umbrel and most node
+packages it is: the address ends in `.onion`; LND's REST port is usually `8080`, clnrest's usually
+`3010`). The app reaches it through the **Tor proxy** of the Electrum connection. Choose **Node
+software** at the top of the Lightning form: **LND** or **Core Lightning**.
 
-1. **Where your node is.** Enter its **onion address** and **REST port** — or paste an
-   **lndconnect link** (`lndconnect://…`) and click **Fill in from the link**: the app takes the
-   address, the port and the certificate from it and clears the field at once.
-   Optionally open **TLS certificate** and paste the node's `tls.cert` (the whole
-   `-----BEGIN CERTIFICATE-----` block): the app then talks only to a node holding that exact
-   certificate. Without one, any certificate is accepted for this onion address — the onion
-   address itself already proves it is your node, and the connection is encrypted either way.
+1. **Where your node is.** Enter its **onion address** and **REST port**.
+   - For **LND**, you can instead paste an **lndconnect link** (`lndconnect://…`) and click
+     **Fill in from the link**: the app takes the address, the port and the certificate from it
+     and clears the field at once.
+   - Optionally open **TLS certificate** and paste the node's certificate (the whole
+     `-----BEGIN CERTIFICATE-----` block): LND's `tls.cert`, or Core Lightning's `server.pem`. The
+     app then talks only to a node holding that exact certificate. Without one, any certificate is
+     accepted for this onion address — the onion address itself already proves it is your node,
+     and the connection is encrypted either way.
+
+**LND — the macaroon steps**
+
 2. **Bake a macaroon that can only read.** A macaroon is a key to your node. This app accepts
    only one that allows exactly the eight reads it makes — the node's info, your channels,
    channels being opened or closed, closed channels, your channel balance, your payments, your
@@ -213,13 +240,34 @@ it through the **Tor proxy** of the Electrum connection.
    first; then the [Lightning](lightning.md#lightning) tab and the Overview card fill in within a few
    seconds — over Tor, the first answer can take longer.
 
+**Core Lightning — the rune steps**
+
+2. **Create a rune that can only read.** A rune is a key to your node. This app accepts only
+   one whose single restriction limits it to exactly the seven reads it makes — the node's info,
+   its channels and their balances, closed channels and their chain moves, payments, and invoices
+   and their decoding — and nothing that can spend, create an invoice or change the node. Core
+   Lightning **v25.09.3 or newer** is required (run the current patched release operationally).
+   On your node, run:
+
+   ```sh
+   lightning-cli createrune restrictions='[["method=getinfo","method=listpeerchannels","method=listclosedchannels","method=listchainmoves","method=listsendpays","method=listinvoices","method=decode"]]'
+   ```
+
+   The outer array is one restriction and the inner array is the methods allowed by it; separate
+   restrictions are ANDed and would allow nothing. The command prints the rune string and its
+   unique id. **Copy command** copies the one shown.
+3. **Give the app the rune:** paste the rune string (the base64 text) into **Rune**, then **Save
+   Lightning node** and your passphrase. The app checks the rune first; then the
+   [Lightning](lightning.md#lightning) tab and the Overview card fill in within a few seconds —
+   over Tor, the first answer can take longer.
+
 > [!WARNING]
 > **An lndconnect link from Umbrel carries your *admin* macaroon** — full control of your node,
 > including spending your Lightning funds. This app never uses it: it reads only the address,
 > port and certificate from the link, and the macaroon in it never leaves the page. **Never
 > share that link**, and don't keep it in a note, a chat or a screenshot.
 
-**What the macaroon check refuses** — with the reason, and the bake command above:
+**What the macaroon check refuses (LND)** — with the reason, and the bake command above:
 
 | Macaroon | Why it is refused |
 |---|---|
@@ -232,23 +280,40 @@ it through the **Tor proxy** of the Electrum connection.
 A macaroon with only **some** of the eight calls (and `GetInfo`) is accepted: what it doesn't
 allow simply isn't shown. Expiry and IP restrictions on the macaroon are fine.
 
-**Change or remove it.** **Change** opens the steps: to change the address or port, edit them
-and save — the stored macaroon and certificate are kept unless you enter new ones. To use a new
-macaroon or certificate, add it and save. **Changing to a different node (a different pubkey)
-deletes the old node's stored payments, invoices and channel transactions before the app
-rebuilds history from the new node; the new node cannot reconstruct the old node's history.**
-If that history matters, [back up the whole data folder with the app stopped](maintenance.md#backup-and-restore)
-**before saving the change**. Changing only the macaroon or certificate of the **same node (same
-pubkey)** keeps its history. **Remove Lightning node…**, in the danger area at the
-bottom of the section, asks *Remove your Lightning node from this app?* with the passphrase
-field and **Remove**: it deletes the address, macaroon and certificate from the vault, and the
-payments, invoices and channel transactions copied from that node from `history.db`; nothing
-changes on your node. Wallets you added with
-[Watch the node's on-chain wallet](#watch-the-nodes-on-chain-wallet) stay, with their
-descriptors, history and labels, and keep the **Lightning node** tag: [Receive](everyday-use.md#receive) still
-doesn't offer them, so take their addresses from your node (for example `lncli newaddress
-p2tr`). Remove them in Settings → Wallets if you want. To revoke this app's access on the
-node itself, delete its macaroon's root key there (`lncli deletemacaroonid`).
+**What the rune check refuses (Core Lightning)** — with the reason, and the create command above:
+
+| Rune | Why it is refused |
+|---|---|
+| The `readonly` shortcut | It allows almost every `list*` / `get*` method and `summary`, not just the seven reads. |
+| An unrestricted rune | It can call anything on your node. |
+| A prefix, contains, not-equal or mixed method rule | It could allow methods outside the seven reads. |
+| No unique id (`=<n>` first), or a non-numeric one | The rune can't be blacklisted on your node. |
+| One without `getinfo` | The app needs it to tell whether your node is reachable and in sync. |
+
+A rune with only **some** of the seven reads (and `getinfo`) is accepted: the missing reads are
+named on the page. Other valid restrictions — an expiry, a rate limit, a peer lock — are
+accepted, because restrictions are ANDed and can only narrow what a rune may do.
+
+**Change or remove it.** **Change** opens the form with the stored node's kind. To change the
+address or port, edit them and save — the stored credential and certificate are kept unless you
+enter new ones. To use a new credential or certificate, add it and save. To switch between LND and
+Core Lightning, choose the other **Node software** and enter that kind's credential: the old
+kind's credential and any pinned certificate are not carried across. **Changing to a different
+node (a different pubkey) deletes the old node's stored payments, invoices and channel
+transactions before the app rebuilds history from the new node; the new node cannot reconstruct
+the old node's history.** If that history matters, [back up the whole data folder with the app
+stopped](maintenance.md#backup-and-restore) **before saving the change**. Changing only the
+credential or certificate of the **same node (same pubkey)** keeps its history. **Remove
+Lightning node…**, in the danger area at the bottom of the section, asks *Remove your Lightning
+node from this app?* with the passphrase field and **Remove**: it deletes the address, the
+credential (macaroon or rune) and certificate from the vault, and the payments, invoices and
+channel transactions copied from that node from `history.db`; nothing changes on your node.
+Wallets you added with [Watch the node's on-chain wallet](#watch-the-nodes-on-chain-wallet) (an
+LND feature) stay, with their descriptors, history and labels, and keep the **Lightning node**
+tag: [Receive](everyday-use.md#receive) still doesn't offer them, so take their addresses from
+your node (for example `lncli newaddress p2tr`). Remove them in Settings → Wallets if you want.
+To revoke this app's access on the node itself, delete its macaroon's root key there (LND:
+`lncli deletemacaroonid`) or blacklist the rune on your node by its unique id (Core Lightning).
 
 ### Settings → Privacy
 

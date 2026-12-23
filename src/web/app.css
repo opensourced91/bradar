@@ -686,7 +686,8 @@ button.chip:hover { border-color: var(--btc); }
 .wrow-line { margin-top: .35rem; font-size: .86rem; }
 .wrow .actions { margin-top: .6rem; }
 .field { display: flex; flex-direction: column; gap: .3rem; margin: .8rem 0 0; }
-.field label { color: var(--muted); font-size: .82rem; }
+.field label, .field-label { color: var(--muted); font-size: .82rem; }
+.field .seg { align-self: flex-start; }
 .field.narrow { max-width: 26rem; }
 .field .field-hint { margin: 0; }
 .wrow .field select { align-self: flex-start; }
@@ -709,6 +710,7 @@ button.chip:hover { border-color: var(--btc); }
 .sum-state.t-live { color: var(--ok); }
 .sum-state.t-warn { color: var(--pending); }
 .summary .saved { flex-basis: 100%; }
+.summary .hint { flex-basis: 100%; margin: 0; }
 h4 { font-size: .92rem; font-weight: 600; margin: 1.4rem 0 .4rem; }
 /* the Lightning setup: three numbered steps */
 .steps { list-style: none; counter-reset: step; padding: 0; margin: 1rem 0 0; }

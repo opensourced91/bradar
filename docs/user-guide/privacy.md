@@ -300,7 +300,7 @@ that isn't yours, or that your node hasn't seen yet, shows a message instead.
 | **Encrypted at rest** | Settings are written only encrypted with your passphrase; the history and labels with a random key stored inside them. |
 | **Labels stay here** | Never sent anywhere. An export is encrypted unless you choose plain text, and the page warns you then. |
 | **Privacy notes stay here** | Worked out from your local history when you open a transaction, Coins or Privacy; never stored, never sent. The only questions they need — how the payments you made were spent next — go to your own server, about addresses it already sees ([Settings → Privacy](settings.md#settings--privacy)). |
-| **A Lightning key that can only read** | The app keeps only a macaroon for its eight reads; it refuses one that could spend, create invoices or read your on-chain addresses and coins (it reads only the wallet's account keys, when you ask to watch it). It stays in the vault and never goes back to the page. Channels and balances live in memory only; payments and invoices are stored encrypted in `history.db`, without the secrets that prove a payment (preimages) or the payment requests. |
+| **A Lightning key that can only read** | The app keeps only a macaroon for its eight LND reads, or a rune for its seven Core Lightning reads; it refuses one that could spend, create invoices or read your on-chain addresses and coins (with LND it reads only the wallet's account keys, when you ask to watch it). It stays in the vault and never goes back to the page. Channels and balances live in memory only; payments and invoices are stored encrypted in `history.db`, without the secrets that prove a payment (preimages) or the payment requests. |
 
 **What to be clear-eyed about**
 

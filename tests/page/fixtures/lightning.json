@@ -76,6 +76,7 @@
     "payments": 5,
     "payments_inexact": false
   },
+  "kind": "lnd",
   "last_contact": 1794870828,
   "latest": [
     {

@@ -256,7 +256,9 @@ pages are driven and captured by `tools/capture.js` (WKWebView via JXA), then do
   reaches both; the fake CLN (`examples/fake_cln`) joins the same proxy on its fixed port
   (`forward 3010 127.0.0.1:<port>`), and the Lightning tab and Activity's Lightning rows are
   captured with a Core Lightning node before the fake LND is put back for the LND-backed
-  images.
+  images. Settings → Node's Core Lightning setup (`settings-node-setup-cln`), the connected
+  CLN summary (`settings-node-cln`) and the unavailable on-chain-wallet note
+  (`settings-wallets-cln`) are captured alongside the LND ones.
 - **Channel transactions** (D48): the script builds an open, a cooperative close and a sweep on
   the fake chain, reads their txids back from the app, and starts the fake LND with a JSON file
   of answers (`fake_lnd <port> <cert> <answers.json>`) whose channel points are those txids — so

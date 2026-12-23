@@ -134,7 +134,7 @@ and labels. Your real backup is your wallet's seed, kept as your wallet software
 **Your backup checklist**
 
 - [ ] **`vault.age`** from the [data directory](getting-started.md#where-your-data-lives) — your settings (your
-  wallets' default origins and your Lightning node's macaroon included) **and** the key of
+  wallets' default origins and your Lightning node's macaroon or rune included) **and** the key of
   `history.db`. Without it `history.db` can't be read.
 - [ ] **A labels export** (*Settings → Data → Export labels…*, encrypted) — re-export after you label
   more. Your node rebuilds the transactions, but **not your labels**.
@@ -267,18 +267,24 @@ next start shows the Setup page.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| *This macaroon allows more than this app reads (…), so it is refused …* (saving) | You chose `admin.macaroon`, `readonly.macaroon` or another broad one. | Bake one with the command in [Connect your Lightning node](settings.md#connect-your-lightning-node). Nothing was saved. |
-| *This isn't an LND macaroon this app can read …* | Not a macaroon, or its hex was cut short when pasting. | Choose the file instead, or copy the whole hex. |
-| *This macaroon doesn't allow GetInfo …* | It was baked without `uri:/lnrpc.Lightning/GetInfo`. | Bake it again with all eight calls. |
+| *This macaroon allows more than this app reads (…), so it is refused …* (LND saving) | You chose `admin.macaroon`, `readonly.macaroon` or another broad one. | Bake one with the command in [Connect your Lightning node](settings.md#connect-your-lightning-node). Nothing was saved. |
+| *This isn't an LND macaroon this app can read …* (LND saving) | Not a macaroon, or its hex was cut short when pasting. | Choose the file instead, or copy the whole hex. |
+| *This macaroon doesn't allow GetInfo …* (LND saving) | It was baked without `uri:/lnrpc.Lightning/GetInfo`. | Bake it again with all eight calls. |
+| *This rune doesn't limit its methods to a list of the seven reads …* (CLN saving) | You used `readonly`, an unrestricted rune, or a prefix / contains / not-equal / mixed method rule. | Create a new rune with the command in [Connect your Lightning node](settings.md#connect-your-lightning-node). Nothing was saved. |
+| *This isn't a Core Lightning rune this app can read …* (CLN saving) | Not a rune, or the string was cut short when pasting. | Copy the whole rune string `lightning-cli createrune` printed, or create one again. |
+| *This rune has no unique id …* / *This rune doesn't allow getinfo …* (CLN saving) | It wasn't created by the app's `createrune` command. | Use the exact create command in [Connect your Lightning node](settings.md#connect-your-lightning-node). |
+| *a Core Lightning node uses a rune, not a macaroon* / *an LND node uses a macaroon, not a rune* | A credential for the other node kind was entered. | Enter the selected kind's credential, or choose the other **Node software**. Nothing was saved. |
 | *Lightning node host must be a v3 onion address …* | The address isn't a 56-character `.onion` (the app reaches your node only through Tor). | Enter your node's REST onion address; the port goes in its own field. |
-| **Macaroon refused** — *Your node refused the macaroon: …* | The node doesn't accept it any more (its root key was deleted, or it expired). | Bake a new one and save it. |
-| **Offline** — *the node's TLS certificate isn't the one you entered …* | LND made a new certificate (it renews it when it expires). | Paste its current `tls.cert` in Settings → Node (Lightning → Change) and save. |
-| **Offline** — *tor: could not reach your Lightning node: …* | Tor isn't running, the node is down, or the address or port is wrong. | It retries by itself. Check the onion address and the REST port (often `8080`). |
+| **Macaroon refused** (LND) — *Your node refused the macaroon: …* | The node doesn't accept it any more (its root key was deleted, or it expired). | Bake a new one and save it. |
+| **Rune refused** (Core Lightning) — *Your node refused the rune: …* | The node doesn't accept it any more (it was blacklisted, or it expired). | Create a new one with the command and save it. |
+| **Offline** — *the node's TLS certificate isn't the one you entered …* | LND or Core Lightning made a new certificate (it renews it when it expires). | Paste its current `tls.cert` (LND) or `server.pem` (Core Lightning) in Settings → Node (Lightning → Change) and save. |
+| **Offline** — *tor: could not reach your Lightning node: …* | Tor isn't running, the node is down, or the address or port is wrong. | It retries by itself. Check the onion address and the REST port (often `8080` for LND, `3010` for Core Lightning). |
 | **Offline** — *your Lightning node didn't answer within 90 s* | A slow Tor circuit or a busy node. | Usually nothing: it retries by itself. |
-| A section (or Activity) says *Your macaroon doesn't allow …* | The macaroon has only some of the eight calls (e.g. the five channel reads). | Bake one with all eight if you want that section or your payments ([Lightning payments](lightning.md#lightning-payments)). |
-| *Your macaroon doesn't allow ListAccounts …* (Watch the node's on-chain wallet) | The macaroon was baked without `uri:/walletrpc.WalletKit/ListAccounts`. | Bake one with all eight ([Connect your Lightning node](settings.md#connect-your-lightning-node)) and save it. |
+| A section (or Activity) says *Your macaroon doesn't allow …* (LND) / *Your rune doesn't allow …* (Core Lightning) | The credential has only some of the reads (e.g. the five channel reads, or a rune without `listsendpays` / `listinvoices` / `decode`). | Bake a macaroon or create a rune with all the reads if you want that section or your payments ([Lightning payments](lightning.md#lightning-payments)). |
+| *Your macaroon doesn't allow ListAccounts …* (LND, Watch the node's on-chain wallet) | The macaroon was baked without `uri:/walletrpc.WalletKit/ListAccounts`. | Bake one with all eight ([Connect your Lightning node](settings.md#connect-your-lightning-node)) and save it. |
+| *The node's on-chain wallet is unavailable on Core Lightning* (Watch the node's on-chain wallet) | Core Lightning has no watch-only descriptor or xpub for its on-chain wallet. | Expected: nothing can be imported that way with Core Lightning; your other wallets stay. |
 | *Its key is for a test network; this app watches mainnet only.* | Your node runs on testnet, signet or regtest. | Nothing to watch: the app is for mainnet. |
 | *Your node derived N receive addresses; set the gap limit to at least M.* | Your node handed out more unused addresses than a walk with your gap limit reaches. | Raise the gap limit in [Settings → Node](settings.md#settings--node). |
-| Channel transactions aren't tagged in Activity | The node's channel lists weren't read yet, or the macaroon doesn't allow them. | Wait a minute after connecting; with a macaroon of all eight calls they are tagged. |
-| *Your node's payment list doesn't page the way this app reads it …* | Your node answered a page of payments or invoices out of the order LND documents (an unusual LND version or a proxy in between). | Nothing is stored from that page; the rest keeps working. Tell the app's maintainer your LND version. |
+| Channel transactions aren't tagged in Activity | The node's channel lists weren't read yet, or the credential doesn't allow them. | Wait a minute after connecting; with all reads allowed (LND's eight calls, Core Lightning's seven methods) they are tagged. |
+| *Your node's payment list doesn't page the way this app reads it …* | Your node answered a page of payments or invoices out of its documented order (an unusual node version or a proxy in between). | Nothing is stored from that page; the rest keeps working. Tell the app's maintainer your node's version. |
 | *Your node's payment list has … out of range, so it isn't shown* | A payment or invoice with a value the app refuses (an impossible amount or time). | Nothing of that page is stored; it is asked again at the next refresh. |

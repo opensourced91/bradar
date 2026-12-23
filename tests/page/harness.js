@@ -199,7 +199,7 @@
   // Fresh page: a new DOM, the fixture routes, app.js evaluated again.
   const portfolio = fx("portfolio_live");
   const config = fx("config");
-  const LN_NONE = { state: "not_configured", error: null, retry_at: null, last_contact: null,
+  const LN_NONE = { kind: "lnd", state: "not_configured", error: null, retry_at: null, last_contact: null,
     node: null, balance: null, channels: null, pending: null, closed: null, history: null, latest: [],
     unavailable: [], version: 1 };
   function boot({ hash = "", keepStorage = false, throwStorage = false, p = portfolio, recent = fx("tx_recent"), ln = LN_NONE } = {}) {

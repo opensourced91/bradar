@@ -59,6 +59,33 @@
     check($("ln-acc-body").innerHTML.includes("t-warn") && !$("ln-acc-body").innerHTML.includes('class="error') &&
           $("ln-acc-body").innerHTML.includes("&lt;i&gt;unreachable") && $("ln-acc-save-box").hidden, "unreachable: an amber note, the reason escaped");
 
+    // Core Lightning's on-chain wallet is unavailable (D62 §7): plain information, never a
+    // missing macaroon permission, a bake command or a guessed descriptor. Its route answer is
+    // the phrase; the page state shows it before and after the action is pressed.
+    const clnWalletCfg = JSON.parse(JSON.stringify(config));
+    clnWalletCfg.lightning = { kind: "cln", onion: ONION_LN, port: 3010,
+      calls: ["getinfo", "listpeerchannels", "listclosedchannels + listchainmoves", "listsendpays", "listinvoices + decode"],
+      missing: ["unavailable on Core Lightning"], cert_pinned: false };
+    BT = boot({ hash: "#settings" });
+    routes.unshift(["/api/config", [200, clnWalletCfg]]);
+    await settle();
+    BT.S.stale.cfg = true; G.location.hash = "#overview"; fire("hashchange"); G.location.hash = "#settings"; fire("hashchange"); await settle();
+    $("sub-wallets").click(); await settle();
+    check(!$("ln-acc-box").hidden && !$("ln-acc-intro-cln").hidden && $("ln-acc-intro-lnd").hidden, "CLN: the wallet section says Core Lightning's case instead of inviting an import");
+    check($("ln-acc-body").textContent.includes("The node's on-chain wallet is unavailable on Core Lightning") &&
+          !$("ln-acc-body").innerHTML.includes("macaroon") && !$("ln-acc-body").innerHTML.includes("doesn't allow") &&
+          $("ln-acc-save-box").hidden, "CLN wallet state: unavailable on Core Lightning, plain and no macaroon warning");
+    fetchLog.length = 0;
+    routes.unshift(["/api/lightning/accounts", [200, { missing: "unavailable on Core Lightning", proposal: null }]]);
+    $("ln-acc-read").click(); await settle();
+    const clnAcc = $("ln-acc-body").innerHTML;
+    check(fetchLog.filter(f => f.url === "/api/lightning/accounts").length === 1 &&
+          clnAcc.includes("The node's on-chain wallet is unavailable on Core Lightning") &&
+          clnAcc.includes("watch-only descriptor or xpub") &&
+          !clnAcc.includes("macaroon") && !clnAcc.includes("doesn't allow") && !clnAcc.includes("lncli") &&
+          !clnAcc.includes("On Umbrel") && !/wpkh\(|sh\(wpkh|tr\(/.test(clnAcc) && $("ln-acc-save-box").hidden,
+      "CLN wallet action: the route's missing phrase shown as plain information, no macaroon command, no guessed wallet, no save box");
+
     // Activity: channel rows read as what they did, with the peer and the capacity.
     const lnView = { ...fx("lightning"), channels: [{ ...fx("lightning").channels[0], peer_alias: "<img src=x onerror=alert(1)>" }] };
     const peerKey = lnView.channels[0].remote_pubkey;

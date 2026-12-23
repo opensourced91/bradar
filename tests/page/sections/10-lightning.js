@@ -9,6 +9,8 @@
     eq(document.title, "Lightning · B-Radar", "its title");
     check($("ln-status").textContent.includes("No Lightning node connected") && $("ln-body").innerHTML.includes("Open Settings → Node"),
       "not configured: says so, with the way to Settings");
+    check($("ln-body").textContent.includes("LND or Core Lightning") && $("ln-body").textContent.includes("macaroon or rune"),
+      "not configured: names both node kinds and their read-only credentials");
     $("ln-body").click(targetFor(tagsIn($("ln-body").innerHTML, (n, a) => n === "button" && "data-ln-settings" in a)[0])); await settle();
     check(G.location.hash === "#settings" && !$("set-node").hidden && document.activeElement === $("ln-link"), "…which opens Settings → Node at the first step");
 
@@ -77,6 +79,9 @@
       "offline: retrying, the last contact, the reason");
     const refused = BT.lnStatusModel({ ...lnFx, state: "refused", error: "Your node refused the macaroon: … lncli bakemacaroon …" }, now);
     check(refused.tone === "warn" && refused.text === "Macaroon refused" && refused.note.includes("bakemacaroon"), "refused: amber, with the reason");
+    const refusedRune = BT.lnStatusModel({ ...lnFx, kind: "cln", state: "refused", error: "Your node refused the rune: … Create a new one: lightning-cli createrune …" }, now);
+    check(refusedRune.tone === "warn" && refusedRune.text === "Rune refused" && refusedRune.note.includes("rune") && refusedRune.note.includes("lightning-cli createrune"),
+      "Core Lightning refused: Rune refused, amber, with the rune reason");
     eq(BT.lnStatusModel({ ...lnFx, state: "syncing" }, now).tone, "warn", "syncing: amber");
     eq(BT.lnStatusModel({ ...lnFx, state: "connecting" }, now).text, "Connecting to your Lightning node…", "connecting");
     const css = readFile(`${root}/src/web/app.css`);
@@ -89,6 +94,9 @@
     const subset = { ...lnFx, channels: null, unavailable: [{ feature: "channels", reason: "Your macaroon doesn't allow ListChannels, so this isn't shown." }] };
     BT = boot({ hash: "#lightning", ln: subset }); await settle();
     check($("ln-body").textContent.includes("doesn't allow ListChannels"), "a call the macaroon doesn't allow: its section says so");
+    const subsetCln = { ...lnFx, kind: "cln", channels: null, unavailable: [{ feature: "channels", reason: "Your rune doesn't allow listpeerchannels, so this isn't shown." }] };
+    BT = boot({ hash: "#lightning", ln: subsetCln }); await settle();
+    check($("ln-body").textContent.includes("Your rune doesn't allow listpeerchannels"), "a call the rune doesn't allow: its section says so in rune words");
     // Node text is escaped everywhere.
     const hostileLn = JSON.parse(JSON.stringify(lnFx));
     hostileLn.node.alias = "<img src=x onerror=alert(1)>";
@@ -278,6 +286,22 @@
     const mb = $("tx-list").innerHTML;
     check(mb.includes("doesn't allow ListPayments and ListInvoices") && mb.includes("lncli bakemacaroon --save_to") &&
           mb.includes("docker exec -it lightning_lnd_1") && mb.includes("data-ln-settings"), "missing calls: named, the bake commands, the way to Settings");
+    // A Core Lightning rune missing methods: the warning names them and gives the rune command.
+    BT = boot({ hash: "#overview", ln: { ...lnFx, kind: "cln" } }); await settle();
+    $("ln-rune-create").textContent = "lightning-cli createrune restrictions='[[\"method=getinfo\",\"method=decode\"]]'";
+    routes.unshift([/^\/api\/transactions\?source=lightning$/, [200, { items: [], next_cursor: null,
+      ln_missing: ["listsendpays", "listinvoices + decode"] }]]);
+    await toLnActivity();
+    const mbc = $("tx-list").innerHTML;
+    check(mbc.includes("Your rune doesn't allow listsendpays and listinvoices + decode") &&
+          mbc.includes("lightning-cli createrune restrictions=") &&
+          !mbc.includes("macaroon") && !mbc.includes("lncli bakemacaroon") && !mbc.includes("On Umbrel") &&
+          mbc.includes("data-ln-settings"), "a rune missing methods: named, the rune create command, no macaroon advice");
+    // Core Lightning's grouped-payment rows and channel tabs already use the CLN wording; its
+    // kind in the view drives the refused status and the rune advice.
+    const clnRefused = { ...lnFx, kind: "cln", state: "refused", error: "Your node refused the rune: no" };
+    BT = boot({ hash: "#lightning", ln: clnRefused }); await settle();
+    check($("ln-status").textContent.includes("Rune refused") && !$("ln-status").textContent.includes("Macaroon"), "the status line says Rune refused for CLN");
     // Still loading the history: the Lightning tab says how far.
     BT = boot({ hash: "#lightning", ln: { ...lnFx, history: { payments: 1500, invoices: 20, loading: true, capped: false } } });
     await settle();

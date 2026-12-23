@@ -24,14 +24,15 @@ You bring your own infrastructure — that is the point:
   address>`), or an archive of it unpacked into a folder.
 - [ ] **Your wallets' output descriptors**, e.g. `wpkh([fingerprint/84h/0h/0h]xpub…/<0;1>/*)`.
   `<0;1>` means "receive and change chains", `/*` means "every index".
-- [ ] *Optional:* **your own LND Lightning node**, its REST interface as a Tor onion service —
-  to see your channels and payments next to your wallets ([Connect your Lightning node](settings.md#connect-your-lightning-node)).
+- [ ] *Optional:* **your own LND or Core Lightning Lightning node**, reachable as a Tor onion
+  service — LND's REST interface or Core Lightning's clnrest — to see your channels and payments
+  next to your wallets ([Connect your Lightning node](settings.md#connect-your-lightning-node)).
 
 Descriptors must be **public wildcard descriptors** of an address-bearing script: `pkh(…)`,
 `wpkh(…)`, `sh(…)`, `wsh(…)` or `tr(…)` — legacy, native SegWit, nested SegWit, legacy
 multisig, SegWit scripts and Taproot. A fixed address — with no `/*` path — can't be scanned
-and isn't accepted. **Mainnet only**: every extended key in a descriptor and your LND node
-must be mainnet. Raw public keys carry no network marker and are accepted.
+and isn't accepted. **Mainnet only**: every extended key in a descriptor and your LND or Core
+Lightning node must be mainnet. Raw public keys carry no network marker and are accepted.
 
 <details>
 <summary><b>Multisig: what is verified, and what you still check</b></summary>
@@ -301,7 +302,7 @@ flowchart LR
   end
   T ==>|"Tor, end to end<br/>to a v3 .onion"| E["Your Electrum server"]
   E --- N["Your Bitcoin node"]
-  T -.->|"optional: TLS to your LND's<br/>REST onion, eight reads"| L["Your Lightning node (LND)"]
+  T -.->|"optional: TLS to your Lightning node's onion<br/>(LND REST, eight reads; Core Lightning clnrest, seven)"| L["Your Lightning node<br/>(LND or Core Lightning)"]
 ```
 
 The dashboard loads nothing from the internet and links to nothing outside the app. Your node

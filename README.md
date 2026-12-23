@@ -1,7 +1,7 @@
 # B-Radar
 
-B-Radar: a private, watch-only Bitcoin dashboard in Rust. It watches your wallets and LND node
-through your own Electrum server over Tor, and leaks nothing.
+B-Radar: a private, watch-only Bitcoin dashboard in Rust. It watches your wallets and your LND
+or Core Lightning node through your own Electrum server over Tor, and leaks nothing.
 
 ![The Overview tab: total balance, pending transactions, the balance chart, one card per wallet and recent activity](docs/images/overview.png)
 
@@ -31,9 +31,9 @@ The [user guide](docs/user-guide.md#start-here) walks through each step with scr
   Privacy and Lightning; a **Receive** button (QR code, fresh address, no balance on screen) and
   **Settings** (wallets, node, privacy, security, data) in the top bar.
 - **Your Lightning node, read-only:** connect your own mainnet LND node over Tor with a macaroon that can
-  only read — channels, what you can send and receive, opening and closing channels, your
-  payments and invoices (sent, received, to yourself) — and the total balance counts on-chain
-  plus Lightning.
+  only read, or your own mainnet Core Lightning node through clnrest with a restricted rune that can
+  only read — channels, what you can send and receive, opening and closing channels, your payments
+  and invoices (sent, received, to yourself) — and the total balance counts on-chain plus Lightning.
 - **Public wildcard descriptors**, mainnet extended keys only (raw public keys are accepted):
   native SegWit `wpkh`, Taproot `tr`, `sh(…)` (nested SegWit and legacy multisig), legacy
   `pkh` and script `wsh(…)`, including multisig (`wsh(sortedmulti/multi)`,
