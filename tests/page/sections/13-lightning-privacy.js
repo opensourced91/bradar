@@ -38,6 +38,10 @@
           "each finding in a sentence");
     eq((lnSec.match(/<p class="ln-sees">What an observer sees: /g) || []).length, 5, "a line of what an observer sees per finding");
     check(/\ban observer (can|could|who)\b/i.test(lnText) && !/\b(is|are) (exposed|linked) to\b/i.test(lnText) && !/\bscore\b/i.test(lnText), "observer wording, no score");
+    check(lnText.includes("tor.active and tor.v3") && lnText.includes("externalip or externalhosts") &&
+          lnText.includes("no public announce-addr") && lnText.includes("bind-addr on the loopback address") &&
+          lnText.includes("Tor proxy (proxy)") && lnText.includes("always-use-proxy=true"),
+          "clearnet advice: the LND and Core Lightning settings");
     check(lnText.includes("Open channels: 2 public · 1 private · 1 Taproot.") && lnText.includes("4 older invoices haven't been checked for route hints yet."),
           "the channel counts; the invoices not checked yet, with the way to fetch them");
     const lnAdv = lnSec.split('<li class="pv-item adv">').slice(1).map(a => unesc(a.replace(/<[^>]*>/g, "")));

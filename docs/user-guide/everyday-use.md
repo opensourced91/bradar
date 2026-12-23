@@ -146,7 +146,7 @@ nobody has paid yet.
   ![Activity with channel transactions: "Channel close · swept" and "Channel close" received, "Channel open" sent, each with the peer and the capacity](../images/activity-channels.png)
 
   With a Core Lightning node the tags come from its channel lists and forward chain moves:
-  ![Activity with a Core Lightning node's channel transactions: "Channel close · swept" and "Channel close" received, "Channel open" sent, each with the peer and the capacity](../images/activity-channels-cln.png)
+  ![Activity with On-chain chosen and a Core Lightning node's channel transactions: "Channel close · swept" and "Channel close" received, "Channel open" sent, each with the peer and the capacity](../images/activity-channels-cln.png)
 
 **What you can do**
 

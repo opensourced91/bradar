@@ -174,7 +174,7 @@ page says so:
 
 | Finding | Level | What it means | What you can do |
 |---|---|---|---|
-| **Your node announces an IPv4 / IPv6 address** | **Exposed** | Every address a node announces is public: anyone can look up where it runs. | Announce only your onion address (in LND: run with Tor, listen on this machine only, no `externalip` / `externalhosts`). |
+| **Your node announces an IPv4 / IPv6 address** | **Exposed** | Every address a node announces is public: anyone can look up where it runs. | Announce only your onion address (in LND: run with Tor, listen on this machine only, no `externalip` / `externalhosts`; in Core Lightning: no public `announce-addr`, listen on this machine only, `bind-addr` on the loopback address, `proxy` and `always-use-proxy=true`). |
 | **Your node announces both an onion address and a clearnet one** | Caution | Whoever reaches the onion can tie it to the clearnet address: the onion no longer hides where the node runs. | Announce only the onion. |
 | **Your node has a single open channel**, or **all of its channels are private** | Caution | Nothing else passes through your node, so your peer can tell every payment through it starts or ends with you. | Keep more than one channel open if you can. |
 | **N invoices you issued carried route hints** | Caution | An invoice paid through a private channel names that channel (a route hint), and through it the transaction that funded it — to whoever is shown the invoice. | Share invoices only with the people paying them, or keep a public channel open for receiving. |

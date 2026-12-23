@@ -682,7 +682,7 @@
       text: f => `Your node announces ${esc(andList([f.ipv4 ? lnPlural(f.ipv4, "IPv4 address", "IPv4 addresses") : "", f.ipv6 ? lnPlural(f.ipv6, "IPv6 address", "IPv6 addresses") : ""].filter(Boolean)))} to the Lightning network.`,
       sees: "An observer can look up where your node runs — your internet provider, often your town.",
       why: "Every address a node announces is public: anyone reading the network's list of nodes sees it next to your node's key and its channels.",
-      todo: "Announce only your onion address. In LND that means running with Tor (tor.active and tor.v3), listening on this machine only, and setting no externalip or externalhosts; then restart the node.",
+      todo: "Announce only your onion address. In LND that means running with Tor (tor.active and tor.v3), listening on this machine only, and setting no externalip or externalhosts. In Core Lightning that means announcing no public announce-addr, listening on this machine only (bind-addr on the loopback address), and setting a Tor proxy (proxy) with always-use-proxy=true. Then restart the node.",
     },
     ln_hybrid: {
       text: () => "Your node announces both an onion address and a clearnet one.",

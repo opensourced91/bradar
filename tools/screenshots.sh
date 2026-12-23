@@ -557,11 +557,11 @@ jq -n --arg open "$OPEN:0" --arg cpoint "$CLOSE_POINT" --arg close "$CLOSE" --ar
   --arg a1 "$(P a1)" --arg b2 "$(P b2)" --arg c3 "$(P c3)" --arg a7 "$(P a7)" --arg f6 "$(P f6)" '{
   "/v1/channels": { channels: [
     { active: true, remote_pubkey: $a1, channel_point: $open, capacity: "2000000", local_balance: "1250000",
-      remote_balance: "730000", private: false, peer_alias: "peer-alpha" },
+      remote_balance: "730000", private: false, peer_alias: "peer-alpha", commitment_type: "ANCHORS" },
     { active: true, remote_pubkey: $b2, channel_point: ("b2" * 32 + ":0"), capacity: "1000000",
-      local_balance: "150000", remote_balance: "830000", private: true, peer_alias: "peer-bravo" },
+      local_balance: "150000", remote_balance: "830000", private: true, peer_alias: "peer-bravo", commitment_type: "ANCHORS" },
     { active: false, remote_pubkey: $c3, channel_point: ("c3" * 32 + ":0"), capacity: "500000",
-      local_balance: "480000", remote_balance: "0", private: false, peer_alias: "peer-charlie" } ] },
+      local_balance: "480000", remote_balance: "0", private: false, peer_alias: "peer-charlie", commitment_type: "ANCHORS" } ] },
   "/v1/channels/closed": { channels: [
     { channel_point: $cpoint, remote_pubkey: $a7, capacity: "1000000", close_height: 140,
       settled_balance: "640000", time_locked_balance: "0", close_type: "COOPERATIVE_CLOSE", closing_tx_hash: $close },
@@ -742,8 +742,8 @@ cat >"$SCRATCH/plan-lightning-cln-tags.json" <<EOF
 [ {"load": "$BASE/", "wait": 1},
   {"js": "document.getElementById('pass').value = '$PASS'; document.getElementById('unlock-form').requestSubmit();", "wait": 3},
   {"until": "$ready", "timeout": 60, "wait": 1},
-  {"js": "location.hash = '#activity'", "wait": 2},
-  {"until": "document.getElementById('tx-list').textContent.includes('Channel close') && document.getElementById('tx-list').textContent.includes('Channel open')", "timeout": 30, "wait": 0.5},
+  {"js": "location.hash = '#activity?source=onchain'", "wait": 2},
+  {"until": "document.getElementById('act-src-onchain').getAttribute('aria-pressed') === 'true' && document.getElementById('tx-list').textContent.includes('Channel close · swept') && document.getElementById('tx-list').textContent.includes('Channel close') && document.getElementById('tx-list').textContent.includes('Channel open')", "timeout": 30, "wait": 0.5},
   {"js": "window.scrollTo(0, 0)", "wait": 0.5},
   {"shot": "activity-channels-cln", "height": 900},
   {"js": "location.hash = '#privacy'", "wait": 1},
