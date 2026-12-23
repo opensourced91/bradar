@@ -38,6 +38,10 @@
           "each finding in a sentence");
     eq((lnSec.match(/<p class="ln-sees">What an observer sees: /g) || []).length, 5, "a line of what an observer sees per finding");
     check(/\ban observer (can|could|who)\b/i.test(lnText) && !/\b(is|are) (exposed|linked) to\b/i.test(lnText) && !/\bscore\b/i.test(lnText), "observer wording, no score");
+    check(lnText.includes("tor.active and tor.v3") && lnText.includes("externalip or externalhosts") &&
+          lnText.includes("no public announce-addr") && lnText.includes("bind-addr on the loopback address") &&
+          lnText.includes("Tor proxy (proxy)") && lnText.includes("always-use-proxy=true"),
+          "clearnet advice: the LND and Core Lightning settings");
     check(lnText.includes("Open channels: 2 public · 1 private · 1 Taproot.") && lnText.includes("4 older invoices haven't been checked for route hints yet."),
           "the channel counts; the invoices not checked yet, with the way to fetch them");
     const lnAdv = lnSec.split('<li class="pv-item adv">').slice(1).map(a => unesc(a.replace(/<[^>]*>/g, "")));
@@ -70,6 +74,21 @@
        ["Your node announces only an onion address — an observer can reach it without learning where it runs."], "only an onion: said to be fine");
     eq(BT.lnFactsText({ announced: { onion: 0, ipv4: 0, ipv6: 0, other: 0 } }), ["Your node announces no address."], "nothing announced: said");
     check(BT.lnPrivacyHTML({ findings: [], advice: [] }, new Map()).includes("Nothing an observer could learn about your node stands out."), "no findings: says so");
+    // Core Lightning: no Taproot marker — not reported, never "0 Taproot"; a finding with no
+    // source is named as not checked (escaped), never shown as "nothing stands out".
+    const lnUnknown = BT.lnPrivacyHTML({
+      channels: { public: 2, private: 1, taproot: null }, findings: [], advice: [],
+      unavailable: [{ kind: "ln_clearnet_address", reason: "Your Lightning node did not answer yet." },
+        { kind: "ln_hybrid", reason: "Your Lightning node did not answer yet." },
+        { kind: "ln_invoice_hints", reason: "Missing source." },
+        { kind: "ln_kyc_link", reason: "<b>hostile</b>" }] }, new Map());
+    check(lnUnknown.includes("Open channels: 2 public · 1 private. Your node does not report whether its channels are Taproot.") &&
+          !lnUnknown.includes("0 Taproot"), "Taproot unknown: said so, never zero classic");
+    check(lnUnknown.includes("Not checked: announced addresses — Your Lightning node did not answer yet.; invoice route hints — Missing source.; KYC-funded public channels — &lt;b&gt;hostile&lt;/b&gt;") &&
+          lnUnknown.split("announced addresses").length === 2 &&
+          !lnUnknown.includes("<b>hostile</b>") &&
+          !lnUnknown.includes("Nothing an observer could learn about your node stands out."),
+          "unavailable findings: one per name, separated, escaped, never shown as fine");
     eq(BT.lnPrivacyHTML(null, new Map()), "", "no lightning part: nothing");
     // Activity: a channel funding's merge says where it happened.
     const lnOpenMerge = BT.privacyHTML({ ...pvBase, channel: { role: "open" }, privacy: [{ kind: "merged_coins", count: 2, wallets: [], level: "caution", outputs: [], inputs: [0, 1] }] });

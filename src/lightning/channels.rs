@@ -200,10 +200,14 @@ pub fn from_node(
             ));
         }
     }
-    // A closed channel: its summary says neither (unknown — what was recorded while it was
-    // open stays, `store` never overwrites a known value with NULL).
+    // A closed channel's summary says neither Taproot nor (for LND) private: unknown — what was
+    // recorded while it was open stays, `store` never overwrites a known value with NULL. Core
+    // Lightning's closed-channel list does say `private`, so its publicity maps too (D62 §6).
     for c in closed.unwrap_or_default() {
-        let facts = Facts::default();
+        let facts = Facts {
+            public: c.private.map(|private| !private),
+            taproot: None,
+        };
         if let Some(txid) = funding(&c.channel_point) {
             rows.extend(row(
                 &txid,

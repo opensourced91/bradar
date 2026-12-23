@@ -546,7 +546,10 @@ done
 TXS=$(get "/api/transactions?limit=100")
 OPEN=$(tx_paying -2001000) CLOSE=$(tx_paying 640000) SWEEP=$(tx_paying 299000)
 CLOSE_POINT=$(get "/api/transactions/$CLOSE" | jq -r '.inputs[0] | "\(.prev_txid):\(.prev_vout)"')
+CLOSE_TXID=$(get "/api/transactions/$CLOSE" | jq -r '.inputs[0].prev_txid')
+CLOSE_VOUT=$(get "/api/transactions/$CLOSE" | jq -r '.inputs[0].prev_vout')
 FORCE=$(get "/api/transactions/$SWEEP" | jq -r '.inputs[0].prev_txid')
+SWEEP_POINT=$(get "/api/transactions/$SWEEP" | jq -r '.inputs[0] | "\(.prev_txid):\(.prev_vout)"')
 label output "$CLOSE:0" "Back from the channel with peer-alpha"
 post /logout '{}' >/dev/null || true
 P() { printf '02'; for _ in $(seq 1 32); do printf '%s' "$1"; done; } # a made-up node key
@@ -554,11 +557,11 @@ jq -n --arg open "$OPEN:0" --arg cpoint "$CLOSE_POINT" --arg close "$CLOSE" --ar
   --arg a1 "$(P a1)" --arg b2 "$(P b2)" --arg c3 "$(P c3)" --arg a7 "$(P a7)" --arg f6 "$(P f6)" '{
   "/v1/channels": { channels: [
     { active: true, remote_pubkey: $a1, channel_point: $open, capacity: "2000000", local_balance: "1250000",
-      remote_balance: "730000", private: false, peer_alias: "peer-alpha" },
+      remote_balance: "730000", private: false, peer_alias: "peer-alpha", commitment_type: "ANCHORS" },
     { active: true, remote_pubkey: $b2, channel_point: ("b2" * 32 + ":0"), capacity: "1000000",
-      local_balance: "150000", remote_balance: "830000", private: true, peer_alias: "peer-bravo" },
+      local_balance: "150000", remote_balance: "830000", private: true, peer_alias: "peer-bravo", commitment_type: "ANCHORS" },
     { active: false, remote_pubkey: $c3, channel_point: ("c3" * 32 + ":0"), capacity: "500000",
-      local_balance: "480000", remote_balance: "0", private: false, peer_alias: "peer-charlie" } ] },
+      local_balance: "480000", remote_balance: "0", private: false, peer_alias: "peer-charlie", commitment_type: "ANCHORS" } ] },
   "/v1/channels/closed": { channels: [
     { channel_point: $cpoint, remote_pubkey: $a7, capacity: "1000000", close_height: 140,
       settled_balance: "640000", time_locked_balance: "0", close_type: "COOPERATIVE_CLOSE", closing_tx_hash: $close },
@@ -683,6 +686,72 @@ cat >"$SCRATCH/plan-lightning-cln.json" <<EOF
   {"shot": "activity-lightning-cln", "height": "full"} ]
 EOF
 capture "$SCRATCH/plan-lightning-cln.json"
+
+echo "== Activity channel tags and Privacy with that Core Lightning node: its chain moves and closed lists for the fake chain's channel transactions"
+jq -n --arg open "$OPEN" --arg close "$CLOSE" --arg close_txid "$CLOSE_TXID" --argjson close_vout "$CLOSE_VOUT" \
+  --arg force "$FORCE" --arg sweep "$SWEEP" --arg sweep_point "$SWEEP_POINT" \
+  --arg a1 "$(P a1)" --arg b2 "$(P b2)" --arg c3 "$(P c3)" --arg a7 "$(P a7)" --arg f6 "$(P f6)" '{
+  "/v1/listpeerchannels": { channels: [
+    { peer_id: $a1, peer_connected: true, state: "CHANNELD_NORMAL", funding_txid: $open, funding_outnum: 0,
+      total_msat: 2000000000, to_us_msat: 1250000000, spendable_msat: 1250000000,
+      receivable_msat: 730000000, private: false, htlcs: [] },
+    { peer_id: $b2, peer_connected: true, state: "CHANNELD_NORMAL", funding_txid: ("b2" * 32), funding_outnum: 0,
+      total_msat: 1000000000, to_us_msat: 150000000, spendable_msat: 150000000,
+      receivable_msat: 830000000, private: true, htlcs: [] },
+    { peer_id: $c3, peer_connected: false, state: "CHANNELD_NORMAL", funding_txid: ("c3" * 32), funding_outnum: 0,
+      total_msat: 500000000, to_us_msat: 480000000, spendable_msat: 480000000,
+      receivable_msat: 0, private: false, htlcs: [] } ] },
+  "/v1/listclosedchannels": { closedchannels: [
+    { peer_id: $a7, channel_id: ("a7" * 32), funding_txid: $close_txid, funding_outnum: $close_vout,
+      total_msat: 1000000000, final_to_us_msat: 640000000, close_cause: "user", private: false },
+    { peer_id: $f6, channel_id: ("f6" * 32), funding_txid: ("f6" * 32), funding_outnum: 0,
+      total_msat: 300000000, final_to_us_msat: 0, close_cause: "remote", private: true } ] },
+  "/v1/listchainmoves": { chainmoves: [
+    { created_index: 1, account_id: ("a7" * 32), primary_tag: "channel_close", utxo: ("a7" * 32 + ":0"),
+      spending_txid: $close, blockheight: 140 },
+    { created_index: 2, account_id: ("f6" * 32), primary_tag: "channel_close", utxo: ("f6" * 32 + ":0"),
+      spending_txid: $force, blockheight: 141 },
+    { created_index: 3, account_id: ("f6" * 32), primary_tag: "to_wallet", utxo: $sweep_point,
+      spending_txid: $sweep, blockheight: 141 } ] } }' >"$SCRATCH/cln-answers.json"
+kill "$CLN_PID" 2>/dev/null || true; wait "$CLN_PID" 2>/dev/null || true; CLN_PID=
+"$TARGET/release/examples/fake_cln" "$CLN_PORT" "$SCRATCH/cln.cert" "$SCRATCH/cln-answers.json" >"$SCRATCH/cln-tags.log" 2>&1 &
+CLN_PID=$!
+wait_for "$SCRATCH/cln-tags.log" "^ready"
+RUNE=$(awk '$1 == "rune" {print $3}' "$SCRATCH/cln-tags.log")
+[ -n "$RUNE" ] || die "the fake CLN printed no rune"
+code=$(curl -s -o "$SCRATCH/unlock.out" -w '%{http_code}' -c "$SCRATCH/jar" -H "Origin: $BASE" \
+  --data-urlencode "passphrase=$PASS" "$BASE/unlock")
+[ "$code" = 200 ] || die "unlock for the Core Lightning tags scenario: HTTP $code $(cat "$SCRATCH/unlock.out")"
+KEY=$(jq -r .key "$SCRATCH/unlock.out")
+CONFIG=$(get "/api/config")
+post /config "$(printf "%s" "$CONFIG" | jq --arg p "$PASS" --arg rune "$RUNE" --arg onion "$ONION" \
+  '{passphrase:$p, wallets:[.wallets[] | {name, descriptor, origin, source, chain}], tor_proxy, electrum_onion,
+    electrum_port, gap_limit, auto_lock_minutes, dust_threshold_sats, check_next_spends,
+    lightning:{kind:"cln", onion:$onion, port:3010, rune:$rune}}')" >/dev/null
+i=0
+until [ "$(get "/api/lightning" | jq -r .state)" = connected ]; do
+  i=$((i + 1)); [ $i -le 150 ] || die "the app never reconnected to the fake CLN"; sleep 0.2
+done
+i=0
+until [ "$(get "/api/transactions?limit=100" | jq '[.items[] | select(.channel != null) | .channel.role] | unique | length')" -ge 3 ]; do
+  i=$((i + 1)); [ $i -le 150 ] || die "the Core Lightning channel tags were never stored"; sleep 0.2
+done
+post /logout '{}' >/dev/null || true
+
+cat >"$SCRATCH/plan-lightning-cln-tags.json" <<EOF
+[ {"load": "$BASE/", "wait": 1},
+  {"js": "document.getElementById('pass').value = '$PASS'; document.getElementById('unlock-form').requestSubmit();", "wait": 3},
+  {"until": "$ready", "timeout": 60, "wait": 1},
+  {"js": "location.hash = '#activity?source=onchain'", "wait": 2},
+  {"until": "document.getElementById('act-src-onchain').getAttribute('aria-pressed') === 'true' && document.getElementById('tx-list').textContent.includes('Channel close · swept') && document.getElementById('tx-list').textContent.includes('Channel close') && document.getElementById('tx-list').textContent.includes('Channel open')", "timeout": 30, "wait": 0.5},
+  {"js": "window.scrollTo(0, 0)", "wait": 0.5},
+  {"shot": "activity-channels-cln", "height": 900},
+  {"js": "location.hash = '#privacy'", "wait": 1},
+  {"until": "!!document.getElementById('h-pv-ln') && document.querySelector('#privacy-body section[aria-labelledby=h-pv-ln]').textContent.includes('does not report whether its channels are Taproot')", "timeout": 30, "wait": 0.5},
+  {"js": "document.querySelector('#privacy-body section[aria-labelledby=h-pv-ln] .pv-why').open = true; window.scrollTo(0, 0)", "wait": 0.5},
+  {"shot": "privacy-lightning-cln", "height": "full", "clip": "#privacy-body section[aria-labelledby=h-pv-ln]", "pad": 8} ]
+EOF
+capture "$SCRATCH/plan-lightning-cln-tags.json"
 
 # Put the fake LND back for the scenarios after this: their error and privacy shots expect it.
 code=$(curl -s -o "$SCRATCH/unlock.out" -w '%{http_code}' -c "$SCRATCH/jar" -H "Origin: $BASE" \

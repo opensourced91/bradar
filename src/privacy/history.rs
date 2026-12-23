@@ -687,11 +687,71 @@ pub fn lightning_facts(
     labels: &LabelIndex,
     channels: &crate::lightning::channels::ChannelIndex,
 ) -> Result<super::lightning::NodeFacts, Box<dyn Error>> {
-    use super::lightning::{Funding, NodeFacts, OpenChannel};
+    use super::lightning::{Funding, NodeFacts, OpenChannel, UnavailableFinding};
+    let mut unavailable = Vec::new();
+    let reason = |features: &[&str]| {
+        features.iter().find_map(|feature| {
+            view.unavailable
+                .iter()
+                .find(|u| u.feature == *feature)
+                .map(|u| u.reason.clone())
+        })
+    };
+    // D50: both node kinds take the invoice route-hint count from the stored invoices
+    // (`ln_invoices.route_hints`); a missing live invoice read leaves the finding unavailable
+    // only when the stored facts don't produce it (filtered below).
     let invoices = match crate::lightning::store::node(conn)? {
         Some(pubkey) => crate::lightning::store::invoice_hints(conn, &pubkey)?,
         None => crate::lightning::store::InvoiceHints::default(),
     };
+    if config.lightning.is_some() {
+        let not_answered = || "Your Lightning node hasn't answered yet.".to_string();
+        if view.node.is_none() {
+            let why = not_answered();
+            for kind in ["ln_clearnet_address", "ln_hybrid"] {
+                unavailable.push(UnavailableFinding {
+                    kind,
+                    reason: why.clone(),
+                });
+            }
+        }
+        if view.channels.is_none() {
+            let why = reason(&["channels"]).unwrap_or_else(|| {
+                if view.node.is_none() {
+                    not_answered()
+                } else {
+                    "Your node's channel list isn't available.".to_string()
+                }
+            });
+            unavailable.push(UnavailableFinding {
+                kind: "ln_leaf_node",
+                reason: why,
+            });
+        }
+        if let Some(why) = reason(&["invoices"]) {
+            unavailable.push(UnavailableFinding {
+                kind: "ln_invoice_hints",
+                reason: why,
+            });
+        }
+        if view.node.is_none()
+            || view.channels.is_none()
+            || view.pending.is_none()
+            || view.closed.is_none()
+        {
+            let why = reason(&["channels", "pending", "closed"]).unwrap_or_else(|| {
+                if view.node.is_none() {
+                    not_answered()
+                } else {
+                    "Your node's channel lists aren't available.".to_string()
+                }
+            });
+            unavailable.push(UnavailableFinding {
+                kind: "ln_kyc_link",
+                reason: why,
+            });
+        }
+    }
     // Each funding tx's owned inputs, once per tx (a batch open funds several channels).
     let mut stmt = conn.prepare_cached(OWNED_INPUTS_SQL)?;
     let mut inputs: HashMap<String, Vec<OwnedInput>> = HashMap::new();
@@ -746,7 +806,7 @@ pub fn lightning_facts(
                 .collect(),
         })
         .collect();
-    Ok(NodeFacts {
+    let mut facts = NodeFacts {
         announced: view.node.as_ref().map(|n| n.announced),
         channels: view.channels.as_ref().map(|cs| {
             cs.iter()
@@ -758,5 +818,17 @@ pub fn lightning_facts(
         }),
         invoices,
         fundings,
-    })
+        unavailable: Vec::new(),
+    };
+    // A finding sourced from stored data (invoice hints, KYC link) can still be emitted before
+    // the node answers or while a live list is missing: never show it and "Not checked" too.
+    let emitted: HashSet<&'static str> = super::lightning::node_findings(&facts)
+        .iter()
+        .map(|f| f.kind.tag())
+        .collect();
+    facts.unavailable = unavailable
+        .into_iter()
+        .filter(|u| !emitted.contains(u.kind))
+        .collect();
+    Ok(facts)
 }

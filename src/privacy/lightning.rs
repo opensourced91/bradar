@@ -5,12 +5,16 @@
 //! ```text
 //!   the node's announced addresses ─► AddressCounts ─┐
 //!   open channels (private, Taproot) ────────────────┼─► NodeFacts ─► node_findings ─►
-//!   ln_invoices.route_hints ─────────────────────────┤   + advice ─► the "Your Lightning node"
-//!   funding txs' inputs (origins) ───────────────────┘               section (and the count on
+//!   invoice route hints (from stored invoices) ─────┤   + unavailable ─► the "Your Lightning node"
+//!   funding txs' inputs (origins) ───────────────────┘   + advice ─► section (and the count on
 //!                                                                    the Lightning tab)
 //!   ln_channel_txs (public, taproot) ─► coin_notes ─► merged into each coin's notes (Coins,
 //!                                                     groups, a coin's history)
 //! ```
+//!
+//! A finding whose source the node doesn't provide (or a credential doesn't allow) is reported
+//! in [`NodeFacts::unavailable`], never silently dropped as fine (D62). `ChannelCounts.taproot`
+//! is `None` when the node doesn't report the type (Core Lightning), not zero classic channels.
 //!
 //! **Node findings** (the node itself, not a coin):
 //! - [`NodeFindingKind::ClearnetAddress`] (**Exposed**) — the node announces a clearnet IP:
@@ -82,6 +86,20 @@ pub struct NodeFacts {
     pub invoices: InvoiceHints,
     /// Every channel your node funded (from the stored channel txs).
     pub fundings: Vec<Funding>,
+    /// Findings that couldn't be checked from the data this node provides, with the reason
+    /// (D62: a finding with no Core Lightning source is reported unavailable, never as fine).
+    pub unavailable: Vec<UnavailableFinding>,
+}
+
+/// A D50 node finding that couldn't be checked, and why: a backend with no source for it (D62)
+/// or a read its credential doesn't allow. The `kind` uses the same tag as the finding's
+/// [`NodeFindingKind`] variant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnavailableFinding {
+    /// The finding's tag, e.g. `"ln_invoice_hints"`.
+    pub kind: &'static str,
+    /// What the user can read about why it isn't checked.
+    pub reason: String,
 }
 
 /// One thing an observer could learn from your node. Tagged JSON like a [`super::Finding`],
@@ -142,6 +160,17 @@ pub enum NodeFindingKind {
 }
 
 impl NodeFindingKind {
+    /// Its JSON tag, e.g. `"ln_invoice_hints"`.
+    pub fn tag(&self) -> &'static str {
+        match self {
+            NodeFindingKind::ClearnetAddress { .. } => "ln_clearnet_address",
+            NodeFindingKind::Hybrid { .. } => "ln_hybrid",
+            NodeFindingKind::LeafNode { .. } => "ln_leaf_node",
+            NodeFindingKind::InvoiceHints { .. } => "ln_invoice_hints",
+            NodeFindingKind::KycLink { .. } => "ln_kyc_link",
+        }
+    }
+
     /// How serious it is (module docs).
     pub fn level(&self) -> Level {
         match self {
@@ -219,6 +248,9 @@ pub struct LightningReport {
     pub invoices_unchecked: u32,
     /// The node findings, most serious first.
     pub findings: Vec<NodeFinding>,
+    /// Findings that couldn't be checked, with why (D62); omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unavailable: Vec<UnavailableFinding>,
     /// What you can do, most serious first.
     pub advice: Vec<LnAdvice>,
 }
@@ -230,8 +262,9 @@ pub struct ChannelCounts {
     pub public: u32,
     /// Not announced.
     pub private: u32,
-    /// Taproot channels (of either kind).
-    pub taproot: u32,
+    /// Taproot channels (of either kind); `None` when the node doesn't report the type (Core
+    /// Lightning has no Taproot marker, D62 §6), never read as zero classic channels.
+    pub taproot: Option<u32>,
 }
 
 /// A `usize` count as a `u32` for the JSON (saturating: no node has 4 billion of anything).
@@ -474,10 +507,15 @@ pub fn report(facts: &NodeFacts, coins: &[CoinPrivacy]) -> LightningReport {
         channels: facts.channels.as_ref().map(|cs| ChannelCounts {
             public: count(cs.iter().filter(|c| !c.private).count()),
             private: count(cs.iter().filter(|c| c.private).count()),
-            taproot: count(cs.iter().filter(|c| c.taproot == Some(true)).count()),
+            taproot: if !cs.is_empty() && cs.iter().all(|c| c.taproot.is_none()) {
+                None
+            } else {
+                Some(count(cs.iter().filter(|c| c.taproot == Some(true)).count()))
+            },
         }),
         invoices_unchecked: facts.invoices.unchecked,
         findings,
+        unavailable: facts.unavailable.clone(),
         advice,
     }
 }

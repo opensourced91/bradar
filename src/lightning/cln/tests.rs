@@ -2395,6 +2395,28 @@ async fn the_poll_loop_over_the_real_client() {
     assert_eq!((history.payments, history.invoices), (5, 6));
     let payments: i64 = hub_payments(&db);
     assert_eq!(payments, 5);
+    // The poll stored the snapshot's channel transactions too (D48): Activity's tags; and the
+    // CLN invoice route-hint counts (D50/D62 §6) in the encrypted history, never invoice text.
+    {
+        use crate::lightning::channels::{Role, tag_of};
+        let conn = crate::util::locked(&db);
+        let tag = |txid: &str| tag_of(&conn, txid, []).unwrap().map(|t| t.role);
+        assert_eq!(tag(&"a1".repeat(32)), Some(Role::Open));
+        assert_eq!(tag(&"a8".repeat(32)), Some(Role::Close));
+        assert_eq!(tag(&"e6".repeat(32)), Some(Role::Close));
+        assert_eq!(tag(&"dc".repeat(32)), Some(Role::Sweep));
+        assert_eq!(tag(&"dd".repeat(32)), Some(Role::Sweep));
+        let hints = crate::lightning::store::invoice_hints(&conn, &info.pubkey).unwrap();
+        assert_eq!((hints.with_hints, hints.unchecked), (3, 0));
+        let with_hints: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM ln_invoices WHERE route_hints > 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(with_hints, 3);
+    }
     task.abort();
 }
 
@@ -2458,4 +2480,403 @@ fn hub_payments(db: &Arc<Mutex<Connection>>) -> i64 {
         .unwrap()
         .query_row("SELECT COUNT(*) FROM ln_payments", [], |r| r.get(0))
         .unwrap()
+}
+
+/// D48/D50/D62 §6: the snapshot's channel lists and chain moves put every open, close and sweep
+/// on the right transaction — including the HTLC transaction's one follow-up sweep — and the
+/// closed-channel list's `private` records publicity on a channel never seen open.
+#[tokio::test]
+async fn channel_lists_tag_every_open_close_and_sweep() {
+    use crate::lightning::channels::{self, Role};
+    let fake = FakeCln::start(Mode::Normal).await;
+    let node = cln(&fake, None);
+    let channels = node.channels().await.unwrap();
+    let pending = node.pending_channels().await.unwrap();
+    let closed = node.closed_channels().await.unwrap();
+    let a7 = closed
+        .iter()
+        .find(|c| c.channel_point == format!("{}:1", "a7".repeat(32)))
+        .expect("the cooperative close");
+    assert_eq!(a7.private, Some(false), "CLN's closed list says private");
+    let d8 = closed
+        .iter()
+        .find(|c| c.channel_point == format!("{}:0", "d8".repeat(32)))
+        .expect("the local force close");
+    assert_eq!(d8.private, Some(true));
+
+    let rows = channels::from_node(Some(&channels), Some(&pending), Some(&closed));
+    let roles = |txid: &str| {
+        rows.iter()
+            .filter(|r| r.txid == txid)
+            .map(|r| r.role)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(roles(&"a1".repeat(32)), [Role::Open]);
+    assert_eq!(roles(&"d4".repeat(32)), [Role::Open]);
+    assert_eq!(roles(&"e6".repeat(32)), [Role::Close]);
+    assert_eq!(roles(&"a8".repeat(32)), [Role::Close]);
+    assert_eq!(roles(&"da".repeat(32)), [Role::Sweep]);
+    assert_eq!(roles(&"dc".repeat(32)), [Role::Sweep]);
+    assert_eq!(roles(&"dd".repeat(32)), [Role::Sweep]);
+
+    let (_p, db) = test_db("cln_tags");
+    let node_key = format!("02{}", "11".repeat(32));
+    let mut conn = crate::util::locked(&db);
+    crate::lightning::store::bind_node(&mut conn, &node_key).unwrap();
+    channels::store(&mut conn, &node_key, &rows).unwrap();
+    let tag = |txid: &str| channels::tag_of(&conn, txid, []).unwrap().map(|t| t.role);
+    assert_eq!(tag(&"a1".repeat(32)), Some(Role::Open));
+    assert_eq!(tag(&"a8".repeat(32)), Some(Role::Close));
+    assert_eq!(tag(&"da".repeat(32)), Some(Role::Sweep));
+    assert_eq!(tag(&"dc".repeat(32)), Some(Role::Sweep));
+    assert_eq!(tag(&"dd".repeat(32)), Some(Role::Sweep));
+    assert_eq!(tag(&"ff".repeat(32)), None, "an ordinary tx isn't tagged");
+    let ix = channels::index(&conn).unwrap();
+    let a7_point = format!("{}:1", "a7".repeat(32));
+    let d8_point = format!("{}:0", "d8".repeat(32));
+    assert_eq!(
+        (ix.public(&a7_point), ix.taproot(&a7_point)),
+        (Some(true), None)
+    );
+    assert_eq!(
+        (ix.public(&d8_point), ix.taproot(&d8_point)),
+        (Some(false), None)
+    );
+}
+
+/// Unknown chain-move tags aren't guessed, and unrelated `wallet` / `external` events are dropped
+/// at once — even a wallet `to_wallet` spending a close's output is not a channel sweep.
+#[tokio::test]
+async fn unknown_and_unrelated_chain_moves_are_not_guessed_or_stored() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let channel_id = fake.ledger().closed_channels[2]["channel_id"]
+        .as_str()
+        .expect("d8's channel id")
+        .to_string();
+    let spent = format!("{}:0", "d9".repeat(32));
+    {
+        let mut ledger = fake.ledger();
+        ledger.chain_moves.push(fake_cln::chain_move_json(
+            30,
+            &channel_id,
+            "mystery_move",
+            0,
+            1_000,
+            1_700_000_000,
+            &spent,
+            Some(&"fe".repeat(32)),
+            1_000,
+            200,
+        ));
+        ledger.chain_moves.push(fake_cln::chain_move_json(
+            31,
+            "wallet",
+            "to_wallet",
+            0,
+            1_000,
+            1_700_000_000,
+            &spent,
+            Some(&"fb".repeat(32)),
+            1_000,
+            200,
+        ));
+        ledger.chain_moves.push(fake_cln::chain_move_json(
+            32,
+            "external",
+            "penalty",
+            0,
+            1_000,
+            1_700_000_000,
+            &spent,
+            Some(&"fc".repeat(32)),
+            1_000,
+            200,
+        ));
+    }
+    let node = cln(&fake, None);
+    let closed = node.closed_channels().await.unwrap();
+    let d8 = closed
+        .iter()
+        .find(|c| c.channel_point == format!("{}:0", "d8".repeat(32)))
+        .unwrap();
+    assert_eq!(
+        d8.sweeps,
+        vec!["da".repeat(32), "dc".repeat(32), "dd".repeat(32)],
+        "unknown and unrelated events never become sweeps"
+    );
+    let chain = crate::util::locked(&node.chain);
+    assert_eq!(chain.seen, 32, "the cursor crossed the gaps");
+    assert!(
+        !chain.spends.values().flatten().any(|s| {
+            ["fe", "fb", "fc"]
+                .iter()
+                .any(|tag| s.txid == tag.repeat(32))
+        }),
+        "unknown and unrelated events are not stored"
+    );
+    assert!(!chain.closes.contains_key("wallet"));
+}
+
+/// D62's amendment: the follow-up sweep may arrive on a later page (or after the refresh's page
+/// budget) than the HTLC transaction, with a lower block height; the link uses only the utxo
+/// txid, survives the split, and a wallet spend after the sweep stays untagged.
+#[tokio::test]
+async fn a_follow_up_sweep_across_pages_and_backwards_heights_is_tagged() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let channel_id = fake.ledger().closed_channels[2]["channel_id"]
+        .as_str()
+        .expect("d8's channel id")
+        .to_string();
+    let (d9, dc, dd, fa) = (
+        "d9".repeat(32),
+        "dc".repeat(32),
+        "dd".repeat(32),
+        "fa".repeat(32),
+    );
+    let mut moves = Vec::new();
+    moves.push(fake_cln::chain_move_json(
+        1,
+        &channel_id,
+        "channel_close",
+        0,
+        120_000,
+        1_000,
+        &format!("{d9}:0"),
+        Some(&d9),
+        300_000,
+        115,
+    ));
+    // The follow-up sweep is early in the stream; its HTLC transaction is much later.
+    moves.push(fake_cln::chain_move_json(
+        2,
+        &channel_id,
+        "to_wallet",
+        0,
+        100_000,
+        1_000,
+        &format!("{dc}:0"),
+        Some(&dd),
+        100_000,
+        120,
+    ));
+    for i in 3..=2502u64 {
+        moves.push(fake_cln::chain_move_json(
+            i,
+            "wallet",
+            "deposit",
+            0,
+            1,
+            1_000,
+            &format!("{}:0", "77".repeat(32)),
+            None,
+            1,
+            100,
+        ));
+    }
+    // The HTLC transaction arrives after five full pages, with a lower block height.
+    moves.push(fake_cln::chain_move_json(
+        2503,
+        &channel_id,
+        "htlc_timeout",
+        0,
+        20_000_000,
+        1_000,
+        &format!("{d9}:1"),
+        Some(&dc),
+        20_000_000,
+        110,
+    ));
+    // A wallet spend of the follow-up sweep's output is not a sweep.
+    moves.push(fake_cln::chain_move_json(
+        2504,
+        &channel_id,
+        "to_wallet",
+        0,
+        20_000_000,
+        1_000,
+        &format!("{dd}:0"),
+        Some(&fa),
+        20_000_000,
+        130,
+    ));
+    fake.ledger().chain_moves = moves;
+    let node = cln(&fake, None);
+    let first = node.closed_channels().await.unwrap();
+    let d8 = first
+        .iter()
+        .find(|c| c.channel_point == format!("{}:0", "d8".repeat(32)))
+        .unwrap();
+    assert!(
+        d8.sweeps.is_empty(),
+        "the follow-up is kept across the page budget until its HTLC transaction arrives"
+    );
+    let second = node.closed_channels().await.unwrap();
+    let d8 = second
+        .iter()
+        .find(|c| c.channel_point == format!("{}:0", "d8".repeat(32)))
+        .unwrap();
+    assert_eq!(d8.sweeps, vec![dc.clone(), dd.clone()]);
+    let chain = crate::util::locked(&node.chain);
+    assert!(
+        !chain.spends.contains_key(&dd),
+        "the wallet spend after the sweep is dropped"
+    );
+    assert!(
+        !chain.spends.values().flatten().any(|s| s.txid == fa),
+        "the wallet spend after the sweep is not a sweep"
+    );
+}
+
+/// D50/D62 §6: the node findings use the Core Lightning snapshot's announced addresses, private
+/// channels and the stored invoices' route hints; a finding whose source is missing is reported
+/// unavailable with the reason, never dropped as "nothing found" and never also listed while the
+/// stored data still emits it.
+#[tokio::test]
+async fn cln_findings_and_unavailable_sources() {
+    use crate::lightning::history::{Batch, InvoiceStatus};
+    use crate::lightning::store::{Mark, store as store_invoices};
+    use crate::lightning::{LightningView, State, Unavailable};
+    use crate::privacy::lightning::NodeFindingKind;
+    use crate::privacy::lightning::node_findings;
+    let fake = FakeCln::start(Mode::Normal).await;
+    for c in fake
+        .ledger()
+        .peer_channels
+        .iter_mut()
+        .filter(|c| c["state"] == "CHANNELD_NORMAL")
+    {
+        c["private"] = json!(true);
+    }
+    let node = cln(&fake, None);
+    let info = node.info().await.unwrap();
+    let pubkey = info.pubkey.clone();
+    let channels = node.channels().await.unwrap();
+    assert!(channels.iter().all(|c| c.private && c.taproot.is_none()));
+    let mut cfg = crate::wallet::config::Config::for_tests(Vec::new());
+    cfg.lightning = Some(config(&fake, None));
+    let path = crate::util::TempPath::db("cln_privacy_findings");
+    let mut conn =
+        crate::storage::store::open(&path, &crate::storage::db_key::DbKey::test()).unwrap();
+    let labels = crate::labels::LabelIndex::default();
+    let channel_ix = crate::lightning::channels::ChannelIndex::default();
+    let mut view = LightningView {
+        node: Some(info),
+        channels: Some(channels),
+        pending: Some(Default::default()),
+        closed: Some(Vec::new()),
+        ..LightningView::new(State::Connected)
+    };
+    view.unavailable.push(Unavailable {
+        feature: "invoices",
+        reason: "Invoices aren't available from a Core Lightning node.".into(),
+    });
+    let facts =
+        crate::privacy::history::lightning_facts(&conn, &view, &cfg, &labels, &channel_ix).unwrap();
+    let found = node_findings(&facts);
+    let kinds: Vec<&NodeFindingKind> = found.iter().map(|f| &f.kind).collect();
+    assert!(
+        kinds
+            .iter()
+            .any(|k| matches!(k, NodeFindingKind::ClearnetAddress { .. }))
+    );
+    assert!(
+        kinds
+            .iter()
+            .any(|k| matches!(k, NodeFindingKind::Hybrid { .. }))
+    );
+    assert!(matches!(
+        kinds
+            .iter()
+            .find(|k| matches!(k, NodeFindingKind::LeafNode { .. })),
+        Some(NodeFindingKind::LeafNode {
+            channels: 3,
+            private: 3
+        })
+    ));
+    assert_eq!(
+        facts
+            .unavailable
+            .iter()
+            .map(|u| (u.kind, u.reason.as_str()))
+            .collect::<Vec<_>>(),
+        [(
+            "ln_invoice_hints",
+            "Invoices aren't available from a Core Lightning node."
+        )]
+    );
+    let report = crate::privacy::lightning::report(&facts, &[]);
+    assert_eq!(report.channels.as_ref().unwrap().taproot, None);
+    assert_eq!(report.unavailable.len(), 1);
+
+    // A stored invoice with route hints emits the finding: live invoices unavailable is no
+    // longer listed as Not checked for it (a finding is never both shown and unavailable).
+    crate::lightning::store::bind_node(&mut conn, &pubkey).unwrap();
+    let invoice = crate::lightning::history::Invoice {
+        index: 1,
+        hash: format!("{:064x}", 1),
+        amount_msat: 1_000,
+        status: InvoiceStatus::Settled,
+        created: 1_700_000_000,
+        settled: Some(1_700_000_100),
+        expires: 1_700_086_400,
+        memo: None,
+        keysend: false,
+        route_hints: 2,
+    };
+    store_invoices(
+        &mut conn,
+        &pubkey,
+        &Batch::Invoices(vec![invoice]),
+        Mark::Newer,
+        1_000,
+    )
+    .unwrap();
+    let facts =
+        crate::privacy::history::lightning_facts(&conn, &view, &cfg, &labels, &channel_ix).unwrap();
+    assert!(matches!(
+        node_findings(&facts)
+            .iter()
+            .find(|f| matches!(f.kind, NodeFindingKind::InvoiceHints { .. }))
+            .map(|f| &f.kind),
+        Some(NodeFindingKind::InvoiceHints {
+            invoices: 1,
+            latest: 1_700_000_000
+        })
+    ));
+    assert!(facts.unavailable.is_empty(), "{:?}", facts.unavailable);
+
+    // Before the node's first answer: stored invoice hints are shown, never also Not checked;
+    // the node-only findings are still reported as unavailable.
+    let early = LightningView::new(State::Connecting);
+    let facts = crate::privacy::history::lightning_facts(&conn, &early, &cfg, &labels, &channel_ix)
+        .unwrap();
+    assert!(
+        node_findings(&facts)
+            .iter()
+            .any(|f| matches!(f.kind, NodeFindingKind::InvoiceHints { .. }))
+    );
+    let missing: Vec<&str> = facts.unavailable.iter().map(|u| u.kind).collect();
+    assert!(!missing.contains(&"ln_invoice_hints"), "{missing:?}");
+    assert!(
+        missing.contains(&"ln_clearnet_address")
+            && missing.contains(&"ln_hybrid")
+            && missing.contains(&"ln_leaf_node")
+            && missing.contains(&"ln_kyc_link"),
+        "{missing:?}"
+    );
+
+    let mut no_channels = view.clone();
+    no_channels.channels = None;
+    no_channels.unavailable.push(Unavailable {
+        feature: "channels",
+        reason: "Your rune doesn't allow listpeerchannels, so this isn't shown.".into(),
+    });
+    let facts =
+        crate::privacy::history::lightning_facts(&conn, &no_channels, &cfg, &labels, &channel_ix)
+            .unwrap();
+    let missing: Vec<&str> = facts.unavailable.iter().map(|u| u.kind).collect();
+    assert!(
+        missing.contains(&"ln_leaf_node") && missing.contains(&"ln_kyc_link"),
+        "{missing:?}"
+    );
 }

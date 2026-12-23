@@ -161,15 +161,20 @@ fee rate it names is masked, like every fee rate.
 
 With a [Lightning node](lightning.md#lightning) connected, a last section says what someone
 watching the Lightning network or the chain could learn about the node itself — worked out from
-what your node already tells this app, with no new request. Each finding has a line of **what an
-observer sees**, and **Why? · What you can do**. Your node's addresses are only ever shown by
-kind (onion, IPv4, IPv6), never the address itself.
+what your node already tells this app with its read-only credential. Each finding has a line of
+**what an observer sees**, and **Why? · What you can do**. Your node's addresses are only ever
+shown by kind (onion, IPv4, IPv6), never the address itself.
 
 ![Your Lightning node: "Open channels: 2 public · 1 private · 0 Taproot."; Exposed — "Your node announces 1 IPv4 address to the Lightning network." with what an observer sees and Why? · What you can do opened; Caution — "Your node announces both an onion address and a clearnet one."; Caution — "2 invoices you issued carried route hints"; then What you can do: Exposed "Announce only your onion address", Caution "Prefer private or Taproot channels", Caution "Keep the change of a public channel's funding apart" with the coin](../images/privacy-lightning.png)
 
+With a Core Lightning node the channel counts omit the Taproot count it does not report, and the
+page says so:
+
+![Your Lightning node with a Core Lightning node: "Open channels: 2 public · 1 private. Your node does not report whether its channels are Taproot."; the clearnet, hybrid and invoice-hint findings and their advice](../images/privacy-lightning-cln.png)
+
 | Finding | Level | What it means | What you can do |
 |---|---|---|---|
-| **Your node announces an IPv4 / IPv6 address** | **Exposed** | Every address a node announces is public: anyone can look up where it runs. | Announce only your onion address (in LND: run with Tor, listen on this machine only, no `externalip` / `externalhosts`). |
+| **Your node announces an IPv4 / IPv6 address** | **Exposed** | Every address a node announces is public: anyone can look up where it runs. | Announce only your onion address (in LND: run with Tor, listen on this machine only, no `externalip` / `externalhosts`; in Core Lightning: no public `announce-addr`, listen on this machine only, `bind-addr` on the loopback address, `proxy` and `always-use-proxy=true`). |
 | **Your node announces both an onion address and a clearnet one** | Caution | Whoever reaches the onion can tie it to the clearnet address: the onion no longer hides where the node runs. | Announce only the onion. |
 | **Your node has a single open channel**, or **all of its channels are private** | Caution | Nothing else passes through your node, so your peer can tell every payment through it starts or ends with you. | Keep more than one channel open if you can. |
 | **N invoices you issued carried route hints** | Caution | An invoice paid through a private channel names that channel (a route hint), and through it the transaction that funded it — to whoever is shown the invoice. | Share invoices only with the people paying them, or keep a public channel open for receiving. |
@@ -177,7 +182,13 @@ kind (onion, IPv4, IPv6), never the address itself.
 
 A node that announces **only an onion address** is told so — that is the private setup, not a
 finding. Invoices stored before the app recorded route hints are counted as *not checked yet*;
-**Rescan from scratch** (Settings → Data) fetches them again. Advice appears only when a
+**Rescan from scratch** (Settings → Data) fetches them again. With a Core Lightning node, the
+report uses its closed-channel list too, and its stored invoices' route-hint counts. Core
+Lightning does not say whether a channel is Taproot, so the Taproot count is left out and the
+page says so; a close's classic-or-Taproot note comes from the chain. When a finding cannot be
+checked (for example a read your rune does not allow), the page lists it under *Not checked*
+with the reason instead of saying nothing was found; a finding from data already stored is
+never also listed there. Advice appears only when a
 finding or a coin's note makes it relevant: *Fund channels with non-KYC coins*, *Announce only
 your onion address*, *Prefer private or Taproot channels*, *Don't fund a channel with coins from
 separate groups* (a funding spent several of your coins together — that merge is also noted on

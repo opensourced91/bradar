@@ -46,11 +46,14 @@
 //!   opening channel with no amounts also adds nothing to the balance instead of refusing it.
 //!   `scratch_txid` is never a
 //!   closing txid — a `channel_close` chain move names the actual close transaction when it
-//!   exists. Closed channels come from `listclosedchannels`; one with no `channel_close` move
-//!   yet is still listed, with its close height and closing txid unknown. `listchainmoves` gives
-//!   the close and sweeps (a `to_wallet`, `htlc_timeout`, `htlc_fulfill` or `penalty` move
-//!   spending a close output, and one more step only from an `htlc_timeout` / `htlc_fulfill`
-//!   move, D62's amendment). `graph sync` is `None`, never invented as `true`.
+//!   exists. Closed channels come from `listclosedchannels` (whose `private` keeps publicity
+//!   when a channel was never seen open); one with no `channel_close` move yet is still
+//!   listed, with its close height and closing txid unknown. `listchainmoves` gives the close
+//!   and sweeps (a `to_wallet`, `htlc_timeout`, `htlc_fulfill` or `penalty` move spending a
+//!   close output, and one more step only from an `htlc_timeout` / `htlc_fulfill` move, D62's
+//!   amendment). Unknown tags are not guessed and unrelated `wallet` / `external` events are
+//!   dropped; unneeded spends are pruned once the stream is caught up, so a link spanning pages
+//!   or calls doesn't depend on arrival order. `graph sync` is `None`, never invented as `true`.
 //! - **Close cause, not close type (D62's amendment).** `close_cause` says why a channel
 //!   closed, so it maps to a Core Lightning-specific value that claims no more than that:
 //!   `user` → `CLOSED_BY_YOU`, `remote` → `CLOSED_BY_PEER`, `protocol` →
@@ -397,9 +400,13 @@ impl Cln {
     }
 
     /// Read any new chain moves from the cursor (bounded by [`CHAIN_MOVE_PAGES`] pages) and
-    /// keep only the close and sweep facts the snapshot uses.
+    /// keep only the close and sweep facts the snapshot uses. Events on an unrelated `wallet` /
+    /// `external` account and unknown tags are dropped at once, never stored or logged. Unneeded
+    /// spends are pruned only once the stream is caught up, so a link that spans pages or calls
+    /// (D62's amendment) never depends on the order they arrive in.
     async fn refresh_chain_moves(&self) -> Result<(), NodeError> {
         let limit = history::PAGE_MAX;
+        let mut caught_up = false;
         for _ in 0..CHAIN_MOVE_PAGES {
             let offset = locked(&self.chain).seen;
             let page: RawChainMoves = self
@@ -417,6 +424,9 @@ impl Cln {
                         return Err(bad_chain_moves());
                     }
                     previous = m.created_index;
+                    if matches!(m.account_id.as_str(), "wallet" | "external") {
+                        continue; // unrelated wallet/external event: dropped (D62 §6)
+                    }
                     let tag = m.primary_tag.as_str();
                     match tag {
                         "channel_close" => {
@@ -438,7 +448,7 @@ impl Cln {
                                 });
                             }
                         }
-                        _ => {} // unrelated event: dropped, never kept or logged (D62 §6)
+                        _ => {} // unknown tag: not guessed, never stored or logged (D62 §6)
                     }
                 }
                 if previous != offset {
@@ -446,10 +456,11 @@ impl Cln {
                 }
             }
             if count < limit as usize {
+                caught_up = true;
                 break; // a short page: the stream is caught up
             }
         }
-        {
+        if caught_up {
             let mut chain = locked(&self.chain);
             retain_reachable_spends(&mut chain);
         }
@@ -685,6 +696,7 @@ impl LightningNode for Cln {
                 close_type: close_type(&c.close_cause).into(),
                 closing_txid: close.and_then(|e| e.spending_txid.clone()),
                 sweeps,
+                private: c.private,
             });
         }
         // Newest first; a close with no recorded chain move has no height and sorts last.
@@ -1201,6 +1213,8 @@ struct RawClosedChannel {
     total_msat: u64,
     final_to_us_msat: u64,
     close_cause: String,
+    #[serde(default)]
+    private: Option<bool>,
 }
 
 #[derive(Deserialize)]

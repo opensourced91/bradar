@@ -1123,6 +1123,7 @@ mod expected {
                     close_type: "COOPERATIVE_CLOSE".into(),
                     closing_txid: Some(hex(&[0xa8; 32])),
                     sweeps: Vec::new(),
+                    private: None,
                 },
                 ClosedChannel {
                     remote_pubkey: pubkey(0xf6),
@@ -1134,6 +1135,7 @@ mod expected {
                     close_type: "REMOTE_FORCE_CLOSE".into(),
                     closing_txid: Some(hex(&[0xf7; 32])),
                     sweeps: vec![hex(&[0xf8; 32])],
+                    private: None,
                 },
             ],
             balance: ChannelBalance {
