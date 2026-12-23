@@ -522,7 +522,8 @@
     $("ln-acc-box").hidden = !ln;
     const cln = !!ln && kind === "cln";
     $("ln-acc-intro-lnd").hidden = cln;
-    $("ln-acc-intro-cln").hidden = !cln;
+    $("ln-acc-read").hidden = cln;
+    $("ln-acc-read-box").hidden = cln;
   }
   // Change opens the form; Cancel closes it with the stored values back in.
   function changeNode(which) {

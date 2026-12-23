@@ -85,7 +85,7 @@
     check($("ln-kind-cln").getAttribute("aria-pressed") === "true" && $("ln-kind-lnd").getAttribute("aria-pressed") === "false" &&
           $("ln-lnd-link-box").hidden && !$("ln-cln-address-hint").hidden && $("ln-lnd-step2").hidden && !$("ln-cln-step2").hidden &&
           $("ln-lnd-cred").hidden && !$("ln-cln-cred").hidden, "Core Lightning chosen: the lndconnect link and macaroon steps give way to the rune ones");
-    eq([$("ln-cert-label").textContent, $("ln-port").placeholder], ["Your node's server.pem", "3010"], "Core Lightning's certificate file and clnrest's usual port");
+    eq([$("ln-cert-label").textContent, $("ln-port").placeholder, $("ln-port").value], ["Your node's server.pem", "3010", ""], "Core Lightning's certificate file, clnrest's usual port and an empty port (the default applies)");
     $("ln-rune-create").textContent = RUNE_CMD;
     $("ln-copy-rune").click(); await settle();
     eq(clipboard[clipboard.length - 1], RUNE_CMD, "the rune command has its own Copy button");
@@ -124,8 +124,8 @@
           !$("ln-current").textContent.includes("unavailable on Core Lightning") && !$("ln-current").textContent.includes("macaroon") &&
           $("ln-current-note").hidden, "a complete rune: rune summary, 5 of 5 calls, no missing-permission warning");
     check($("ln-remove-hint").textContent.includes("rune and certificate") && !$("ln-remove-hint").textContent.includes("macaroon") &&
-          !$("ln-acc-intro-cln").hidden && $("ln-acc-intro-lnd").hidden,
-      "the remove hint and the on-chain wallet introduction follow the node kind");
+          $("ln-acc-intro-lnd").hidden && $("ln-acc-read").hidden,
+      "the remove hint and the on-chain wallet button follow the node kind");
     const clnMissingCfg = { ...lnClnCfg, lightning: { ...lnClnCfg.lightning,
       calls: CLN_CALLS.filter(c => c !== "listsendpays"), missing: ["listsendpays", "unavailable on Core Lightning"] } };
     BT.S.cfg.server = clnMissingCfg; BT.showSection("node"); await settle();
@@ -143,6 +143,12 @@
     check(!$("ln-form").hidden && $("ln-summary-box").hidden && $("ln-kind-cln").getAttribute("aria-pressed") === "true" &&
           !$("ln-cln-cred").hidden && $("ln-lnd-cred").hidden && document.activeElement === $("ln-onion"),
       "Change on a Core Lightning node opens the rune steps at its onion address");
+    eq(String($("ln-port").value), "3010", "opening Change fills in the stored Core Lightning port");
+    $("ln-kind-lnd").click(); await settle();
+    check($("ln-port").value === "" && $("ln-port").placeholder === "8080",
+      "switching a stored Core Lightning node to LND clears the clnrest port so LND's 8080 default applies");
+    $("ln-kind-cln").click(); await settle();
+    eq($("ln-port").value, "3010", "switching back to the stored kind restores the stored Core Lightning port");
     $("ln-port").value = "3011"; await saveWith("ln-save", "ln", "pw");
     const cport = JSON.parse(fetchLog.filter(f => f.url === "/config").pop().body).lightning;
     eq(cport, { onion: ONION_LN, port: 3011, kind: "cln" }, "changing a CLN port only: kind cln, no rune sent (the stored one is kept)");
@@ -160,7 +166,7 @@
     // A macaroon missing a call keeps its old warning and advice (no core-lightning phrase).
     const lndMissing = { ...lnClnCfg, lightning: { kind: "lnd", onion: ONION_LN, port: 8080,
       calls: ["/lnrpc.Lightning/GetInfo"], missing: ["/lnrpc.Lightning/ListChannels"], cert_pinned: false } };
-    check(BT.lnCurrentText(lndMissing.lightning).includes("macaroon set · 1 of 2 calls allowed (not ListChannels)") &&
+    check(BT.lnCurrentText(lndMissing.lightning).includes("LND · macaroon set · 1 of 2 calls allowed (not ListChannels)") &&
           !BT.lnCurrentText(lndMissing.lightning).includes("unavailable on Core Lightning"),
       "an LND macaroon missing a call keeps its macaroon summary");
 
@@ -173,7 +179,7 @@
     await settle();
     BT.S.stale.cfg = true; G.location.hash = "#overview"; fire("hashchange"); G.location.hash = "#settings"; fire("hashchange"); await settle();
     $("sub-node").click(); await settle();
-    check($("ln-current").textContent.includes(":8080 · macaroon set · 7 of 7 calls allowed · certificate pinned") && !$("ln-remove-box").hidden &&
+    check($("ln-current").textContent.includes(":8080 · LND · macaroon set · 7 of 7 calls allowed · certificate pinned") && !$("ln-remove-box").hidden &&
           !$("ln-summary-box").hidden && $("ln-form").hidden, "a stored node: a summary line (where, how many calls, pinned) with Change — and Remove");
     check(!$("ln-acc-box").hidden, "…and Wallets offers 'Watch the node's on-chain wallet'");
     const pageN = readFile(`${root}/src/web/index.html`);
@@ -186,7 +192,12 @@
     check($("ln-form").hidden && String($("ln-port").value) === "8080" && document.activeElement === $("ln-change"), "Cancel closes them, the stored values back");
     $("ln-change").click(); await settle();
     eq([$("ln-onion").value, String($("ln-port").value), $("ln-cert").value, $("ln-mac-hex").value], [ONION_LN, "8080", "", ""], "only the address is filled in");
-    eq(BT.lnCurrentText({ ...lnCfg.lightning, calls: lnCfg.lightning.calls.slice(0, 2), missing: lnCfg.lightning.calls.slice(2), cert_pinned: false }).split(" · ").slice(2).join(" · "),
+    $("ln-kind-cln").click(); await settle();
+    check($("ln-port").value === "" && $("ln-port").placeholder === "3010",
+      "switching a stored LND node to Core Lightning clears the LND port so clnrest's 3010 default applies");
+    $("ln-kind-lnd").click(); await settle();
+    eq($("ln-port").value, "8080", "switching back to the stored kind restores the stored LND port");
+    eq(BT.lnCurrentText({ ...lnCfg.lightning, calls: lnCfg.lightning.calls.slice(0, 2), missing: lnCfg.lightning.calls.slice(2), cert_pinned: false }).split(" · ").slice(3).join(" · "),
       "2 of 7 calls allowed (not PendingChannels, ClosedChannels, ChannelBalance, ListPayments, ListInvoices) · any certificate for this onion", "a subset and no pin, in words");
     fetchLog.length = 0;
     routes.unshift(["/config", [200, ""]]);

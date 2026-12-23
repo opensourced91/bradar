@@ -310,7 +310,7 @@
     const n = (c.calls || []).length;
     const missing = lnMissingCalls(c).map(x => String(x).split("/").pop());
     const all = n + missing.length; // the app's calls: allowed + really missing
-    const credential = kind === "cln" ? "Core Lightning · rune set" : "macaroon set";
+    const credential = kind === "cln" ? "Core Lightning · rune set" : "LND · macaroon set";
     return `${shortOnion(c.onion)}:${c.port} · ${credential} · ${n} of ${all} calls allowed` +
       (missing.length ? ` (not ${missing.join(", ")})` : "") +
       ` · ${c.cert_pinned ? "certificate pinned" : "any certificate for this onion"}`;
@@ -364,11 +364,15 @@
     $("ln-port").placeholder = kind === "cln" ? "3010" : "8080";
   }
   // Switch the node kind in the open form: the kind's fields are different, so start its
-  // credential and certificate empty (the stored node's are never returned anyway).
+  // credential and certificate empty (the stored node's are never returned anyway). The port
+  // is the stored node's when switching back to its kind, else empty so the kind's default
+  // applies (LND 8080, clnrest 3010).
   function setLightningKind(kind) {
     const next = kind === "cln" ? "cln" : "lnd";
     if (S.ln.formKind === next) return;
     S.ln.formKind = next;
+    const stored = S.cfg.server?.lightning ?? null;
+    $("ln-port").value = stored && lnKind(stored) === next ? String(stored.port ?? "") : "";
     $("ln-link").value = "";
     $("ln-cert").value = "";
     $("ln-mac-hex").value = "";
@@ -406,7 +410,7 @@
   const accWallets = data => asList(data?.proposal?.accounts).flatMap(a => asList(a.wallets));
   // Core Lightning has no watch-only wallet import (D62 §7): say so plainly, never as a missing
   // macaroon permission. The exact phrase is the one the server's `missing` carries.
-  const accountsUnavailableHTML = `<div class="ln-missing"><p class="msg">The node's on-chain wallet is unavailable on Core Lightning: Core Lightning doesn't give this app a watch-only descriptor or xpub to import, so there are no accounts to watch here.</p></div>`;
+  const accountsUnavailableHTML = `<div class="ln-missing"><p class="msg">The node's on-chain wallet is unavailable on Core Lightning: Core Lightning doesn't give this app a watch-only descriptor or xpub to import, so there are no accounts to watch here. Your other wallets stay as they are.</p></div>`;
   // The dialog (pure over S and the page's commands). Names from the node are escaped.
   function accountsHTML(acc) {
     const kind = lnKind(S.cfg.server?.lightning);

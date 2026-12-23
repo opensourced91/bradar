@@ -479,7 +479,7 @@ this one. The Lightning tab keeps a *Payments* card that links there.
 
 ## Watching the node's wallet (D48)
 
-Settings → Wallets → *Watch the node's on-chain wallet* is shown once a Lightning node is set: for LND a one-time, confirmed import; for Core Lightning it reports that the node's on-chain wallet is unavailable (D62 §7) — no descriptor is guessed and nothing is imported.
+Settings → Wallets → *Watch the node's on-chain wallet* is shown once a Lightning node is set: for LND a one-time, confirmed import; for Core Lightning it reports that the node's on-chain wallet is unavailable (D62 §7) — no descriptor is guessed, nothing is imported and no read-accounts button is shown.
 
 ```mermaid
 sequenceDiagram
@@ -497,7 +497,7 @@ sequenceDiagram
   Note over M: the normal config save: validate, vault, engine restart
 ```
 
-- **Core Lightning: unavailable (D62 §7).** Core Lightning has no watch-only descriptor or xpub for its on-chain wallet, so `rune::check` never grants `Call::Accounts`. `GET /api/lightning/accounts` answers `{missing: "unavailable on Core Lightning", proposal: null}` without asking the node, and `GET /api/config` carries the same phrase in `missing` (which the page does not count as a missing call). The page shows it as plain information — no macaroon warning or command and no substitute or guessed descriptor. Independently configured wallets stay when the Lightning node is removed.
+- **Core Lightning: unavailable (D62 §7).** Core Lightning has no watch-only descriptor or xpub for its on-chain wallet, so `rune::check` never grants `Call::Accounts`. `GET /api/lightning/accounts` answers `{missing: "unavailable on Core Lightning", proposal: null}` without asking the node, and `GET /api/config` carries the same phrase in `missing` (which the page does not count as a missing call). The page shows it once as plain information, with the read button hidden — no macaroon warning or command and no substitute or guessed descriptor. Independently configured wallets stay when the Lightning node is removed.
 - **One operation at a time.** `AppState::ln_accounts` has one permit. After the route acquires it,
   a spawned operation task owns it through the node read and the store-backed proposal; dropping
   the browser's handler only detaches that task's `JoinHandle`, so the permit is released when the

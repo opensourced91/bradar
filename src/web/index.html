@@ -282,8 +282,7 @@
       <div id="ln-acc-box" hidden>
         <h3 id="h-ln-acc">Watch the node's on-chain wallet</h3>
         <p class="hint" id="ln-acc-intro-lnd">Your Lightning node keeps an on-chain wallet of its own: the coins it opens channels with and gets back when they close. Read its account keys (public keys only) and choose which to watch here, next to your other wallets. Nothing is added until you save; removing the Lightning node later keeps these wallets.</p>
-        <p class="hint" id="ln-acc-intro-cln" hidden>Core Lightning doesn't give this app a watch-only descriptor or xpub for its on-chain wallet, so it can't be imported here: the node's on-chain wallet is unavailable on Core Lightning. Your other wallets stay as they are.</p>
-        <div class="actions"><button type="button" class="btn-sm" id="ln-acc-read">Read the node's accounts</button></div>
+        <div class="actions" id="ln-acc-read-box"><button type="button" class="btn-sm" id="ln-acc-read">Read the node's accounts</button></div>
         <div id="ln-acc-body" class="ln-acc" role="region" aria-labelledby="h-ln-acc" aria-live="polite"></div>
         <div id="ln-acc-save-box" hidden>
           <div class="actions">

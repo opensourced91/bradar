@@ -680,7 +680,7 @@ cat >"$SCRATCH/plan-lightning-cln.json" <<EOF
   {"js": "location.hash = '#settings'", "wait": 1.5},
   {"js": "click(\$('sub-node'))", "wait": 1},
   {"shot": "settings-node-cln", "height": "full"},
-  {"js": "click(\$('sub-wallets')); click(\$('ln-acc-read'))", "wait": 1},
+  {"js": "click(\$('sub-wallets'))", "wait": 1},
   {"until": "\$('ln-acc-body').textContent.includes('unavailable on Core Lightning')", "timeout": 30, "wait": 0.5},
   {"js": "\$('h-ln-acc').scrollIntoView()", "wait": 0.5},
   {"shot": "settings-wallets-cln", "clip": "#ln-acc-box", "pad": 8},

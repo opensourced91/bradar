@@ -121,7 +121,7 @@ Lightning has no watch-only descriptor or xpub for it, only addresses it already
 app shows that plain reason in the section and does not ask for accounts or guess a descriptor.
 Nothing is imported or changed; your other wallets stay as they are.
 
-![Watch the node's on-chain wallet with a Core Lightning node: the plain note that the node's on-chain wallet is unavailable on Core Lightning, with no accounts, tickboxes, import button or macaroon command](../images/settings-wallets-cln.png)
+![Watch the node's on-chain wallet with a Core Lightning node: the plain note that the node's on-chain wallet is unavailable on Core Lightning, with no Read the node's accounts button, accounts, tickboxes or macaroon command](../images/settings-wallets-cln.png)
 
 **With LND:**
 
@@ -171,7 +171,7 @@ Your Electrum server, and your Lightning node if you connect one. Once each is s
 **summary line** — its state, where it is, and how it is reached — with **Change**, which opens
 its form (**Cancel** closes it with the stored values back in).
 
-![Settings → Node with both set up: Electrum server — "Live · fakenodefa…kenode.onion:50001 · Tor 127.0.0.1:… · gap limit 1000" with Change; Lightning — "Connected · fakenodefa…kenode.onion:8080 · macaroon set · 8 of 8 calls allowed · any certificate for this onion" with Change; at the bottom the danger area "Remove the Lightning node" with Remove Lightning node…](../images/settings-node.png)
+![Settings → Node with both set up: Electrum server — "Live · fakenodefa…kenode.onion:50001 · Tor 127.0.0.1:… · gap limit 1000" with Change; Lightning — "Connected · fakenodefa…kenode.onion:8080 · LND · macaroon set · 8 of 8 calls allowed · any certificate for this onion" with Change; at the bottom the danger area "Remove the Lightning node" with Remove Lightning node…](../images/settings-node.png)
 
 **Electrum server.** The same fields as at [setup](getting-started.md#set-up-your-vault): Tor proxy, Electrum
 port, onion address and gap limit. **Save connection**, then your passphrase.
