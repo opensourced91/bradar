@@ -2087,6 +2087,105 @@ fn the_three_loading_paths_agree_on_a_deposits_change() {
     );
 }
 
+// D67 §1, §6: the detail's one-transaction index carries a wallet default's named source
+// into its direct sources, so a spend with a labelled coin finds both sources.
+#[test]
+fn the_detail_index_names_a_wallet_default_source() {
+    use crate::labels;
+    use crate::storage::db_key::DbKey;
+    use crate::storage::store::{self, InputRow, OutputRow, OwnedAddress, TxRecord};
+    use crate::util::TempPath;
+
+    let mut cfg = config();
+    cfg.wallets = vec![crate::wallet::config::Wallet {
+        name: "Exchange".into(),
+        descriptor: crate::testing::fake_electrum::segwit_descriptor(),
+        origin: Some(Origin::Kyc),
+        origin_source: Some("exchange-a".into()),
+        source: None,
+        chain: None,
+    }];
+    let wid = cfg.wallets[0].id().unwrap();
+    let path = TempPath::db("privacy_detail_wallet_default_source");
+    let mut conn = store::open(&path, &DbKey::test()).unwrap();
+    let (a1, a2, theirs) = (addr('w', 1), addr('w', 2), addr('w', 0xaa));
+    let owned = |address: &str| OwnedAddress {
+        address: address.to_string(),
+        wallet_id: wid.clone(),
+        chain: 0,
+        index: 0,
+    };
+    store::record_addresses(&mut conn, &[owned(&a1), owned(&a2)]).unwrap();
+    let id = |n: u8| format!("{n:02x}").repeat(32);
+    let out = |vout: i64, value: i64, address: &str| OutputRow {
+        vout,
+        value,
+        address: Some(address.to_string()),
+    };
+    let input = |prev: String, vin: i64, value: i64, address: &str| InputRow {
+        vin,
+        prev_txid: prev,
+        prev_vout: 0,
+        spent: Some((value, Some(address.to_string()))),
+        sequence: u32::MAX,
+        low_r: None,
+    };
+    let record = |n: u8, inputs: Vec<InputRow>, outputs: Vec<OutputRow>| TxRecord {
+        txid: id(n),
+        height: 100 + i64::from(n),
+        block_time: 1_600_000_000,
+        fee: Some(1_000),
+        vsize: 141,
+        version: 2,
+        locktime: 0,
+        outputs,
+        inputs,
+    };
+    // 1: an untagged receive (the wallet's default, exchange-a). 2: a #kyc:exchange-b receive.
+    // 3: spends both.
+    for rec in [
+        record(
+            1,
+            vec![input(id(0xe1), 0, 51_000, &theirs)],
+            vec![out(0, 50_000, &a1)],
+        ),
+        record(
+            2,
+            vec![input(id(0xe2), 0, 41_000, &theirs)],
+            vec![out(0, 40_000, &a2)],
+        ),
+        record(
+            3,
+            vec![input(id(1), 0, 50_000, &a1), input(id(2), 1, 40_000, &a2)],
+            vec![out(0, 89_000, &theirs)],
+        ),
+    ] {
+        store::insert_tx_atomic(&mut conn, &rec).unwrap();
+    }
+    labels::store::save(&mut conn, LabelType::Tx, &id(2), "#kyc:exchange-b", None).unwrap();
+    let labels = labels::store::index(&conn).unwrap();
+    let detail = crate::wallet::transactions::detail(&conn, std::slice::from_ref(&wid), &id(3))
+        .unwrap()
+        .unwrap();
+    let view = TxView::new(&detail.inputs, &detail.outputs);
+    let one = history::index(&conn, &view, &[], &cfg, &labels, &Default::default()).unwrap();
+    assert_eq!(
+        one.coin_sources(&id(1), 0, Some(&wid)),
+        [KnownSource {
+            source: Some("exchange-a".into()),
+            how: Knows::WalletDefault,
+        }]
+    );
+    let found = analyze(&view, &one, &settings());
+    assert!(
+        found.iter().any(|f| f.kind
+            == FindingKind::SourcesTogether {
+                sources: vec!["exchange-a".into(), "exchange-b".into()],
+            }),
+        "{found:?}"
+    );
+}
+
 // ---------- KYC source names in the findings (D67 §5) ----------
 
 #[test]
