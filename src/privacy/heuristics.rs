@@ -2,12 +2,13 @@
 //! [`HistoryIndex`] and the [`Settings`], listed in [`super::HEURISTICS`]. Each rule, its
 //! thresholds and why, sits on its function.
 
+use super::sources::Knows;
 use super::{
     CHANGE_CHAIN, ChangeReason, Coin, CoinjoinKind, Finding, FindingKind, HistoryIndex, Level,
     Settings, TxView, WalletScript,
 };
 use crate::labels::Origin;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A "round" amount: a multiple of 10,000 sats (0.0001 BTC). People and invoices pay round
 /// amounts; change, being what's left over, almost never is.
@@ -123,7 +124,9 @@ pub fn merged_coins(tx: &TxView<'_>, _: &HistoryIndex, _: &Settings) -> Vec<Find
 
 /// **KYC and non-KYC merged — Exposed** (D40): among your inputs, at least one coin whose origin
 /// is KYC and one whose origin is non-KYC (your `#kyc` / `#nokyc` label tags, else the wallet's
-/// default origin — via the index, [`HistoryIndex::coin_origin`]).
+/// default origin — via the index, [`HistoryIndex::coin_origin`]). The named sources that
+/// directly knew the KYC inputs before this spend are carried along when there are any (D67 §5);
+/// a source that learns the coins only from this deposit (`Knows::Deposit`) does not count.
 /// Observers assume the inputs have one owner, and whoever holds the KYC records (an exchange,
 /// anyone it shares them with) knows that owner's name — now for the non-KYC coins too. A coin
 /// of unknown origin counts as neither. Not for a coinjoin (its inputs aren't linked).
@@ -132,14 +135,25 @@ pub fn kyc_merge(tx: &TxView<'_>, index: &HistoryIndex, _: &Settings) -> Vec<Fin
         return Vec::new();
     }
     let (mut kyc, mut non_kyc) = (Vec::new(), Vec::new());
+    let mut sources = BTreeSet::new();
     for (coin, owned) in tx.owned_inputs() {
-        match coin
-            .spends
-            .map(|(txid, vout)| index.origin(txid, vout, Some(owned.wallet)))
-        {
-            Some(Origin::Kyc) => kyc.push(coin.n),
-            Some(Origin::NonKyc) => non_kyc.push(coin.n),
-            Some(Origin::Unknown) | None => {}
+        let Some((txid, vout)) = coin.spends else {
+            continue;
+        };
+        match index.origin(txid, vout, Some(owned.wallet)) {
+            Origin::Kyc => {
+                kyc.push(coin.n);
+                for known in index.coin_sources(txid, vout, Some(owned.wallet)) {
+                    if known.how == Knows::Deposit {
+                        continue;
+                    }
+                    if let Some(name) = known.source {
+                        sources.insert(name);
+                    }
+                }
+            }
+            Origin::NonKyc => non_kyc.push(coin.n),
+            Origin::Unknown => {}
         }
     }
     if kyc.is_empty() || non_kyc.is_empty() {
@@ -151,10 +165,106 @@ pub fn kyc_merge(tx: &TxView<'_>, index: &HistoryIndex, _: &Settings) -> Vec<Fin
         kind: FindingKind::KycMerge {
             kyc: count(kyc.len()),
             non_kyc: count(non_kyc.len()),
+            sources: sources.into_iter().collect(),
         },
         level: Level::Exposed,
         outputs: Vec::new(),
         inputs,
+    }]
+}
+
+/// **Two sources together — Caution** (D67 §5): your inputs include coins directly known to two
+/// or more named KYC sources, and at least one of those sources does not directly know every
+/// input that has a named source. Spending the coins together lets a source that knows one link
+/// the coins only another knew. Reads each input's direct sources
+/// ([`HistoryIndex::coin_sources`]) as they stood before this spend — a source that learns a coin
+/// only from this deposit (`Knows::Deposit`) does not count; unnamed sources do not count either.
+/// Not for a coinjoin (its inputs aren't linked).
+pub fn sources_together(tx: &TxView<'_>, index: &HistoryIndex, _: &Settings) -> Vec<Finding> {
+    if detect_coinjoin(tx).is_some() {
+        return Vec::new();
+    }
+    let mut known_by_input: Vec<(u32, BTreeSet<String>)> = Vec::new();
+    let mut all: BTreeSet<String> = BTreeSet::new();
+    for (coin, owned) in tx.owned_inputs() {
+        let Some((txid, vout)) = coin.spends else {
+            continue;
+        };
+        let known: BTreeSet<String> = index
+            .coin_sources(txid, vout, Some(owned.wallet))
+            .into_iter()
+            .filter(|known| known.how != Knows::Deposit)
+            .filter_map(|known| known.source)
+            .collect();
+        if known.is_empty() {
+            continue;
+        }
+        all.extend(known.iter().cloned());
+        known_by_input.push((coin.n, known));
+    }
+    if all.len() < 2 {
+        return Vec::new();
+    }
+    // Every named source already knowing every input with a named source adds nothing.
+    let all_known = all.iter().all(|source| {
+        known_by_input
+            .iter()
+            .all(|(_, known)| known.contains(source))
+    });
+    if all_known {
+        return Vec::new();
+    }
+    let mut inputs: Vec<u32> = known_by_input.iter().map(|(n, _)| *n).collect();
+    inputs.sort_unstable();
+    vec![Finding {
+        kind: FindingKind::SourcesTogether {
+            sources: all.into_iter().collect(),
+        },
+        level: Level::Caution,
+        outputs: Vec::new(),
+        inputs,
+    }]
+}
+
+/// **Non-KYC deposit — Exposed** (D67 §5): `tx` is a deposit (D67 §2: a tagged payment spending
+/// at least one coin of yours, with an output that isn't yours, not a coinjoin or channel
+/// opening) whose transaction label names at least one KYC source, and at least one owned input
+/// has non-KYC origin (a label tag, else the wallet's default — [`HistoryIndex::origin`]).
+/// Paying a source with non-KYC coins shows that source those coins are yours. It reads the
+/// deposit facts in [`HistoryIndex::deposit_sources`]; an unknown txid, an unnamed deposit and a
+/// deposit of KYC coins stay silent.
+pub fn non_kyc_deposit(tx: &TxView<'_>, index: &HistoryIndex, _: &Settings) -> Vec<Finding> {
+    let Some(txid) = tx.txid else {
+        return Vec::new();
+    };
+    let sources: BTreeSet<&str> = index
+        .deposit_sources(txid)
+        .iter()
+        .filter_map(|source| source.as_deref())
+        .collect();
+    if sources.is_empty() {
+        return Vec::new();
+    }
+    let non_kyc: Vec<u32> = tx
+        .owned_inputs()
+        .filter(|(coin, owned)| {
+            coin.spends.is_some_and(|(txid, vout)| {
+                index.origin(txid, vout, Some(owned.wallet)) == Origin::NonKyc
+            })
+        })
+        .map(|(coin, _)| coin.n)
+        .collect();
+    if non_kyc.is_empty() {
+        return Vec::new();
+    }
+    vec![Finding {
+        kind: FindingKind::NonKycDeposit {
+            sources: sources.into_iter().map(str::to_string).collect(),
+            non_kyc: count(non_kyc.len()),
+        },
+        level: Level::Exposed,
+        inputs: non_kyc,
+        outputs: Vec::new(),
     }]
 }
 

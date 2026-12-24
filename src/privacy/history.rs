@@ -5,7 +5,9 @@
 //! **Bounded.** For one tx: one indexed count (`idx_outputs_address`) per **distinct owned
 //! address** of the tx, plus a pass over the pending transactions the engine already holds in
 //! memory (at most `MAX_PENDING_TXS`), plus — for your wallets' change habits (D43) — the
-//! whole history once, as below. For the coins: **three queries**, each one pass over a
+//! whole history once, as below. The one-transaction index carries the same direct sources and
+//! deposit label sources as the whole-history index for the detail's inputs (D67 §2). For the
+//! coins: **three queries**, each one pass over a
 //! table in primary-key order — every txid, every input (with the coin it spends and that
 //! coin's owner), every output (with its owner) — and the counts, origins and each input's
 //! `from_your_spend` (does the tx that made its coin spend yours?) are then computed in memory
@@ -183,25 +185,47 @@ fn push_direct(
     }
 }
 
-/// The deposit facts over `txs` in one pass (D67 §2): the outpoints of your coins spent in a
-/// deposit, and the txids whose transaction tag no longer passes to their owned outputs (a
-/// deposit with three or more outputs; with two, the change still inherits it).
+/// The deposit facts of `txs` in one pass (D67 §2): the outpoints of your coins spent in a
+/// deposit, the txids whose transaction tag no longer passes to their owned outputs (a deposit
+/// with three or more outputs), each deposit's transaction label sources by txid, and those
+/// sources by the spent outpoint (for the detail's direct sources).
+struct Deposits<'a> {
+    inputs: HashSet<String>,
+    narrowed: HashSet<&'a str>,
+    by_tx: HashMap<String, Vec<Option<String>>>,
+    by_input: HashMap<String, Vec<Option<String>>>,
+}
+
 fn deposits<'a>(
     txs: &[HistoryTx<'a>],
     labels: &LabelIndex,
     fundings: &HashSet<String>,
-) -> (HashSet<String>, HashSet<&'a str>) {
-    let mut deposit_inputs = HashSet::new();
-    let mut narrowed = HashSet::new();
+) -> Deposits<'a> {
+    let mut deposits = Deposits {
+        inputs: HashSet::new(),
+        narrowed: HashSet::new(),
+        by_tx: HashMap::new(),
+        by_input: HashMap::new(),
+    };
     for tx in txs {
-        if let Some(facts) = deposit_facts(tx.txid, &tx.view, labels, fundings) {
-            deposit_inputs.extend(facts.spent);
-            if facts.narrows {
-                narrowed.insert(tx.txid);
-            }
+        let Some(DepositFacts {
+            spent,
+            narrows,
+            sources,
+        }) = deposit_facts(tx.txid, &tx.view, labels, fundings)
+        else {
+            continue;
+        };
+        for outpoint in spent {
+            deposits.inputs.insert(outpoint.clone());
+            deposits.by_input.insert(outpoint, sources.clone());
         }
+        if narrows {
+            deposits.narrowed.insert(tx.txid);
+        }
+        deposits.by_tx.insert(tx.txid.to_string(), sources);
     }
-    (deposit_inputs, narrowed)
+    deposits
 }
 
 /// The one-transaction [`HistoryIndex`] from [`load_index`]'s rows: pure, so the caller can
@@ -215,21 +239,66 @@ pub fn index_from(
     fundings: &HashSet<String>,
 ) -> HistoryIndex {
     let txs = views(&rows.stored, pending);
-    let (deposit_inputs, narrowed) = deposits(&txs, labels, fundings);
+    let deposits = deposits(&txs, labels, fundings);
+    let defaults = wallet_origins(config);
     let origins = tx
         .inputs
         .iter()
         .filter(|c| c.owned.is_some())
         .filter_map(|c| {
             let (txid, vout) = c.spends?;
-            let tagged = tagged_origin(labels, &narrowed, txid, vout, c.address)?;
+            let tagged = tagged_origin(labels, &deposits.narrowed, txid, vout, c.address)?;
             Some((outpoint_ref(txid, vout), tagged))
         })
         .collect();
+    // The detail's own deposit facts (D67 §2), for the non-KYC deposit finding.
+    let own_deposit = tx
+        .txid
+        .and_then(|txid| deposit_facts(txid, tx, labels, fundings));
+    // Direct sources of the detail's inputs: each coin's labels or wallet default, and any
+    // deposit that spent it — the facts the whole-history index carries (D67 §2).
+    let mut direct_sources: HashMap<String, Vec<KnownSource>> = HashMap::new();
+    for (coin, owned) in tx.inputs.iter().filter_map(|c| Some((c, c.owned?))) {
+        let Some((txid, vout)) = coin.spends else {
+            continue;
+        };
+        let key = outpoint_ref(txid, vout);
+        match tagged_origin_tags(labels, &deposits.narrowed, txid, vout, coin.address) {
+            Some((tags, from)) => {
+                if tags.origin == Some(Origin::Kyc) {
+                    let how =
+                        if from == OriginFrom::Transaction && deposits.by_tx.contains_key(txid) {
+                            Knows::DepositChange
+                        } else {
+                            Knows::PaidYou
+                        };
+                    push_direct(&mut direct_sources, &key, &label_sources(&tags), how);
+                }
+            }
+            None => {
+                if defaults.get(owned.wallet) == Some(&Origin::Kyc) {
+                    push_direct(&mut direct_sources, &key, &[None], Knows::WalletDefault);
+                }
+            }
+        }
+        let deposit_sources = deposits
+            .by_input
+            .get(&key)
+            .or(own_deposit.as_ref().map(|facts| &facts.sources));
+        if let Some(sources) = deposit_sources {
+            push_direct(&mut direct_sources, &key, sources, Knows::Deposit);
+        }
+    }
+    let deposit_label_sources: HashMap<String, Vec<Option<String>>> = own_deposit
+        .and_then(|facts| Some((tx.txid?.to_string(), facts.sources)))
+        .into_iter()
+        .collect();
     let index = HistoryIndex::new(rows.receives, wallet_scripts(config))
         .with_origins(origins)
-        .with_deposit_inputs(deposit_inputs)
-        .with_wallet_origins(wallet_origins(config))
+        .with_deposit_inputs(deposits.inputs)
+        .with_deposit_label_sources(deposit_label_sources)
+        .with_direct_sources(direct_sources)
+        .with_wallet_origins(defaults)
         .with_change_sides(fingerprint::change_sides(&txs));
     // D53: the next-spend picks need the whole history and the stored answers too.
     let next = next_spend::index(&txs, &index, &rows.checked, config.check_next_spends);
@@ -530,6 +599,7 @@ pub fn coins_index_with_sides(
     let mut receives: HashMap<String, u32> = HashMap::new();
     let mut origins: HashMap<String, (Origin, OriginFrom)> = HashMap::new();
     let mut deposit_inputs: HashSet<String> = HashSet::new();
+    let mut deposit_label_sources: HashMap<String, Vec<Option<String>>> = HashMap::new();
     let mut deposit_entries: Vec<(String, Vec<Option<String>>)> = Vec::new();
     let mut direct_sources: HashMap<String, Vec<KnownSource>> = HashMap::new();
     let mut narrowed: HashSet<&str> = HashSet::new();
@@ -537,6 +607,7 @@ pub fn coins_index_with_sides(
     for tx in txs {
         let deposit = deposit_facts(tx.txid, &tx.view, labels, fundings);
         if let Some(facts) = &deposit {
+            deposit_label_sources.insert(tx.txid.to_string(), facts.sources.clone());
             for spent in &facts.spent {
                 deposit_inputs.insert(spent.clone());
                 deposit_entries.push((spent.clone(), facts.sources.clone()));
@@ -580,6 +651,7 @@ pub fn coins_index_with_sides(
     HistoryIndex::new(receives, wallet_scripts(config))
         .with_origins(origins)
         .with_deposit_inputs(deposit_inputs)
+        .with_deposit_label_sources(deposit_label_sources)
         .with_direct_sources(direct_sources)
         .with_wallet_origins(defaults)
         .with_change_sides(sides)

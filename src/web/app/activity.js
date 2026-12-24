@@ -287,9 +287,23 @@
       todo: "Use coin control in your signing wallet: pay with a single coin when one covers the amount, and keep coins you want apart — from different sources or wallets — out of the same transaction.",
     },
     kyc_merge: {
-      text: f => `${esc(coinCount(f.kyc))} you marked KYC and ${esc(coinCount(f.non_kyc))} you marked non-KYC are spent together — an observer who knows the KYC coins are yours can now tie the others to you too.`,
+      text: (f, d, id) => {
+        const names = sourceListHTML(f.sources, `${id || "f"}-kyc-merge`);
+        if (!names) return `${esc(coinCount(f.kyc))} you marked KYC and ${esc(coinCount(f.non_kyc))} you marked non-KYC are spent together — an observer who knows the KYC coins are yours can now tie the others to you too.`;
+        return `${esc(coinCount(f.kyc))} you marked KYC (known to ${names}) and ${esc(coinCount(f.non_kyc))} you marked non-KYC are spent together — an observer who knows the KYC coins are yours can now tie the others to you too.`;
+      },
       why: "An exchange that checked your identity knows which coins it sent you, and so does anyone it shares its records with. Chain analysis assumes every coin spent in one transaction has one owner, so your non-KYC coins now carry your name as well.",
       todo: "Keep KYC and non-KYC coins apart: in separate wallets or accounts, and never selected together in your signing wallet's coin control.",
+    },
+    sources_together: {
+      text: (f, d, id) => `Coins known to ${sourceListHTML(f.sources, `${id || "f"}-sources-together`) || "a KYC source"} are spent together — a source that knows one of them can now link the coins only another knew.`,
+      why: "Chain analysis assumes every coin spent in one transaction has one owner. A source that knows one coin of the spend can tie the others to the same person, reaching coins it never saw before.",
+      todo: "Keep each source's coins apart: never select coins linked to different sources for the same payment. Separate wallets or accounts make that hard to do by mistake.",
+    },
+    non_kyc_deposit: {
+      text: (f, d, id) => `This deposit to ${sourceListHTML(f.sources, `${id || "f"}-non-kyc-deposit`) || "a KYC source"} spends ${esc(coinCount(f.non_kyc))} you marked non-KYC — a source that knows the deposit can now tie those coins to your identity.`,
+      why: "The coins you pay a source are the transaction's inputs. A source you paid sees them, so coins you marked non-KYC stop being separate from your identity there.",
+      todo: "Pay a source only with coins already linked to it, or keep coins you marked non-KYC out of payments to a source.",
     },
     consolidation: {
       text: f => `${esc(fmtNum(f.count))} of your coins are merged into one — an observer can link all of them to the same owner.`,
@@ -332,9 +346,13 @@
       todo: "If it did come from a service that knows who you are, mark the coin's origin KYC (its transaction's label), so the app warns you before you spend it with coins you keep apart. Keep it away from your non-KYC coins either way.",
     },
     kyc_link: {
-      text: (f, d) => d.origin === "non_kyc"
-        ? `This coin, marked non-KYC, is linked to ${esc(coinCount(f.kyc_coins))} known to a KYC source — an observer who knows those are yours can tie this one to you too.`
-        : `This coin is linked to ${esc(coinCount(f.kyc_coins))} known to a KYC source — an observer who knows those are yours could conclude this one is too.`,
+      text: (f, d, id) => {
+        const names = sourceListHTML(f.sources, `${id || "f"}-kyc-link`);
+        const known = names ? `known to ${names}` : "known to a KYC source";
+        return d.origin === "non_kyc"
+          ? `This coin, marked non-KYC, is linked to ${esc(coinCount(f.kyc_coins))} ${known} — an observer who knows those are yours can tie this one to you too.`
+          : `This coin is linked to ${esc(coinCount(f.kyc_coins))} ${known} — an observer who knows those are yours could conclude this one is too.`;
+      },
       why: "An exchange that checked your identity knows the coins it sent you — and the coins you spent to it. Whatever chain analysis links to them — coins spent together, a change it can tell apart, a reused address — can carry your name as well.",
       todo: "Don't spend this coin with coins you want to keep apart from your identity. If it came from a KYC source anyway, mark it KYC in its label.",
     },
@@ -387,20 +405,23 @@
     ].join(" · ");
   }
   // One finding (or one coin's note: `places` false — it is about that coin).
-  // `action`: HTML of a button offered under the sentence ("" = none).
-  function findingHTML(f, d, places = true, action = "") {
+  // `action`: HTML of a button offered under the sentence ("" = none). `scope`: prefix for any
+  // fold inside the sentence, kept apart per place shown.
+  function findingHTML(f, d, places = true, action = "", scope = "") {
     if (!f || !hasOwn(FINDINGS, f.kind) || !hasOwn(LEVEL_NAMES, f.level)) return "";
     const k = FINDINGS[f.kind];
     const at = places ? findingPlaces(f, d) : "";
+    const id = `${scope || d?.txid || "f"}-${f.kind}`;
     return `<li class="pv-item"><div class="pv-line"><span class="pv-badge pv-${f.level}">${LEVEL_NAMES[f.level]}</span>` +
-      `<span class="pv-text">${k.text(f, d)}${at ? ` <span class="pv-at">${esc(at)}</span>` : ""}</span></div>` +
+      `<span class="pv-text">${k.text(f, d, id)}${at ? ` <span class="pv-at">${esc(at)}</span>` : ""}</span></div>` +
       (action ? `<p class="pv-act">${action}</p>` : "") +
       `<details class="pv-why"><summary>Why? · What you can do</summary><p>${esc(k.why)}</p><p><b>What you can do:</b> ${esc(k.todo)}</p></details></li>`;
   }
   // The Privacy section of a detail (pure): the 3 most serious notes, the rest behind "Show N
   // more notes". `scope` keeps the fold's id apart when one transaction is shown twice.
   function privacyHTML(d, scope = "txd") {
-    const items = byLevel(Array.isArray(d.privacy) ? d.privacy : []).map(f => findingHTML(f, d)).filter(Boolean);
+    const foldId = `${scope}-${d.txid}`;
+    const items = byLevel(Array.isArray(d.privacy) ? d.privacy : []).map(f => findingHTML(f, d, true, "", foldId)).filter(Boolean);
     const fold = foldMore(items, 3, "notes", `${scope}-${d.txid}-pv`);
     const body = items.length ? `<ul class="pv-list">${fold.items}</ul>${fold.more}`
       : `<p class="msg">No privacy notes for this transaction.</p>`;

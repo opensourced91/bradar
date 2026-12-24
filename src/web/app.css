@@ -331,6 +331,8 @@ h2.group { margin: 1.8rem 0 .4rem; }
 .fold-more { display: block; margin: .4rem 0 .2rem; background: transparent; border: 1px dashed var(--line);
              color: var(--muted); font-size: .82rem; min-height: 2.5rem; }
 .fold-more:hover { border-color: var(--btc); color: var(--ink); }
+/* an inline fold in a sentence (source names, groups): the button reads as part of the text */
+.fold-inline-btn .fold-more { display: inline; margin: 0 .1rem; padding: 0 .35rem; min-height: 0; font-size: inherit; }
 li.fold-gap, .tx-io li.fold-gap { border-top: 0; padding: .3rem 0; }
 .io-gap { width: 100%; display: flex; align-items: center; gap: .5rem; min-height: 2.5rem; padding: .3rem .7rem;
           background: transparent; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted);

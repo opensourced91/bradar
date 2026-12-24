@@ -52,7 +52,9 @@ flowchart LR
 | `merged_coins` `{count, wallets}` | Caution; Exposed if ≥ 2 wallets | ≥ 2 owned inputs. Not for a coinjoin. |
 | `consolidation` `{count}` | Caution | ≥ 3 owned inputs and exactly one output, owned. Replaces `merged_coins`. |
 | `change_identifiable` `{reasons}` | Caution | A spend with an owned input, one real change (the one owned output, or the one on chain 1) and an external output, where the observer's heuristics — script type, round payment (multiple of 10,000 sats), unnecessary input (an output below the smallest input, with ≥ 2 inputs), reused address — pick at least once and **only** the real change. A wrong pick → nothing. Not for a coinjoin. |
-| `kyc_merge` `{kyc, non_kyc}` | Exposed | Owned inputs include a coin of KYC origin and one of non-KYC origin (label tags, D40). Not for a coinjoin. |
+| `kyc_merge` `{kyc, non_kyc, sources}` | Exposed | Owned inputs include a coin of KYC origin and one of non-KYC origin (label tags, D40); `sources` = the named KYC sources that directly knew the KYC inputs before this spend (D67 §5; omitted when none; a source that learns them only from this deposit does not count). Not for a coinjoin. |
+| `sources_together` `{sources}` | Caution | Owned inputs directly known before this spend to two or more named KYC sources (not counting a source that learns a coin only from this deposit), and at least one of those sources does not know every input that has a named source (`HistoryIndex::coin_sources`, D67 §5). Not for a coinjoin; unnamed sources do not count. |
+| `non_kyc_deposit` `{sources, non_kyc}` | Exposed | The tx is a deposit (D67 §2: a KYC-tagged spend of yours with an output that isn't yours, not a coinjoin or channel opening), its label names at least one KYC source (`sources`), and at least one owned input has non-KYC origin (wallet defaults included; `non_kyc` how many). |
 | `dust` `{value}` | Caution | An owned output below `dust_threshold_sats` in a non-coinbase tx with no owned input. One per coin. |
 | `coinjoin_mixed` `{coinjoin, equal_outputs}` | Note | A coinjoin shape (Whirlpool: 5 × 5 at 100,000 / 1,000,000 / 5,000,000 / 50,000,000 sats; WabiSabi: ≥ 50 inputs and outputs, ≥ 5 values repeated ≥ 3 times; generic: ≥ 3 equal outputs, as many inputs, one of them yours) and an owned output among the mixed values. One per value. |
 | `toxic_change` `{coinjoin}` | Caution | Owned outputs of a coinjoin that aren't mixed. |
@@ -101,7 +103,7 @@ flowchart LR
   db -- "labels::store::index" --> lab["LabelIndex"]
   pend["pending txs<br/>(engine snapshot)"] --> views
   rows -- "borrowed" --> views["views → Vec&lt;HistoryTx&lt;'a&gt;&gt;"]
-  views --> cix["coins_index: receives,<br/>origins (#kyc / #nokyc),<br/>direct sources (D67),<br/>deposit inputs, wallet defaults, scripts"]
+  views --> cix["coins_index: receives,<br/>origins (#kyc / #nokyc),<br/>direct sources (D67),<br/>deposit inputs and label sources,<br/>wallet defaults, scripts"]
   lab --> cix
   cfg["config<br/>(Wallet.origin)"] --> cix
   views --> graph["graph::build<br/>union-find + peel chains<br/>+ why (links kept)"]
@@ -134,11 +136,14 @@ flowchart LR
    labels give it (`LabelIndex::tagged_origin_from`, `None` without a tag; with D67 §2's narrowed
    inheritance: a deposit to a KYC source with three or more outputs doesn't pass its transaction
    tag on to its owned outputs), records the coins spent in a deposit to a KYC source (the pure
-   `is_deposit` over each tx, with the node's channel funding txids passed in as data), records
+   `is_deposit` over each tx, with the node's channel funding txids passed in as data), each
+   deposit's transaction label sources (by txid), records
    the KYC sources that directly know each coin (D67 §2–3: a withdrawal's or deposit's label
    names, or *Source not named*; a deposit's spent coins; the change of a two-output deposit when
    its transaction tag decides the change; a wallet's default origin), and takes the wallets'
-   default origins from the config (wallet id → origin).
+   default origins from the config (wallet id → origin). The one-transaction index
+   (`history::index_from`) carries the same direct sources and deposit label sources for the
+   detail's inputs.
    Its change habits come from
    `fingerprint::change_sides`, a focused pass that counts only where each wallet's change sits.
    The full `fingerprint::profiles` runs **once** per report, for the `wallets` it shows; the
@@ -159,8 +164,9 @@ flowchart LR
 4. `coins::analyze_with`, per unspent coin: the per-transaction findings of its creating tx (`analyze`, once
    per tx) that point at its output — `address_reuse`, `dust`, `change_identifiable`,
    `toxic_change`, `coinjoin_mixed`; `peel_chain {length}` (Caution) from `PEEL_CHAIN_MIN` = 3;
-   `kyc_link {kyc_coins}` when its group holds a coin known to a KYC source (spent or not — a KYC
-   coin or one spent in a deposit to a source, D67 §2) — `kyc_coins` counts those coins; Exposed
+   `kyc_link {kyc_coins, sources}` when its group holds a coin known to a KYC source (spent or not — a KYC
+   coin or one spent in a deposit to a source, D67 §2) — `kyc_coins` counts those coins and
+   `sources` names the named sources linked to the coin (D67 §5; omitted when none); Exposed
    if the coin's origin is non-KYC, Caution if unknown, none if its origin is KYC; sorted most
    serious first; and
    `key_visible` (D66) — whether its public key is visible on the blockchain: `taproot` for
@@ -229,7 +235,10 @@ facts apart:
   or `None` for plain `#kyc` and a wallet default. A coin marked non-KYC and deposited stays
   non-KYC and is known to that source. `HistoryIndex::with_direct_sources` carries the
   whole-history map; a hand-built or one-transaction index falls back to its origins, deposit
-  facts and wallet defaults (unnamed). `coins::analyze_with` unions a group's direct sources
+  facts and wallet defaults (unnamed), and `history::index_from` fills the map for the detail's
+  inputs from the same rule. `HistoryIndex::with_deposit_label_sources` carries each deposit's
+  transaction label sources by txid (both indexes); `deposit_sources` reads them for the
+  `non_kyc_deposit` finding. `coins::analyze_with` unions a group's direct sources
   over all its coins, spent or not, and gives each unspent coin the indexes of that union in
   the report's `sources` list (a coin without an address is alone in its set and carries its
   own direct sources). `kyc_linked`, `Group.kyc`, the KYC link note and *Linked to KYC* all
@@ -373,13 +382,14 @@ without an address is alone). For each group:
   first). **Not by value**, which would give away the ranking with *Hide amounts* on. Single
   coins come after the named groups, unnamed (`letter: null`).
 
-**Advice** (`advice.rs`) — a pure function of the groups and the coins' notes, returning data
-(`AdviceKind`, tagged JSON) that the page words:
+**Advice** (`advice.rs`) — a pure function of the groups, the coins' notes and the report's
+source names, returning data (`AdviceKind`, tagged JSON) that the page words:
 
 | `kind` | Level | When | Data |
 |---|---|---|---|
-| `never_mix` | Exposed | you hold a set tied to a KYC source (`kyc`) **and** a set whose unspent coins are all non-KYC (and not `kyc`) | `kyc`: one named group — or every single KYC coin together; `non_kyc`: every all-non-KYC set |
-| `keep_apart` | Caution | a **named** group tied to a KYC source or holding an Exposed coin, not already a `never_mix` KYC side | `group` |
+| `never_mix` | Exposed | you hold a set tied to a KYC source (`kyc`) **and** a set whose unspent coins are all non-KYC (and not `kyc`) | `kyc`: one named group — or every single KYC coin together; `non_kyc`: every all-non-KYC set; `sources`: the named KYC sources of the `kyc` side, omitted when none |
+| `keep_apart` | Caution | a **named** group tied to a KYC source or holding an Exposed coin, not already a `never_mix` KYC side | `group`; `sources`: the named KYC sources linked to it, omitted when none |
+| `keep_sources_apart` | Caution | you hold two groups or more linked to named KYC sources, and a named source is linked to one group and not to another | `by_source`: one `{source, groups}` per named source, sorted by name; unlinked coins are single-coin groups, grouped by the page as *never mix* does |
 | `freeze_dust` | Caution | unspent coins with a dust note | `coins` |
 | `change_with_mixed` | Caution | coinjoin change **and** mixed outputs | `change`, `mixed` |
 | `mixed_together` | Caution | two mixed outputs or more | `coins` |
@@ -424,7 +434,9 @@ to the item's title).
   and the sentence is absent when none is visible. A group tying KYC and
   non-KYC coins is said by the advice that names it (`mixedIn`: never mix for its KYC side, keep
   apart for its group; `mixLines` starts that item with `mixSentence`); only a mix no advice
-  names keeps an Exposed line here.
+  names keeps an Exposed line here. `mixSentence`, `spentOriginText` and the KYC advice name the
+  group's named sources when it has any (`sourceListHTML`: short lists inline, a long list folded
+  with `foldMore`) and read as before when none is named.
 - **Group cards** — `groupCardHTML` per named group, a *Not linked* card for the rest. A row is
   a `<button aria-expanded aria-controls>`: the origin dot (fill per origin — blue KYC, striped
   lilac non-KYC, hatched unknown — **plus its letter K / N / ?**; the origin only), label,
@@ -445,7 +457,9 @@ to the item's title).
   on Coins reuses the same `linkStepsHTML` for its source paths (route in [Coin privacy](#coin-privacy-privacy-d40)).
 - **What you can do** — `ADVICE` holds one entry per kind (title, text, an optional `detail`,
   the coins shown as chips, *Why?*, *What you can do*), numbered and ranked by level (the
-  server's order), five shown and the rest folded. *group A* is a button that focuses its card,
+  server's order), five shown and the rest folded. *Keep each source's coins apart* lists one
+  line per named source — its groups as buttons and its loose coins counted — folded when long;
+  the other KYC advice names its source names inline (folded when long). *group A* is a button that focuses its card,
   a coin chip a button that shows its row (opening its fold, `S.privacy.reveal`), *Fingerprint:
   Savings* a button to that wallet's card. *Don't spend separated groups close together* lists
   each pair with its blocks, transactions and count (`closeHTML`, from the groups'
@@ -774,7 +788,7 @@ that the history follows, and:
 |---|---|
 | `kind` (tagged: `received` · `payment_with_change` · `spent_together {count}` · `consolidation {count}` · `to_yourself` · `coinjoin {coinjoin, equal_outputs}`) | `kind_of`: `detect_coinjoin` first (the per-transaction rule), then your inputs (0 = received) and whether every output is yours |
 | `inputs` / `outputs` (`StepCoin { n, value, address, role, coin, origin, label }`) | the rows; `role` = `history` · `also_spent` · `followed` · `yours` · `external`; for your coins their `txid:vout`, effective origin and inherited label |
-| `added` (`CoinNote`s, most serious first) | `analyze` on that tx (the per-transaction rules): the findings pointing at the followed output, plus `merged_coins`, `kyc_merge` and `script_fingerprint` (about the whole spend); a `peel_chain` at the coin (`coins::peel_note`); a coinjoin's `coinjoin_mixed` is left out — it is the gain |
+| `added` (`CoinNote`s, most serious first) | `analyze` on that tx (the per-transaction rules): the findings pointing at the followed output, plus `merged_coins`, `kyc_merge`, `sources_together`, `non_kyc_deposit` and `script_fingerprint` (about the whole spend); a `peel_chain` at the coin (`coins::peel_note`); a coinjoin's `coinjoin_mixed` is left out — it is the gain |
 | `gained` (`"mixed"` or null) | a `coinjoin_mixed` finding on the followed output |
 | `held_change` | a coinjoin's `toxic_change` outputs other than the followed one, still unspent (`coins::unspent`) |
 

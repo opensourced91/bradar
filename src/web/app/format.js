@@ -110,6 +110,30 @@
     }
     return out;
   }
+  // Inline lists in a sentence (pure): up to `n + 1` items read as a short list ("A, B and C");
+  // a longer one folds the rest behind one click with the shared fold helper (`noun` names what
+  // folds, e.g. "sources"; `id` names the fold). Items are already-safe HTML.
+  function inlineListHTML(items, n, noun, id) {
+    const xs = Array.isArray(items) ? items : [];
+    if (xs.length <= n + 1) {
+      if (xs.length < 2) return xs[0] ?? "";
+      return `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
+    }
+    const wrapped = xs.map((h, i) => {
+      const sep = i === 0 ? "" : i === xs.length - 1 ? " and " : ", ";
+      return `<span class="fold-inline">${sep}${h}</span>`;
+    });
+    const f = foldMore(wrapped, n, noun, id);
+    return `${f.items} <span class="fold-inline-btn">(${f.more})</span>`;
+  }
+  // KYC source names in a sentence (pure): escaped user text, short lists inline, long ones
+  // folded (`id` names the fold); "" when there is no valid name.
+  function sourceListHTML(names, id) {
+    const xs = (Array.isArray(names) ? names : []).filter(n => typeof n === "string" && n.length > 0);
+    return inlineListHTML(xs.map(esc), 3, "sources", id);
+  }
+  // Whether a list carries at least one source name worth showing.
+  const hasSourceNames = names => Array.isArray(names) && names.some(n => typeof n === "string" && n.length > 0);
   function originOf(text) {
     const words = String(text ?? "").split(/\s+/);
     const kyc = words.some(isKycWord), non = words.some(isNonKycWord);

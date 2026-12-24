@@ -81,17 +81,17 @@
   const followed = s => asList(s.outputs).find(o => o?.role === "followed");
   const sumOf = xs => xs.reduce((a, x) => a + (known(x.value) ? Number(x.value) : 0), 0);
   // A note a step added, in one line: its badge and the finding's sentence (no Why? here).
-  function addedHTML(n, s) {
+  function addedHTML(n, s, id = "hist") {
     if (!n || !hasOwn(FINDINGS, n.kind) || !hasOwn(LEVEL_NAMES, n.level)) return "";
     const f = followed(s);
     const d = { inputs: asList(s.inputs).map(c => ({ vin: c.n })), outputs: asList(s.outputs).map(c => ({ vout: c.n, value: c.value })), origin: f?.origin };
-    const text = FINDINGS[n.kind].text({ ...n, outputs: f ? [f.n] : [], inputs: [] }, d);
+    const text = FINDINGS[n.kind].text({ ...n, outputs: f ? [f.n] : [], inputs: [] }, d, `${id}-${n.kind}`);
     return `<li class="pv-line">${badgeHTML(n.level)}<span class="pv-text">${text}</span></li>`;
   }
   // The notes a step added: the two most serious, the rest behind one click (the long-lists
   // rule; the server sends them most serious first).
   const addedListHTML = (s, i) => {
-    const items = byLevel(asList(s.added)).map(n => addedHTML(n, s)).filter(Boolean);
+    const items = byLevel(asList(s.added)).map(n => addedHTML(n, s, `hist-n-${i}`)).filter(Boolean);
     if (!items.length) return "";
     const f = foldMore(items, 2, "notes", `hist-n-${i}`);
     return `<div class="st-added"><p class="st-k">Added</p><ul class="pv-list">${f.items}</ul>${f.more}</div>`;
@@ -208,7 +208,7 @@
     const notes = !c.spent && pv ? asList(pv.notes).map(n => {
       if (!n || !hasOwn(FINDINGS, n.kind) || !hasOwn(LEVEL_NAMES, n.level)) return "";
       const d = { inputs: [], outputs: [{ vout: c.vout, value: c.value }], origin: pv.origin };
-      return `<li class="pv-line">${badgeHTML(n.level)}<span class="pv-text">${FINDINGS[n.kind].text({ ...n, outputs: [c.vout], inputs: [] }, d)}</span></li>`;
+      return `<li class="pv-line">${badgeHTML(n.level)}<span class="pv-text">${FINDINGS[n.kind].text({ ...n, outputs: [c.vout], inputs: [] }, d, `st-this-${c.txid || "coin"}-${n.kind}`)}</span></li>`;
     }).filter(Boolean) : [];
     const now = c.spent ? `<p class="note">Already spent: it has no notes of its own any more.</p>`
       : notes.length ? `<div class="st-added"><p class="st-k">Its notes now</p><ul class="pv-list">${notes.join("")}</ul></div>`

@@ -195,7 +195,7 @@
   function coinNotesList(u, c, id) {
     const d = { inputs: [], outputs: [{ vout: u.vout, value: u.value }], origin: c.origin };
     const notes = byLevel(Array.isArray(c.notes) ? c.notes : [])
-      .map(n => findingHTML({ ...n, outputs: [u.vout], inputs: [] }, d, false)).filter(Boolean);
+      .map(n => findingHTML({ ...n, outputs: [u.vout], inputs: [] }, d, false, "", id)).filter(Boolean);
     const fold = foldMore(notes, 3, "notes", id);
     return notes.length ? `<ul class="pv-list">${fold.items}</ul>${fold.more}` : "";
   }

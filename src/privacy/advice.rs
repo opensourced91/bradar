@@ -8,10 +8,15 @@
 //!   (`Group.kyc`: a coin marked KYC, or one spent in a deposit to a source; spent or not) **and**
 //!   a set made only of non-KYC coins: spending them together would carry your identity over to
 //!   the non-KYC ones. One per named KYC group; the coins tied to no other share one. Never for
-//!   two non-KYC groups, or a group of unknown origin.
+//!   two non-KYC groups, or a group of unknown origin. The named sources of the KYC side are
+//!   carried in `sources` when there are any (D67 §5).
 //! - [`AdviceKind::KeepApart`] (**Caution**) — a **named** group (two coins or more) that holds
 //!   a coin known to a KYC source or an Exposed coin, unless a *never mix* already names it:
-//!   whatever is spent with it joins what an observer already knows about it.
+//!   whatever is spent with it joins what an observer already knows about it. The named sources
+//!   linked to the group are carried in `sources` when there are any.
+//! - [`AdviceKind::KeepSourcesApart`] (**Caution**) — when you hold two groups or more linked to
+//!   named KYC sources and one of those sources is linked to one group and not to another: one
+//!   item, listing the groups of each named source (unlinked coins grouped as in *never mix*).
 //! - [`AdviceKind::FreezeDust`] (**Caution**) — your unspent coins with a dust note.
 //! - [`AdviceKind::ChangeWithMixed`] (**Caution**) — when you hold coinjoin change and mixed
 //!   coinjoin outputs.
@@ -33,7 +38,7 @@ use super::{FindingKind, Level};
 use crate::labels::{Origin, outpoint_ref};
 use serde::Serialize;
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// One piece of advice: what, about which groups or coins, and how serious. Serialized flat,
 /// e.g. `{"kind": "never_mix", "kyc": [0], "non_kyc": [2], "level": "exposed"}`.
@@ -57,11 +62,22 @@ pub enum AdviceKind {
         kyc: Vec<usize>,
         /// Every group made only of non-KYC coins.
         non_kyc: Vec<usize>,
+        /// The named KYC sources of the `kyc` groups, sorted; empty when none is named.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        sources: Vec<String>,
     },
     /// Keep this named group apart from your other coins.
     KeepApart {
         /// The group.
         group: usize,
+        /// The named KYC sources linked to the group, sorted; empty when none is named.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        sources: Vec<String>,
+    },
+    /// Keep each named source's coins apart (D67 §5).
+    KeepSourcesApart {
+        /// One entry per named source, sorted by name: the groups linked to it.
+        by_source: Vec<SourceGroups>,
     },
     /// Keep these dust coins frozen.
     FreezeDust {
@@ -104,12 +120,22 @@ pub enum AdviceKind {
     },
 }
 
+/// One named KYC source and the groups linked to it, for [`AdviceKind::KeepSourcesApart`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SourceGroups {
+    /// The source's lower-cased name.
+    pub source: String,
+    /// The groups (indexes into the report's `groups`) linked to it, in the report's order.
+    pub groups: Vec<usize>,
+}
+
 impl AdviceKind {
     /// How serious it is (module docs).
     pub fn level(&self) -> Level {
         match self {
             AdviceKind::NeverMix { .. } => Level::Exposed,
             AdviceKind::KeepApart { .. }
+            | AdviceKind::KeepSourcesApart { .. }
             | AdviceKind::FreezeDust { .. }
             | AdviceKind::ChangeWithMixed { .. }
             | AdviceKind::MixedTogether { .. }
@@ -123,11 +149,13 @@ impl AdviceKind {
 }
 
 /// The advice for `groups` ([`super::groups::build`]) and `coins` (the same unspent coins,
-/// [`super::coins::analyze_with`]), most serious first. `close_in_time` is the one-direction
-/// pair list from the same group analysis, before its two page views are emitted.
+/// [`super::coins::analyze_with`]), most serious first. `sources` is the report's source list
+/// (named sources sorted, then `None` for *Source not named*); `close_in_time` is the
+/// one-direction pair list from the same group analysis, before its two page views are emitted.
 pub fn advice(
     groups: &[Group],
     coins: &[CoinPrivacy],
+    sources: &[Option<String>],
     close_in_time: &[ClosePair<'_>],
 ) -> Vec<Advice> {
     let by_ref: HashMap<String, &CoinPrivacy> = coins
@@ -137,6 +165,26 @@ pub fn advice(
     // `Option<&&CoinPrivacy>` → `Option<&CoinPrivacy>`: `copied` drops one layer of reference.
     let coin = |r: &str| by_ref.get(r).copied();
     let mut kinds: Vec<AdviceKind> = Vec::new();
+
+    // The named KYC sources linked to the coins of `ids` (groups), sorted: each group's coins'
+    // source indexes resolved through the report's `sources` list.
+    let named_sources = |ids: &[usize]| -> Vec<String> {
+        let mut names = BTreeSet::new();
+        for &g in ids {
+            if let Some(group) = groups.get(g) {
+                for r in &group.coins {
+                    if let Some(c) = by_ref.get(r) {
+                        for &i in &c.sources {
+                            if let Some(Some(name)) = sources.get(i) {
+                                names.insert(name.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        names.into_iter().collect()
+    };
 
     // Never mix: KYC-tied sets × sets of non-KYC coins only.
     let non_kyc: Vec<usize> = (0..groups.len())
@@ -159,12 +207,15 @@ pub fn advice(
             kinds.push(AdviceKind::NeverMix {
                 kyc: vec![g],
                 non_kyc: non_kyc.clone(),
+                sources: named_sources(&[g]),
             });
         }
         if !single.is_empty() {
+            let names = named_sources(&single);
             kinds.push(AdviceKind::NeverMix {
                 kyc: single,
                 non_kyc,
+                sources: names,
             });
         }
     }
@@ -178,8 +229,38 @@ pub fn advice(
                 .any(|r| coin(r).is_some_and(|c| c.level == Some(Level::Exposed)))
         };
         if group.letter.is_some() && !never.contains(&g) && (group.kyc || exposed()) {
-            kinds.push(AdviceKind::KeepApart { group: g });
+            kinds.push(AdviceKind::KeepApart {
+                group: g,
+                sources: named_sources(&[g]),
+            });
         }
+    }
+
+    // Keep each source's coins apart: you hold two groups or more linked to named sources, and
+    // a named source is linked to one group and not to another. One item lists the groups of
+    // each named source; unlinked coins (single-coin groups) are grouped like never mix's side.
+    let group_named: Vec<BTreeSet<String>> = (0..groups.len())
+        .map(|g| named_sources(&[g]).into_iter().collect())
+        .collect();
+    let linked: Vec<&BTreeSet<String>> = group_named.iter().filter(|set| !set.is_empty()).collect();
+    if linked.len() >= 2 && linked.iter().any(|set| *set != linked[0]) {
+        let all: BTreeSet<String> = linked
+            .iter()
+            .flat_map(|set| (*set).iter().cloned())
+            .collect();
+        let by_source: Vec<SourceGroups> = all
+            .into_iter()
+            .map(|source| SourceGroups {
+                groups: group_named
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, set)| set.contains(&source))
+                    .map(|(g, _)| g)
+                    .collect(),
+                source,
+            })
+            .collect();
+        kinds.push(AdviceKind::KeepSourcesApart { by_source });
     }
 
     // The coins with a note of a kind, in the order the groups list them.

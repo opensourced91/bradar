@@ -38,9 +38,10 @@
 //! **Notes per step reuse the per-transaction and per-coin findings** — no new heuristic: each step lists the
 //! findings of its transaction that point at the coin it made (address reuse, change
 //! identifiable, dust, toxic change, consolidation) or concern the whole spend (merged coins,
-//! KYC and non-KYC merged, script fingerprint), plus a peel chain at the coin when there is
-//! one ([`coins::PEEL_CHAIN_MIN`]). A coinjoin's mixed output carries [`GainKind::Mixed`]
-//! instead of its note: privacy **gained**, as data. The page writes every sentence.
+//! KYC and non-KYC merged, two sources together, a non-KYC deposit, script fingerprint), plus a
+//! peel chain at the coin when there is one ([`coins::PEEL_CHAIN_MIN`]). A coinjoin's mixed
+//! output carries [`GainKind::Mixed`] instead of its note: privacy **gained**, as data. The page
+//! writes every sentence.
 
 use super::coins::{self, CoinNote};
 use super::graph::{self, Graph};
@@ -492,6 +493,8 @@ fn added_by_step(kind: &FindingKind, outputs: &[u32], vout: u32) -> bool {
             kind,
             FindingKind::MergedCoins { .. }
                 | FindingKind::KycMerge { .. }
+                | FindingKind::SourcesTogether { .. }
+                | FindingKind::NonKycDeposit { .. }
                 | FindingKind::ScriptFingerprint { .. }
         )
 }

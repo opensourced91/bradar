@@ -95,28 +95,43 @@
       <ul class="lvkeys">${segs.map(s => `<li><span class="lvkey lv-${s.k}" aria-hidden="true"></span>${s.name} <b>${esc(say(s))}</b></li>`).join("")}</ul></div>`;
   }
   // The Exposed line of a group (or loose coin) tied to both origins (pure): which side is only
-  // in coins already spent, since the card shows only the coins you hold.
-  function mixSentence(g, who) {
+  // in coins already spent, since the card shows only the coins you hold. Named source `sources`
+  // name the KYC side when known; without them the sentence reads as before.
+  function mixSentence(g, who, sources = [], id = "mix") {
+    const known = sourceListHTML(sources, id) || "a KYC source";
     const k = g.kyc_spent_only === true, n = g.non_kyc_spent_only === true;
-    if (k && n) return `${who} is linked to coins known to a KYC source and to non-KYC coins, all already spent.`;
+    if (k && n) return `${who} is linked to coins known to ${known} and to non-KYC coins, all already spent.`;
     // One side held, the other spent: a loose coin is itself the held side.
-    if (k) return g.letter ? `${who} links non-KYC coins to a coin known to a KYC source and already spent.`
-      : `${who}, marked non-KYC, is linked to a coin known to a KYC source and already spent.`;
-    if (n) return g.letter ? `${who} links coins known to a KYC source to a non-KYC coin and already spent.`
-      : `${who}, known to a KYC source, is linked to a non-KYC coin and already spent.`;
-    return g.letter ? `${who} links coins known to a KYC source with coins marked non-KYC.`
-      : `${who} is linked to coins known to a KYC source and to coins marked non-KYC.`;
+    if (k) return g.letter ? `${who} links non-KYC coins to a coin known to ${known} and already spent.`
+      : `${who}, marked non-KYC, is linked to a coin known to ${known} and already spent.`;
+    if (n) return g.letter ? `${who} links coins known to ${known} to a non-KYC coin and already spent.`
+      : `${who}, known to ${known}, is linked to a non-KYC coin and already spent.`;
+    return g.letter ? `${who} links coins known to ${known} with coins marked non-KYC.`
+      : `${who} is linked to coins known to ${known} and to coins marked non-KYC.`;
   }
   // A group card's line when a side it carries comes only from coins already spent (pure): the
   // card lists only the coins you hold, so it says where the KYC link comes from. Always for
   // KYC; for non-KYC only when the card is tagged KYC + non-KYC.
-  function spentOriginText(g) {
+  function spentOriginText(g, sources = [], id = "spent") {
+    const known = sourceListHTML(sources, id) || "a KYC source";
     const k = g.kyc === true && g.kyc_spent_only === true;
     const n = g.kyc === true && g.non_kyc === true && g.non_kyc_spent_only === true;
-    if (k && n) return "Linked to coins known to a KYC source and to non-KYC coins, all already spent.";
-    if (k) return "Linked to a coin known to a KYC source and already spent.";
+    if (k && n) return `Linked to coins known to ${known} and to non-KYC coins, all already spent.`;
+    if (k) return `Linked to a coin known to ${known} and already spent.`;
     if (n) return "Linked to a coin marked non-KYC and already spent.";
     return "";
+  }
+  // The named KYC sources linked to group `g` (pure over the report's `sources` and the coins'
+  // source indexes): sorted, no duplicates. Empty when S.privacy isn't loaded or nothing is named.
+  function groupSourceNames(g, all) {
+    const names = Array.isArray(S.privacy?.sources) ? S.privacy.sources : [];
+    const out = [];
+    for (const r of Array.isArray(g?.coins) ? g.coins : []) {
+      for (const i of Array.isArray(all?.get(r)?.c?.sources) ? all.get(r).c.sources : []) {
+        if (Number.isInteger(i) && i >= 0 && i < names.length && typeof names[i] === "string" && !out.includes(names[i])) out.push(names[i]);
+      }
+    }
+    return out.sort();
   }
   // `groups`: every group, at the server's indexes; `advice`: the report's advice. A group tying
   // KYC and non-KYC coins is said in the advice that names it (`mixedIn`); only one that no
@@ -136,11 +151,15 @@
       ? `<p class="lead" id="pv-key">${coinCount(visible.length)} (${amt(sumValue(visible))}) ${plural2(visible.length, "has its", "have their")} public key visible on the blockchain.</p>`
       : "";
     const said = new Set(advice.flatMap(a => mixedIn(a)));
-    const mixes = groups.filter((g, i) => g.coins.length && g.kyc === true && g.non_kyc === true && !said.has(i)).map(g => {
-      const x = all.get(g.coins[0]);
-      const who = g.letter ? `Group ${esc(g.letter)}` : `The coin at <code>${esc(shortAddr(x?.u.address || ""))}</code>`;
-      return `<p class="alert-line">${badgeHTML("exposed")}<span><b>${mixSentence(g, who)}</b> An observer who knows a KYC coin is yours can tie the others to you as well.</span></p>`;
-    }).join("");
+    const mixes = groups.map((g, i) => ({ g, i }))
+      .filter(({ g, i }) => g.coins.length && g.kyc === true && g.non_kyc === true && !said.has(i))
+      .map(({ g, i }) => {
+        const x = all.get(g.coins[0]);
+        const who = g.letter ? `Group ${esc(g.letter)}` : `The coin at <code>${esc(shortAddr(x?.u.address || ""))}</code>`;
+        const names = groupSourceNames(g, all);
+        const named = names.length > 0;
+        return `<p class="alert-line">${badgeHTML("exposed")}<span><b>${mixSentence(g, who, names, `sum-mix-${i}`)}</b> An observer who knows ${named ? "those coins are yours" : "a KYC coin is yours"} can tie the others to you as well.</span></p>`;
+      }).join("");
     return `<section class="card pv-summary" aria-labelledby="h-pv-sum">
       <h2 id="h-pv-sum">Summary</h2>
       <p class="lead">${t.levels}</p>
@@ -300,7 +319,7 @@
     const mixed = g.kyc === true && g.non_kyc === true ? `<span class="mixtag">KYC + non-KYC</span>` : "";
     // The spent side of a KYC + non-KYC mix is said by the advice that names the group.
     const mixSaid = g.kyc === true && g.non_kyc === true && S.privacy.advice.some(a => mixedIn(a).includes(groups.indexOf(g)));
-    const spent = mixSaid ? "" : spentOriginText(g);
+    const spent = mixSaid ? "" : spentOriginText(g, groupSourceNames(g, all), `gcard-${g.letter || "x"}-spent`);
     return `<section class="gcard${lv ? ` gl-${lv}` : ""}" aria-labelledby="${id}">
       <header class="gc-head"><h3 id="${id}" tabindex="-1">Group ${esc(g.letter)}</h3>
         <span class="gmeta">${fmtNum(xs.length)} coins linked · ${amt(sumValue(xs))}</span>${mixed}</header>
@@ -342,11 +361,14 @@
     return [];
   }
   // The Exposed sentences of the mixed groups among `ids` (pure), as the advice starts them.
-  function mixLines(ids, groups, all) {
-    return ids.map(i => groups[i]).filter(g => g && g.kyc === true && g.non_kyc === true).map(g => {
+  // Each group names only its own linked sources (`groupSourceNames`), not the item's union.
+  function mixLines(ids, groups, all, id = "mix") {
+    return ids.map(i => groups[i]).filter(g => g && g.kyc === true && g.non_kyc === true).map((g, k) => {
       const x = all?.get(g.coins[0]);
       const who = g.letter ? `Group ${esc(g.letter)}` : `The coin at <code>${esc(shortAddr(x?.u.address || ""))}</code>`;
-      return `<b>${mixSentence(g, who)}</b> An observer who knows a KYC coin is yours can tie the others to you as well. `;
+      const names = groupSourceNames(g, all);
+      const named = names.length > 0;
+      return `<b>${mixSentence(g, who, names, `${id}-${k}`)}</b> An observer who knows ${named ? "those coins are yours" : "a KYC coin is yours"} can tie the others to you as well. `;
     }).join("");
   }
   // The groups a piece of advice is about (pure): named in it, or holding a coin it lists —
@@ -354,6 +376,7 @@
   function adviceGroups(a, groupOf) {
     const out = new Set([...asIdx(a?.kyc), ...asIdx(a?.non_kyc), ...(Number.isInteger(a?.group) ? [a.group] : [])]);
     for (const p of Array.isArray(a?.pairs) ? a.pairs : []) for (const i of asIdx(p)) out.add(i);
+    for (const s of Array.isArray(a?.by_source) ? a.by_source : []) for (const i of asIdx(s?.groups)) out.add(i);
     for (const k of ["coins", "change", "mixed"]) {
       for (const r of Array.isArray(a?.[k]) ? a[k] : []) if (groupOf.has(r)) out.add(groupOf.get(r));
     }
@@ -362,22 +385,67 @@
   const gref = g => g?.letter ? `<button type="button" class="gref" data-gref="${esc(g.letter)}">group ${esc(g.letter)}</button>` : "this coin";
   const ADVICE = {
     never_mix: {
-      title: (a, gs) => `Never spend ${orList(sideText(a.kyc || [], gs, "kyc"))} with ${orList(sideText(a.non_kyc || [], gs, "non_kyc"))}`,
+      title: (a, gs, n) => {
+        const names = sourceListHTML(a.sources, `adv-${n}-never-title`);
+        return `Never spend ${orList(sideText(a.kyc || [], gs, "kyc"))}${names ? ` (known to ${names})` : ""} with ${orList(sideText(a.non_kyc || [], gs, "non_kyc"))}`;
+      },
       // A mixed group's headline already says the point: the generic sentence then goes, so
-      // the item says it once.
-      text: (a, gs, all) => mixLines(asIdx(a.kyc), gs, all) || "On one side, coins tied to a coin known to a KYC source; on the other, only coins marked non-KYC. Spent together, an observer who knows the KYC coin is yours could tie the non-KYC coins to you as well.",
+      // the item says it once. The source names are written when there are any (D67 §5).
+      text: (a, gs, all, n) => {
+        const names = sourceListHTML(a.sources, `adv-${n}-never-text`);
+        return mixLines(asIdx(a.kyc), gs, all, `adv-${n}-never-mix`) || (names
+          ? `On one side, coins tied to a coin known to ${names}; on the other, only coins marked non-KYC. Spent together, an observer who knows those coins are yours could tie the non-KYC coins to you as well.`
+          : "On one side, coins tied to a coin known to a KYC source; on the other, only coins marked non-KYC. Spent together, an observer who knows the KYC coin is yours could tie the non-KYC coins to you as well.");
+      },
       coins: (a, gs) => [...looseRefs(a.kyc || [], gs), ...looseRefs(a.non_kyc || [], gs)],
       why: "Chain analysis assumes every coin spent in one transaction has one owner. Coins already tied to your identity pass that link on to whatever they are spent with.",
       todo: "In your signing wallet's coin control, never select these coins for the same payment. Keeping KYC and non-KYC coins in separate wallets or accounts makes it hard to do by mistake.",
     },
     keep_apart: {
       title: (a, gs) => `Keep ${gref(gs[a.group])} apart from your other coins`,
-      text: (a, gs, all) => mixLines([a.group], gs, all) + (gs[a.group]?.kyc === true
-        ? "It holds a coin known to a KYC source, or is linked to one. Spending it with coins from other sources would link those sources to your identity."
-        : "An observer can already link some of its coins with near certainty. Whatever you spend with them joins that link."),
+      text: (a, gs, all, n) => {
+        const names = sourceListHTML(a.sources, `adv-${n}-apart`);
+        return mixLines([a.group], gs, all, `adv-${n}-apart-mix`) + (gs[a.group]?.kyc === true
+          ? (names
+            ? `It holds a coin known to ${names}, or is linked to one. Spending it with coins from other sources would link those sources to your identity.`
+            : "It holds a coin known to a KYC source, or is linked to one. Spending it with coins from other sources would link those sources to your identity.")
+          : "An observer can already link some of its coins with near certainty. Whatever you spend with them joins that link.");
+      },
       coins: () => [],
       why: "Anyone who knows one coin of a group is yours can follow the others. Each coin spent with them widens what they can see.",
       todo: "Spend this group on its own, or only with coins already linked to it.",
+    },
+    keep_sources_apart: {
+      title: () => "Keep each source's coins apart",
+      text: () => "Spending coins linked to different sources together lets one source reach coins only another knew.",
+      // One line per named source, its groups as buttons and loose coins counted (as never mix
+      // does); a long list of sources folds with the shared helper.
+      detail: (a, gs, all, n) => {
+        const rows = (Array.isArray(a.by_source) ? a.by_source : [])
+          .filter(s => s && typeof s.source === "string")
+          .map((s, i) => {
+            const ids = asIdx(s.groups);
+            const items = ids.map(j => gs[j]).filter(g => g && g.letter).map(g =>
+              `<button type="button" class="gref" data-gref="${esc(g.letter)}">group ${esc(g.letter)}</button>`);
+            const loose = ids.map(j => gs[j]).filter(g => g && !g.letter).length;
+            if (loose) items.push(`${fmtNum(loose)} unlinked ${plural2(loose, "coin", "coins")}`);
+            const list = inlineListHTML(items, 3, "groups", `adv-${n}-src-${i}-groups`);
+            return `<li><b>${esc(s.source)}</b> is linked to ${list || "no coins"}.</li>`;
+          });
+        if (!rows.length) return "";
+        const fold = foldMore(rows, 3, "sources", `adv-${n}-sources`);
+        return `<ul class="adv-pairs">${fold.items}</ul>${fold.more}`;
+      },
+      coins: (a, gs) => {
+        const seen = new Set();
+        const out = [];
+        for (const s of Array.isArray(a.by_source) ? a.by_source : []) {
+          for (const r of looseRefs(asIdx(s?.groups), gs)) if (!seen.has(r)) { seen.add(r); out.push(r); }
+        }
+        return out;
+      },
+      why: "Each source you named knows some of your coins. Chain analysis assumes the coins spent in one transaction have one owner, so spending coins linked to different sources together would let a source link the other's coins to you.",
+      todo: "Spend each source's coins on their own — in separate wallets or accounts, and never selected together in your signing wallet's coin control.",
     },
     freeze_dust: {
       title: () => "Keep the dust frozen",
@@ -547,10 +615,10 @@
     if (a.kind === "change_position" && typeof a.wallet === "string") {
       chips.push(`<button type="button" class="gref" data-fp-go="${esc(a.wallet)}">Fingerprint: ${esc(walletName(a.wallet))}</button>`);
     }
-    const detail = k.detail ? k.detail(a, groups, all) : "";
+    const detail = k.detail ? k.detail(a, groups, all, n) : "";
     const num = n ? `<span class="adv-n" aria-hidden="true">${fmtNum(n)}.</span>` : "";
     return `<li class="pv-item adv"><div class="pv-line">${num}${badgeHTML(a.level)}<div class="adv-body">` +
-      `<p class="adv-title"${n ? ` id="adv-${n}" tabindex="-1"` : ""}>${k.title(a, groups)}</p><p class="adv-d">${k.text(a, groups, all)}</p>${detail}` +
+      `<p class="adv-title"${n ? ` id="adv-${n}" tabindex="-1"` : ""}>${k.title(a, groups, n)}</p><p class="adv-d">${k.text(a, groups, all, n)}</p>${detail}` +
       `${chips.length ? `<span class="chips">${chips.join("")}</span>` : ""}</div></div>` +
       `<details class="pv-why"><summary>Why? · What you can do</summary><p>${esc(k.why)}</p><p><b>What you can do:</b> ${esc(k.todo)}</p></details></li>`;
   }
