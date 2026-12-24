@@ -1,4 +1,12 @@
-  // ---------- Lightning (D45): your LND, read-only ----------
+  // ---------- Lightning (D45, D62): your LND or Core Lightning node, read-only ----------
+  // The unavailable Core Lightning wallet phrase `GET /api/config` and the accounts route return
+  // for the on-chain wallet (D62 §7): plain information, not a missing credential permission.
+  const LN_CLN_UNAVAILABLE = "unavailable on Core Lightning";
+  // Which node kind a config/view describes (absent = LND, for older fixtures and vaults).
+  const lnKind = c => c?.kind === "cln" ? "cln" : "lnd";
+  const lnCredential = kind => kind === "cln" ? "rune" : "macaroon";
+  const lnCredentialTitle = kind => kind === "cln" ? "Rune" : "Macaroon";
+  const lnMissingCalls = c => (c?.missing || []).filter(m => !(lnKind(c) === "cln" && String(m) === LN_CLN_UNAVAILABLE));
   // What you hold in Lightning channels (pure): the node's local balance, or null when unknown.
   const lnLocal = v => v && v.balance && known(v.balance.local) ? Number(v.balance.local) : null;
   const lnShortKey = k => { const t = String(k ?? ""); return t.length > 20 ? `${t.slice(0, 10)}…${t.slice(-6)}` : t; };
@@ -24,7 +32,7 @@
         return { tone: "warn", text: `Offline — ${retry}`, note: [contact, v.error].filter(Boolean).join(" · ") };
       }
       case "refused":
-        return { tone: "warn", text: "Macaroon refused", note: v.error || "" };
+        return { tone: "warn", text: `${lnCredentialTitle(lnKind(v))} refused`, note: v.error || "" };
       default:
         return { tone: "busy", text: "Working…", note: "" };
     }
@@ -166,7 +174,7 @@
     if (!v) return "";
     if (v.state === "not_configured") {
       return `<section class="card"><h2>Connect your Lightning node</h2>
-        <p class="hint">See your LND's channels, balances and payments next to your on-chain wallets — read over Tor, with a macaroon that can only read.</p>
+        <p class="hint">See your LND or Core Lightning node's channels, balances and payments next to your on-chain wallets — read over Tor, with a macaroon or rune that can only read.</p>
         <div class="actions"><button type="button" class="btn-primary" data-ln-settings>Open Settings → Node</button></div></section>`;
     }
     const parts = [];
@@ -294,21 +302,38 @@
     note.textContent = `Filled in the address${parsed.cert ? ", the port and the certificate" : " and the port"}.` +
       (parsed.macaroon ? " The link's macaroon was ignored: add the one you baked below." : "");
   }
-  // The stored node as one line of Settings (pure).
+  // The stored node as one line of Settings (pure). "unavailable on Core Lightning" is not a
+  // missing call: the node's on-chain wallet has no equivalent there (D62 §7).
   function lnCurrentText(c) {
     if (!c) return "No Lightning node connected.";
+    const kind = lnKind(c);
     const n = (c.calls || []).length;
-    const missing = (c.missing || []).map(x => String(x).split("/").pop());
-    const all = n + missing.length; // the app's calls: allowed + missing
-    return `${shortOnion(c.onion)}:${c.port} · macaroon set · ${n} of ${all} calls allowed` +
+    const missing = lnMissingCalls(c).map(x => String(x).split("/").pop());
+    const all = n + missing.length; // the app's calls: allowed + really missing
+    const credential = kind === "cln" ? "Core Lightning · rune set" : "LND · macaroon set";
+    return `${shortOnion(c.onion)}:${c.port} · ${credential} · ${n} of ${all} calls allowed` +
       (missing.length ? ` (not ${missing.join(", ")})` : "") +
       ` · ${c.cert_pinned ? "certificate pinned" : "any certificate for this onion"}`;
+  }
+  // The plain advice for a Core Lightning rune that lacks a read: make a new one (pure).
+  function lnCurrentNote(c) {
+    if (!c || lnKind(c) !== "cln") return "";
+    const missing = lnMissingCalls(c).map(String);
+    if (!missing.length) return "";
+    return `This rune doesn't allow ${missing.join(", ")}. Open Change and create a new rune with the command shown.`;
   }
   function renderLightningSettings() {
     const c = S.cfg.server?.lightning ?? null;
     $("ln-current").textContent = lnCurrentText(c);
+    const note = $("ln-current-note");
+    note.textContent = lnCurrentNote(c);
+    note.hidden = !note.textContent;
     $("ln-mac-name").textContent = S.ln.macaroonName;
+    $("ln-remove-hint").textContent = lnKind(c) === "cln"
+      ? "Forgets its address, rune and certificate. Nothing changes on your node, and wallets you watch stay in Wallets."
+      : "Forgets its address, macaroon and certificate. Nothing changes on your node, and the node's on-chain wallets you watch stay in Wallets.";
     renderBake();
+    renderLightningKind();
     renderNodeSummaries();
     renderAccounts();
   }
@@ -320,7 +345,47 @@
     $("ln-bake-lncli").setAttribute("aria-pressed", String(!umbrel));
     $("ln-bake-umb").setAttribute("aria-pressed", String(umbrel));
   }
+  // Settings → Node's form for the selected node kind (pure): LND's lndconnect link, macaroon
+  // steps and tls.cert, or Core Lightning's rune command, rune field and server.pem.
+  function renderLightningKind() {
+    const kind = S.ln.formKind;
+    $("ln-kind-lnd").setAttribute("aria-pressed", String(kind === "lnd"));
+    $("ln-kind-cln").setAttribute("aria-pressed", String(kind === "cln"));
+    $("ln-lnd-link-box").hidden = kind !== "lnd";
+    $("ln-cln-address-hint").hidden = kind !== "cln";
+    $("ln-lnd-step2").hidden = kind !== "lnd";
+    $("ln-cln-step2").hidden = kind !== "cln";
+    $("ln-lnd-cred").hidden = kind !== "lnd";
+    $("ln-cln-cred").hidden = kind !== "cln";
+    $("ln-cert-label").textContent = kind === "cln" ? "Your node's server.pem" : "Your node's tls.cert";
+    $("ln-cert-hint").textContent = kind === "cln"
+      ? "Core Lightning's clnrest certificate (server.pem). The app then talks only to a node holding this certificate. Without one, any certificate is accepted for this onion address — the onion address itself already proves it is your node. Leave empty to keep the current setting."
+      : "The app then talks only to a node holding this certificate. Without one, any certificate is accepted for this onion address — the onion address itself already proves it is your node. Leave empty to keep the current setting.";
+    $("ln-port").placeholder = kind === "cln" ? "3010" : "8080";
+  }
+  // Switch the node kind in the open form: the kind's fields are different, so start its
+  // credential and certificate empty (the stored node's are never returned anyway). The port
+  // is the stored node's when switching back to its kind, else empty so the kind's default
+  // applies (LND 8080, clnrest 3010).
+  function setLightningKind(kind) {
+    const next = kind === "cln" ? "cln" : "lnd";
+    if (S.ln.formKind === next) return;
+    S.ln.formKind = next;
+    const stored = S.cfg.server?.lightning ?? null;
+    $("ln-port").value = stored && lnKind(stored) === next ? String(stored.port ?? "") : "";
+    $("ln-link").value = "";
+    $("ln-cert").value = "";
+    $("ln-mac-hex").value = "";
+    $("ln-rune").value = "";
+    S.ln.macaroon = ""; S.ln.macaroonName = "";
+    $("ln-link-note").textContent = "";
+    $("ln-error").textContent = "";
+    showSaved("lightning", "");
+    closeAsk("ln");
+    renderLightningSettings();
+  }
   const bakeShown = () => $(S.bake === "umbrel" ? "ln-bake-umbrel" : "ln-bake").textContent;
+  const runeCreateText = () => ($("ln-rune-create").textContent || "").trim();
   const hexOf = buf => Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, "0")).join("");
   const MAX_MACAROON = 4096; // bytes, the server's limit
   async function chooseMacaroon() {
@@ -336,23 +401,33 @@
     renderLightningSettings();
   }
   function clearLightningForm() {
-    for (const id of ["ln-cert", "ln-mac-hex", "ln-link"]) $(id).value = "";
+    for (const id of ["ln-cert", "ln-mac-hex", "ln-link", "ln-rune"]) $(id).value = "";
     S.ln.macaroon = ""; S.ln.macaroonName = "";
     $("ln-link-note").textContent = "";
   }
   // ---------- Settings → Wallets → Watch the node's on-chain wallet (D48) ----------
   // The proposed wallets, flat, in the order the dialog lists them (pure).
   const accWallets = data => asList(data?.proposal?.accounts).flatMap(a => asList(a.wallets));
-  // The dialog (pure over S and the page's bake commands). Names from the node are escaped.
+  // Core Lightning has no watch-only wallet import (D62 §7): say so plainly, never as a missing
+  // macaroon permission. The exact phrase is the one the server's `missing` carries.
+  const accountsUnavailableHTML = `<div class="ln-missing"><p class="msg">The node's on-chain wallet is unavailable on Core Lightning: Core Lightning doesn't give this app a watch-only descriptor or xpub to import, so there are no accounts to watch here. Your other wallets stay as they are.</p></div>`;
+  // The dialog (pure over S and the page's commands). Names from the node are escaped.
   function accountsHTML(acc) {
+    const kind = lnKind(S.cfg.server?.lightning);
     if (acc.loading) return `<p class="msg">Reading your node's accounts over Tor…</p>`;
     if (acc.error) return `<p class="callout ln-status t-warn"><b>Couldn't read your node's accounts</b><span class="callout-note">${esc(acc.error)}</span></p>`;
     const data = acc.data;
-    if (!data) return "";
+    if (!data) return kind === "cln" ? accountsUnavailableHTML : "";
     if (data.missing) {
+      const missing = String(data.missing);
+      if (kind === "cln" && missing === LN_CLN_UNAVAILABLE) return accountsUnavailableHTML;
+      if (kind === "cln") {
+        return `<div class="ln-missing"><p class="msg">Your rune doesn't allow ${esc(missing)}, so the node's accounts can't be read. Create a new rune with this command on your node and save it in Settings → Node:</p>
+          <pre class="cmd">${esc(runeCreateText())}</pre></div>`;
+      }
       const bake = esc(($("ln-bake").textContent || "").trim());
       const umbrel = esc(($("ln-bake-umbrel").textContent || "").trim());
-      return `<div class="ln-missing"><p class="msg">Your macaroon doesn't allow ${esc(String(data.missing).split("/").pop())}, so the node's accounts can't be read. Bake a new macaroon with this command on your node and save it in Settings → Node:</p>
+      return `<div class="ln-missing"><p class="msg">Your macaroon doesn't allow ${esc(missing.split("/").pop())}, so the node's accounts can't be read. Bake a new macaroon with this command on your node and save it in Settings → Node:</p>
         <pre class="cmd">${bake}</pre><p class="hint">On Umbrel:</p><pre class="cmd">${umbrel}</pre></div>`;
     }
     const p = data.proposal || {};

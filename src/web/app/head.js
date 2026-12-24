@@ -78,7 +78,7 @@
       failed: false,       // show failed Lightning payments too
       waiting: [],         // unpaid invoices (first page, Lightning shown)
       failedCount: 0,      // failed Lightning payments under the type filter
-      lnMissing: [],       // the calls the macaroon lacks to list payments
+      lnMissing: [],       // the calls the credential lacks to list payments
       refocus: null,       // a filter button to focus again once the list is drawn
       matchCount: null,    // how many transactions match it (first page)
     },
@@ -137,7 +137,7 @@
     // = the open passphrase confirm (settings.js openAsk).
     cfg: { server: null, draft: [], section: "wallets", change: { c: false, ln: false }, ask: null },
     // Your Lightning node (/api/lightning, D45): the server's snapshot, nudged by the stream.
-    ln: { view: null, error: "", gen: 0, macaroon: "", macaroonName: "",
+    ln: { view: null, error: "", gen: 0, macaroon: "", macaroonName: "", formKind: "lnd",
           // What the stored payments looked like at the last load (lightning.js lnPaySig):
           // a change reloads the Activity feed (D58). null = not loaded yet.
           sig: null,

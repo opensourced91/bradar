@@ -281,8 +281,8 @@
 
       <div id="ln-acc-box" hidden>
         <h3 id="h-ln-acc">Watch the node's on-chain wallet</h3>
-        <p class="hint">Your Lightning node keeps an on-chain wallet of its own: the coins it opens channels with and gets back when they close. Read its account keys (public keys only) and choose which to watch here, next to your other wallets. Nothing is added until you save; removing the Lightning node later keeps these wallets.</p>
-        <div class="actions"><button type="button" class="btn-sm" id="ln-acc-read">Read the node's accounts</button></div>
+        <p class="hint" id="ln-acc-intro-lnd">Your Lightning node keeps an on-chain wallet of its own: the coins it opens channels with and gets back when they close. Read its account keys (public keys only) and choose which to watch here, next to your other wallets. Nothing is added until you save; removing the Lightning node later keeps these wallets.</p>
+        <div class="actions" id="ln-acc-read-box"><button type="button" class="btn-sm" id="ln-acc-read">Read the node's accounts</button></div>
         <div id="ln-acc-body" class="ln-acc" role="region" aria-labelledby="h-ln-acc" aria-live="polite"></div>
         <div id="ln-acc-save-box" hidden>
           <div class="actions">
@@ -354,25 +354,36 @@
         </div>
       </div>
 
-      <h3 id="h-ln-node">Lightning — your LND, read-only</h3>
-      <p class="hint">Your own LND node, read over Tor through the same Tor proxy: the node, its channels and their balances, your payments and invoices. This app never sends, receives or changes anything on your node.</p>
+      <h3 id="h-ln-node">Lightning — read-only</h3>
+      <p class="hint">Your own LND or Core Lightning node, read over Tor through the same Tor proxy: the node, its channels and their balances, your payments and invoices. This app never sends, receives or changes anything on your node.</p>
       <div class="summary" id="ln-summary-box" hidden>
         <p class="stat-line"><span class="sum-state" id="ln-state"></span><span id="ln-current">Loading…</span></p>
         <button type="button" class="btn-sm" id="ln-change" aria-describedby="h-ln-node">Change</button>
         <span class="saved" id="ln-saved" role="status" aria-live="polite"></span>
+        <p class="hint" id="ln-current-note" hidden></p>
       </div>
       <div id="ln-form">
+        <div class="field narrow">
+          <span class="field-label" id="ln-kind-label">Node software</span>
+          <div class="seg" role="group" aria-labelledby="ln-kind-label">
+            <button type="button" id="ln-kind-lnd" aria-pressed="true">LND</button>
+            <button type="button" id="ln-kind-cln" aria-pressed="false">Core Lightning</button>
+          </div>
+        </div>
         <ol class="steps">
           <li>
             <h4>Where your node is</h4>
-            <div class="field">
-              <label for="ln-link">lndconnect link (optional)</label>
-              <input type="text" id="ln-link" class="mono" autocomplete="off" spellcheck="false" placeholder="lndconnect://…onion:8080?cert=…" aria-describedby="ln-link-hint">
-              <span class="hint field-hint" id="ln-link-hint">Fills in the address, the port and the certificate. Its macaroon is never used or sent: the link is read on this page and cleared.</span>
+            <div id="ln-lnd-link-box">
+              <div class="field">
+                <label for="ln-link">lndconnect link (optional)</label>
+                <input type="text" id="ln-link" class="mono" autocomplete="off" spellcheck="false" placeholder="lndconnect://…onion:8080?cert=…" aria-describedby="ln-link-hint">
+                <span class="hint field-hint" id="ln-link-hint">Fills in the address, the port and the certificate. Its macaroon is never used or sent: the link is read on this page and cleared.</span>
+              </div>
+              <div class="actions"><button type="button" class="btn-sm" id="ln-link-use">Fill in from the link</button></div>
+              <div class="warn ln-warn"><b>An lndconnect link from Umbrel carries your admin macaroon</b> — full control of your node, including spending. This app ignores it; never share that link, and don't keep it in a note or chat.</div>
+              <p class="hint ln-link-note" id="ln-link-note" role="status" aria-live="polite"></p>
             </div>
-            <div class="actions"><button type="button" class="btn-sm" id="ln-link-use">Fill in from the link</button></div>
-            <div class="warn ln-warn"><b>An lndconnect link from Umbrel carries your admin macaroon</b> — full control of your node, including spending. This app ignores it; never share that link, and don't keep it in a note or chat.</div>
-            <p class="hint ln-link-note" id="ln-link-note" role="status" aria-live="polite"></p>
+            <p class="hint" id="ln-cln-address-hint" hidden>Core Lightning's clnrest interface, reachable as a Tor onion service (Core Lightning v25.09.3 or newer). The port is clnrest's REST port — usually 3010.</p>
             <div class="grid">
               <div class="field span-2">
                 <label for="ln-onion">Node onion address (v3: 56 characters + .onion)</label>
@@ -386,35 +397,54 @@
             <details class="ln-cert-box">
               <summary>TLS certificate (optional)</summary>
               <div class="field">
-                <label for="ln-cert">Your node's tls.cert</label>
+                <label for="ln-cert" id="ln-cert-label">Your node's tls.cert</label>
                 <textarea id="ln-cert" class="mono" rows="4" autocomplete="off" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----" aria-describedby="ln-cert-hint"></textarea>
                 <span class="hint field-hint" id="ln-cert-hint">The app then talks only to a node holding this certificate. Without one, any certificate is accepted for this onion address — the onion address itself already proves it is your node. Leave empty to keep the current setting.</span>
               </div>
             </details>
           </li>
           <li>
-            <h4>Bake a macaroon that can only read</h4>
-            <p class="hint">A macaroon is a key to your node. This app accepts only one that allows exactly the eight reads it makes — nothing that can spend or create an invoice. The last one reads your node wallet's account keys (public keys only), and only when you choose to watch that wallet in Settings → Wallets. Run this on your node:</p>
-            <div class="seg" role="group" aria-label="Where you run the command">
-              <button type="button" id="ln-bake-lncli" aria-pressed="true">lncli</button>
-              <button type="button" id="ln-bake-umb" aria-pressed="false">Umbrel</button>
+            <div id="ln-lnd-step2">
+              <h4>Bake a macaroon that can only read</h4>
+              <p class="hint">A macaroon is a key to your node. This app accepts only one that allows exactly the eight reads it makes — nothing that can spend or create an invoice. The last one reads your node wallet's account keys (public keys only), and only when you choose to watch that wallet in Settings → Wallets. Run this on your node:</p>
+              <div class="seg" role="group" aria-label="Where you run the command">
+                <button type="button" id="ln-bake-lncli" aria-pressed="true">lncli</button>
+                <button type="button" id="ln-bake-umb" aria-pressed="false">Umbrel</button>
+              </div>
+              <div id="ln-bake-box"><pre class="cmd" id="ln-bake">lncli bakemacaroon --save_to bradar.macaroon uri:/lnrpc.Lightning/GetInfo uri:/lnrpc.Lightning/ListChannels uri:/lnrpc.Lightning/PendingChannels uri:/lnrpc.Lightning/ClosedChannels uri:/lnrpc.Lightning/ChannelBalance uri:/lnrpc.Lightning/ListPayments uri:/lnrpc.Lightning/ListInvoices uri:/walletrpc.WalletKit/ListAccounts</pre></div>
+              <div id="ln-bake-umbrel-box" hidden><pre class="cmd" id="ln-bake-umbrel">docker exec -it lightning_lnd_1 lncli bakemacaroon uri:/lnrpc.Lightning/GetInfo uri:/lnrpc.Lightning/ListChannels uri:/lnrpc.Lightning/PendingChannels uri:/lnrpc.Lightning/ClosedChannels uri:/lnrpc.Lightning/ChannelBalance uri:/lnrpc.Lightning/ListPayments uri:/lnrpc.Lightning/ListInvoices uri:/walletrpc.WalletKit/ListAccounts</pre>
+                <p class="hint">Inside LND's container on Umbrel. Without <code>--save_to</code>, lncli prints the macaroon's hex — paste that in step 3.</p></div>
+              <div class="actions"><button type="button" class="btn-sm" id="ln-copy-bake">Copy command</button></div>
             </div>
-            <div id="ln-bake-box"><pre class="cmd" id="ln-bake">lncli bakemacaroon --save_to bradar.macaroon uri:/lnrpc.Lightning/GetInfo uri:/lnrpc.Lightning/ListChannels uri:/lnrpc.Lightning/PendingChannels uri:/lnrpc.Lightning/ClosedChannels uri:/lnrpc.Lightning/ChannelBalance uri:/lnrpc.Lightning/ListPayments uri:/lnrpc.Lightning/ListInvoices uri:/walletrpc.WalletKit/ListAccounts</pre></div>
-            <div id="ln-bake-umbrel-box" hidden><pre class="cmd" id="ln-bake-umbrel">docker exec -it lightning_lnd_1 lncli bakemacaroon uri:/lnrpc.Lightning/GetInfo uri:/lnrpc.Lightning/ListChannels uri:/lnrpc.Lightning/PendingChannels uri:/lnrpc.Lightning/ClosedChannels uri:/lnrpc.Lightning/ChannelBalance uri:/lnrpc.Lightning/ListPayments uri:/lnrpc.Lightning/ListInvoices uri:/walletrpc.WalletKit/ListAccounts</pre>
-              <p class="hint">Inside LND's container on Umbrel. Without <code>--save_to</code>, lncli prints the macaroon's hex — paste that in step 3.</p></div>
-            <div class="actions"><button type="button" class="btn-sm" id="ln-copy-bake">Copy command</button></div>
+            <div id="ln-cln-step2" hidden>
+              <h4>Create a rune that can only read</h4>
+              <p class="hint">A rune is a key to your node. This app accepts only one limited to the seven reads it makes — the node's info, its channels and their balances, closed channels, payments, invoices and their decoding — and nothing that can spend or create an invoice. Run this on your node:</p>
+              <pre class="cmd" id="ln-rune-create">lightning-cli createrune restrictions='[["method=getinfo","method=listpeerchannels","method=listclosedchannels","method=listchainmoves","method=listsendpays","method=listinvoices","method=decode"]]'</pre>
+              <div class="actions"><button type="button" class="btn-sm" id="ln-copy-rune">Copy command</button></div>
+              <p class="hint">The command prints the rune and its unique id. Copy the rune string (the base64 text) and paste it in step 3.</p>
+            </div>
           </li>
           <li>
-            <h4>Give the app the macaroon</h4>
-            <div class="file-pick">
-              <input type="file" id="ln-mac-file" class="sr" tabindex="-1" aria-hidden="true">
-              <button type="button" id="ln-mac-choose">Choose macaroon file…</button>
-              <span class="fname" id="ln-mac-name"></span>
+            <div id="ln-lnd-cred">
+              <h4>Give the app the macaroon</h4>
+              <div class="file-pick">
+                <input type="file" id="ln-mac-file" class="sr" tabindex="-1" aria-hidden="true">
+                <button type="button" id="ln-mac-choose">Choose macaroon file…</button>
+                <span class="fname" id="ln-mac-name"></span>
+              </div>
+              <div class="field">
+                <label for="ln-mac-hex">…or paste its hex</label>
+                <input type="text" id="ln-mac-hex" class="mono" autocomplete="off" spellcheck="false" aria-describedby="ln-mac-hint">
+                <span class="hint field-hint" id="ln-mac-hint">Checked before it is saved: a macaroon that allows more than the eight reads is refused. Kept only in your encrypted vault, never shown again. Leave empty to keep the current one.</span>
+              </div>
             </div>
-            <div class="field">
-              <label for="ln-mac-hex">…or paste its hex</label>
-              <input type="text" id="ln-mac-hex" class="mono" autocomplete="off" spellcheck="false" aria-describedby="ln-mac-hint">
-              <span class="hint field-hint" id="ln-mac-hint">Checked before it is saved: a macaroon that allows more than the eight reads is refused. Kept only in your encrypted vault, never shown again. Leave empty to keep the current one.</span>
+            <div id="ln-cln-cred" hidden>
+              <h4>Give the app the rune</h4>
+              <div class="field">
+                <label for="ln-rune">Rune</label>
+                <textarea id="ln-rune" class="mono" rows="3" autocomplete="off" spellcheck="false" placeholder="The rune string lightning-cli createrune printed" aria-describedby="ln-rune-hint"></textarea>
+                <span class="hint field-hint" id="ln-rune-hint">Checked before it is saved: a rune that allows more than the seven reads, or lacks the unique id or getinfo, is refused. Kept only in your encrypted vault, never shown again. Leave empty to keep the current one.</span>
+              </div>
             </div>
             <div class="actions">
               <button type="button" class="btn-primary" id="ln-save">Save Lightning node</button>
@@ -439,7 +469,7 @@
 
       <div class="danger" id="ln-remove-box" hidden>
         <h3>Remove the Lightning node</h3>
-        <p class="hint">Forgets its address, macaroon and certificate. Nothing changes on your node, and the node's on-chain wallets you watch stay in Wallets.</p>
+        <p class="hint" id="ln-remove-hint">Forgets its address, macaroon and certificate. Nothing changes on your node, and the node's on-chain wallets you watch stay in Wallets.</p>
         <button type="button" class="btn-danger" id="ln-remove">Remove Lightning node…</button>
         <div class="confirm" id="lnrm-ask" role="alertdialog" aria-labelledby="lnrm-ask-text" hidden>
           <p id="lnrm-ask-text"></p>

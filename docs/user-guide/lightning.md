@@ -22,7 +22,7 @@ one, see [Connect your Lightning node](settings.md#connect-your-lightning-node).
   | **Connected · block N** | Your node answered and is in sync with the chain. *last contact …* says when. |
   | **Syncing with the chain · block N** | Your node answered but is still catching up with the chain: its balances may be behind. |
   | **Offline — retrying in …** | No answer (Tor, the node, the onion): the app retries by itself, sooner first, then every few minutes. The last data stays shown, with the reason. |
-  | **Macaroon refused** | Your node didn't accept the macaroon (e.g. it was deleted on the node), or it isn't one the app keeps. The text says why and how to bake a new one. |
+  | **Macaroon refused** (LND) / **Rune refused** (Core Lightning) | Your node didn't accept the macaroon or rune (e.g. it was deleted on the node, or it isn't one the app keeps). The text says why and how to bake a new macaroon or create a new rune. |
   | **No Lightning node connected** | Nothing to show yet: **Open Settings → Node**. |
 
 - **Your node** — its name (alias), key, version, network, how many channels are active,
@@ -57,8 +57,34 @@ sats switch says — Lightning works in sats (and fractions of a sat). Only
 ![The Lightning tab with Hide amounts on: every amount, fee and memo is dots and the bars are gone; peers, states and counts stay](../images/lightning-hidden.png)
 
 > [!NOTE]
-> A macaroon may allow fewer than the eight reads (see [Connect your Lightning node](settings.md#connect-your-lightning-node)):
-> a section whose read isn't allowed says *Your macaroon doesn't allow …, so this isn't shown.*
+> A macaroon (LND) or rune (Core Lightning) may allow fewer than all the reads (see
+> [Connect your Lightning node](settings.md#connect-your-lightning-node)): a section whose read
+> isn't allowed says *Your macaroon doesn't allow …, so this isn't shown.* or *Your rune doesn't
+> allow …, so this isn't shown.*
+
+### What Core Lightning doesn't provide, and why
+
+Core Lightning works through the same Lightning tab, history, channel transactions and privacy
+findings as LND. A few things the LND API offers have no Core Lightning equivalent, so the page
+states the limit plainly and does not guess:
+
+- **Graph sync** — Core Lightning does not report whether it is synced to the network graph; the
+  node card shows synced with the chain only.
+- **Peer names** — `listpeerchannels` has no peer alias, so channels show the shortened peer key,
+  not a name; the app does not make an extra per-peer lookup for it.
+- **Spontaneous keysend / AMP receipts** — they have no invoice in Core Lightning's
+  `listinvoices`, so only invoiced receipts are listed.
+- **Payments without an exact amount** — a raw `sendonion` entry has no exact amount or fee, so
+  it isn't listed; the page says *some payments have no exact amount and aren't listed*.
+- **Deleted invoices** — Core Lightning can delete a paid, unpaid or expired invoice, so an open
+  invoice that disappears is shown as *Deleted on the node · final state unknown*, not as
+  canceled.
+- **Node-reported Taproot type** — Core Lightning does not say whether a channel is Taproot; the
+  Privacy tab leaves the Taproot count out and says so, and a close's classic-or-Taproot note
+  comes from the chain instead.
+- **The node's on-chain wallet** — Core Lightning has no watch-only descriptor or xpub for it, so
+  *Watch the node's on-chain wallet* says it is unavailable on Core Lightning; nothing is
+  guessed and no wallets are imported that way.
 
 <a id="lightning-payments"></a>
 
@@ -92,7 +118,7 @@ several parts is one row with the summed amount and fee:
   when each expires. An invoice paid, expired or removed from your node leaves this group.
 - **Deleted on the node · final state unknown** — with Core Lightning, an invoice deleted on the
   node while it was still open is listed in Activity (with the default *All* filter) at the time
-  it was made, marked *Deleted on the node · final state unknown* instead of canceled: its final
+  it was made, marked *Deleted on the node · final state unknown*, never as canceled: its final
   state is unknown, and it leaves Pending at once. A paid invoice the node deletes after it was
   seen stays *Received*.
 - **Hide amounts** masks every amount and fee, and the memos too (like your labels).
@@ -117,10 +143,12 @@ forward from the first entry, keeping the newest payments and invoices as the ca
 ones. The newest 100,000 payments and 100,000 invoices are kept; beyond that the
 Lightning tab says older ones aren't shown.
 
-**A macaroon for the channel reads only** (the first five calls, without `ListPayments` and
-`ListInvoices`) keeps working for the channels and balances; Activity then says
-*Your macaroon doesn't allow ListPayments and ListInvoices* and shows the command. To see your
-payments, bake a new macaroon with the eight calls
-([Connect your Lightning node](settings.md#connect-your-lightning-node)), then in Settings → Node (Lightning →
-**Change**) add it (file or hex), **Save Lightning node** and confirm with your passphrase — the
-address and certificate stay as they are.
+**A credential for the channel reads only.** With LND, a macaroon for the first five calls
+(without `ListPayments` and `ListInvoices`) keeps working for the channels and balances; Activity
+then says *Your macaroon doesn't allow ListPayments and ListInvoices* and shows the bake command.
+With Core Lightning, a rune without `listsendpays`, `listinvoices` or `decode` works the same way,
+and Activity names the missing methods and shows the `lightning-cli createrune` command. To see
+your payments, give the app a credential with all the reads — LND's eight-call macaroon or Core
+Lightning's seven-method rune ([Connect your Lightning node](settings.md#connect-your-lightning-node))
+— then in Settings → Node (Lightning → **Change**) add it and **Save Lightning node**, confirming
+with your passphrase; the address and certificate stay as they are.

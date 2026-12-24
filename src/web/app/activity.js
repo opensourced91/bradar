@@ -160,14 +160,21 @@
         </div>
       </li>`;
   }
-  // The macaroon can't list payments (pure): which calls it lacks, the command to bake one.
+  // The credential can't list payments (pure): which calls it lacks, and how to make a new one —
+  // a macaroon with lncli, or a rune with lightning-cli (D62).
   function lnMissingHTML(missing) {
     const names = missing.map(c => esc(String(c).split("/").pop())).join(" and ");
+    const which = missing.length > 1 ? "your Lightning payments and invoices aren't" : "some of your Lightning payments aren't";
+    const open = `<div class="actions"><button type="button" class="btn-sm" data-ln-settings>Open Settings → Node</button></div>`;
+    if (lnKind(S.ln.view || S.cfg.server?.lightning) === "cln") {
+      const create = esc(($("ln-rune-create").textContent || "").trim());
+      return `<div class="ln-missing"><p class="msg">Your rune doesn't allow ${names}, so ${which} shown. To see them, create a new rune with this command on your node and add it in Settings → Node:</p>
+        <pre class="cmd">${create}</pre>${open}</div>`;
+    }
     const bake = esc(($("ln-bake").textContent || "").trim());
     const umbrel = esc(($("ln-bake-umbrel").textContent || "").trim());
-    return `<div class="ln-missing"><p class="msg">Your macaroon doesn't allow ${names}, so ${missing.length > 1 ? "your Lightning payments and invoices aren't" : "some of your Lightning payments aren't"} shown. To see them, bake a new macaroon with this command on your node and add it in Settings → Node:</p>
-        <pre class="cmd">${bake}</pre><p class="hint">On Umbrel:</p><pre class="cmd">${umbrel}</pre>
-        <div class="actions"><button type="button" class="btn-sm" data-ln-settings>Open Settings → Node</button></div></div>`;
+    return `<div class="ln-missing"><p class="msg">Your macaroon doesn't allow ${names}, so ${which} shown. To see them, bake a new macaroon with this command on your node and add it in Settings → Node:</p>
+        <pre class="cmd">${bake}</pre><p class="hint">On Umbrel:</p><pre class="cmd">${umbrel}</pre>${open}</div>`;
   }
 
   // What an input or output's address line says (pure). A coin's value can be unknown, and is

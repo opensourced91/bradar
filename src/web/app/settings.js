@@ -42,10 +42,12 @@
     $("c-port").value = c.electrum_port ?? "";
     $("c-gap").value = c.gap_limit ?? 20;
   }
-  // The node's address only: its macaroon and certificate never come back (D45).
+  // The node's address and kind only: its credential and certificate never come back (D45, D62).
   function fillLightningForm(c) {
     $("ln-onion").value = c.lightning?.onion ?? "";
     $("ln-port").value = c.lightning?.port ?? "";
+    S.ln.formKind = lnKind(c.lightning);
+    renderLightningKind();
   }
 
   // Keep what is typed in rows being edited before a re-render.
@@ -184,7 +186,7 @@
 
   // The body for POST /config (pure): the server's current config with only `section`'s
   // fields changed — so saving one section never touches another. `lightning` is sent only by
-  // its own section (absent = the server keeps the node, its macaroon and certificate: the page
+  // its own section (absent = the server keeps the node, its credential and certificate: the page
   // never has them to send back).
   function sectionPayload(server, section, values, passphrase) {
     const body = {
@@ -231,10 +233,19 @@
     }
     if (section === "privacy") return { dust_threshold_sats: Number($("p-dust").value), check_next_spends: $("p-next").checked };
     if (section === "lightning") {
-      // Only what was entered: a macaroon or certificate left empty is kept by the server.
-      const ln = { onion: $("ln-onion").value.trim(), port: Number($("ln-port").value || 8080) };
-      const mac = S.ln.macaroon || $("ln-mac-hex").value.replace(/\s+/g, "");
-      if (mac) ln.macaroon = mac;
+      // Only what was entered: a credential or certificate left empty is kept by the server for
+      // the same node kind. LND's payload stays as it was (no kind field); a CLN node or a save
+      // that switches away from one names the kind.
+      const kind = S.ln.formKind;
+      const ln = { onion: $("ln-onion").value.trim(), port: Number($("ln-port").value || (kind === "cln" ? 3010 : 8080)) };
+      if (kind === "cln" || S.cfg.server?.lightning?.kind === "cln") ln.kind = kind;
+      if (kind === "cln") {
+        const rune = $("ln-rune").value.trim();
+        if (rune) ln.rune = rune;
+      } else {
+        const mac = S.ln.macaroon || $("ln-mac-hex").value.replace(/\s+/g, "");
+        if (mac) ln.macaroon = mac;
+      }
       const cert = $("ln-cert").value.trim();
       if (cert) ln.cert = cert;
       return { lightning: ln };
@@ -250,7 +261,7 @@
     connection: { ask: "c", error: "c-error", save: "c-save", saved: "c-saved", fields: ["c-tor", "c-port", "c-onion", "c-gap"] },
     security: { ask: "s", error: "s-error", save: "s-save", saved: "s-saved", fields: ["s-autolock"] },
     privacy: { ask: "p", error: "p-error", save: "p-save", saved: "p-saved", fields: ["p-dust", "p-next"] },
-    lightning: { ask: "ln", error: "ln-error", save: "ln-save", saved: "ln-saved", fields: ["ln-onion", "ln-port", "ln-cert", "ln-mac-hex"] },
+    lightning: { ask: "ln", error: "ln-error", save: "ln-save", saved: "ln-saved", fields: ["ln-onion", "ln-port", "ln-cert", "ln-mac-hex", "ln-rune"] },
     lnacc: { ask: "lnacc", error: "ln-acc-error", save: "ln-acc-save", saved: "ln-acc-saved", fields: [] },
   };
   // Every save restarts the connection to your node with the config just saved (the server
@@ -341,8 +352,12 @@
     }
     if (section === "lightning") {
       const ln = values.lightning;
-      if (ln.remove) return "Remove your Lightning node from this app? Its address, macaroon and certificate are deleted from the vault; nothing changes on your node.";
-      return `Save your Lightning node: ${shortOnion(ln.onion)}:${ln.port}${ln.macaroon ? ", a new macaroon" : ""}${ln.cert ? ", a pinned certificate" : ""}.`;
+      const kind = ln.kind || S.cfg.server?.lightning?.kind || "lnd";
+      if (ln.remove) {
+        return `Remove your Lightning node from this app? Its address, ${lnCredential(lnKind(S.cfg.server?.lightning))} and certificate are deleted from the vault; nothing changes on your node.`;
+      }
+      const cred = kind === "cln" ? (ln.rune ? ", a new rune" : "") : (ln.macaroon ? ", a new macaroon" : "");
+      return `Save your Lightning node: ${shortOnion(ln.onion)}:${ln.port}${cred}${ln.cert ? ", a pinned certificate" : ""}.`;
     }
     if (section === "privacy") {
       return `Save privacy settings: possible dust below ${fmtNum(values.dust_threshold_sats)} sats; checking how your payments were spent next ${values.check_next_spends ? "on" : "off"}.`;
@@ -363,8 +378,18 @@
     const values = preset || sectionValues(section);
     if (section === "lightning" && !values.lightning.remove) {
       const ln = values.lightning;
+      const kind = ln.kind || S.cfg.server?.lightning?.kind || "lnd";
+      const storedKind = S.cfg.server.lightning?.kind || "lnd";
       if (!ln.onion) { err.textContent = "Enter your node's onion address."; $("ln-onion").focus(); return; }
-      if (!S.cfg.server.lightning && !ln.macaroon) { err.textContent = "Add the macaroon (the file or its hex)."; return; }
+      const needsCredential = !S.cfg.server.lightning || storedKind !== kind;
+      if (needsCredential && kind === "cln" && !ln.rune) {
+        err.textContent = "Add the rune (the string `lightning-cli createrune` prints).";
+        $("ln-rune").focus(); return;
+      }
+      if (needsCredential && kind !== "cln" && !ln.macaroon) {
+        err.textContent = "Add the macaroon (the file or its hex).";
+        return;
+      }
     }
     let okLabel = section === "lightning" && values.lightning.remove ? "Remove" : "Save";
     let forgetting = [];
@@ -396,7 +421,12 @@
     if (r.status !== 200) return (await failure(r, "Wrong passphrase.")).message;
     closeAsk();
     if (section === "connection") S.cfg.change.c = false;
-    if (section === "lightning") { S.cfg.change.ln = false; clearLightningForm(); loadLightning(); }
+    if (section === "lightning") {
+      S.cfg.change.ln = false;
+      clearLightningForm();
+      S.ln.acc = { loading: false, data: null, error: "", ticked: new Set() };
+      loadLightning();
+    }
     showSaved(section, savedText(section, new Date()));
     S.stale.history = S.stale.recent = S.stale.tx = true;
     if (S.labels.preview) resetImport(); // a saved config drops a waiting labels import
@@ -466,8 +496,9 @@
   // The connection's state in a word or two, for the summary lines (pure).
   const ELECTRUM_STATE = { live: "Live", connecting: "Connecting", catching_up: "Catching up", offline: "Offline",
                            failed: "Sync stopped", too_many_addresses: "Sync paused" };
-  const LN_STATE = { connected: "Connected", connecting: "Connecting", syncing: "Syncing", offline: "Offline",
-                     refused: "Macaroon refused" };
+  const LN_STATE = { connected: "Connected", connecting: "Connecting", syncing: "Syncing", offline: "Offline" };
+  const lnStateText = (state, kind) => state === "refused"
+    ? `${lnCredentialTitle(kind)} refused` : (LN_STATE[state] || "");
   const stateTone = s => s === "Live" || s === "Connected" ? "t-live" : s === "Connecting" || s === "Catching up" ? "" : "t-warn";
   function renderNodeSummaries() {
     const c = S.cfg.server;
@@ -484,16 +515,21 @@
     $("ln-form").hidden = !!ln && !S.cfg.change.ln;
     $("ln-cancel").hidden = !ln;
     $("ln-remove-box").hidden = !ln;
-    const ls = ln && S.ln.view ? LN_STATE[S.ln.view.state] || "" : "";
+    const kind = lnKind(ln);
+    const ls = ln && S.ln.view ? lnStateText(S.ln.view.state, kind) : "";
     $("ln-state").textContent = ls;
     $("ln-state").className = `sum-state ${stateTone(ls)}`;
     $("ln-acc-box").hidden = !ln;
+    const cln = !!ln && kind === "cln";
+    $("ln-acc-intro-lnd").hidden = cln;
+    $("ln-acc-read").hidden = cln;
+    $("ln-acc-read-box").hidden = cln;
   }
   // Change opens the form; Cancel closes it with the stored values back in.
   function changeNode(which) {
     S.cfg.change[which] = true;
     renderNodeSummaries();
-    $(which === "c" ? "c-tor" : "ln-link").focus();
+    $(which === "c" ? "c-tor" : S.ln.formKind === "cln" ? "ln-onion" : "ln-link").focus();
   }
   function cancelNode(which) {
     S.cfg.change[which] = false;
@@ -501,6 +537,7 @@
     if (which === "c") { fillConnectionForm(S.cfg.server); $("c-error").textContent = ""; }
     else { fillLightningForm(S.cfg.server); clearLightningForm(); $("ln-error").textContent = ""; }
     renderNodeSummaries();
+    renderLightningSettings();
     $(which === "c" ? "c-change" : "ln-change").focus();
   }
 

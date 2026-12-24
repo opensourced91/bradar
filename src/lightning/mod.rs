@@ -372,6 +372,9 @@ pub struct Unavailable {
 /// credential, the certificate or the onion address.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct LightningView {
+    /// Which node implementation the configured node is (`lnd` or `cln`). LND while no node is
+    /// configured, and the kind's own wording on the page follows it (D62).
+    pub kind: NodeKind,
     pub state: State,
     /// The last error, for offline/refused.
     pub error: Option<String>,
@@ -399,6 +402,7 @@ impl LightningView {
     /// An empty view in `state` (the privacy tests build one by hand, D50).
     pub(crate) fn new(state: State) -> Self {
         LightningView {
+            kind: NodeKind::Lnd,
             state,
             error: None,
             retry_at: None,
@@ -442,13 +446,20 @@ impl Hub {
         }
     }
 
-    /// Start a new generation with `view` as its first state; returns the generation. Any
+    /// Start a new generation with a fresh LND view for `state`; returns the generation. Any
     /// older task's writes are refused from now on.
     fn reset(&self, state: State) -> u64 {
+        self.reset_for(state, NodeKind::Lnd)
+    }
+
+    /// Start a new generation with a fresh view for `state` and `kind`; returns the generation.
+    /// Any older task's writes are refused from now on.
+    fn reset_for(&self, state: State, kind: NodeKind) -> u64 {
         let mut s = locked(&self.state);
         s.generation += 1;
         let version = s.view.version + 1;
         s.view = LightningView::new(state);
+        s.view.kind = kind;
         s.view.version = version;
         self.version.send_replace(version);
         s.generation
@@ -563,10 +574,11 @@ impl Lightning {
             self.hub.reset(State::NotConfigured);
             return;
         };
+        let kind = ln.kind;
         let generation = if resume {
             self.hub.regenerate()
         } else {
-            self.hub.reset(State::Connecting)
+            self.hub.reset_for(State::Connecting, kind)
         };
         self.spawn(&ln, &proxy, generation, false);
     }

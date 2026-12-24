@@ -80,25 +80,27 @@ pub(crate) async fn lightning_status(
     }))
 }
 
-/// `GET /api/lightning/accounts` body (D48).
+/// `GET /api/lightning/accounts` body (D48, D62 §7).
 #[derive(Serialize)]
 pub(crate) struct LnAccountsBody {
     /// The app's accounts call the stored credential lacks (LND:
-    /// `/walletrpc.WalletKit/ListAccounts`); then nothing was asked and `proposal` is `null`.
+    /// `/walletrpc.WalletKit/ListAccounts`; Core Lightning: `unavailable on Core Lightning`);
+    /// then nothing was asked and `proposal` is `null`.
     missing: Option<&'static str>,
     proposal: Option<lightning::accounts::Proposal>,
 }
 
-/// `GET /api/lightning/accounts` (D48): read your node's on-chain wallet accounts **now**
+/// `GET /api/lightning/accounts` (D48, D62 §7): read your node's on-chain wallet accounts **now**
 /// (`WalletKit.ListAccounts`, over Tor — only when the user presses *Watch the node's on-chain
 /// wallet*, never by the poll loop) and answer what the app would add: per account its type,
 /// path, derived counts, the descriptor(s), whether each is already watched, and a gap-limit
 /// warning ([`lightning::accounts::propose`]). **Changes nothing**: the page saves the ticked
 /// wallets through the normal config save. Gated; no node → 404; one at a time (429); a
-/// credential without the call → 200 with `missing` (nothing sent); the node unreachable or
-/// refusing → 502 with its reason. Not counted as activity (a GET). The operation task owns the
-/// single-flight permit until the node read and proposal both finish, even if the browser
-/// disconnects and drops this handler.
+/// credential without the call → 200 with `missing` (nothing sent) — for Core Lightning that is
+/// `"unavailable on Core Lightning"`, as its on-chain wallet has no watchable descriptor or xpub
+/// (D62 §7); the node unreachable or refusing → 502 with its reason. Not counted as activity (a
+/// GET). The operation task owns the single-flight permit until the node read and proposal both
+/// finish, even if the browser disconnects and drops this handler.
 pub(crate) async fn lightning_accounts(
     State(state): State<Arc<AppState>>,
     creds: Creds,

@@ -6,7 +6,8 @@
 # invoices (its demo ledger), and announces a made-up onion and a documentation-range IP
 # (203.0.113.7) — the page shows only their kinds; the Lightning tab and Activity's Lightning
 # rows are captured with a Core Lightning node (the fake CLN), then the fake LND is put back for
-# the LND-backed shots.
+# the LND-backed shots. Settings → Node's Core Lightning setup, its summary and the unavailable
+# on-chain-wallet note are captured too.
 #
 #   tools/screenshots.sh              # macOS only (WKWebView via JXA, sips)
 #   SHOTS_OUT=tmp/shots-try tools/screenshots.sh   # install into a scratch folder instead
@@ -387,6 +388,9 @@ cat >"$SCRATCH/plan-app.json" <<EOF
   {"js": "click(document.querySelector('#w-list [data-act=\\"w-done\\"][data-i=\\"1\\"]'))", "wait": 0.5},
   {"js": "click(\$('sub-node'))", "wait": 1},
   {"shot": "settings-node-setup", "height": "full"},
+  {"js": "click(\$('ln-kind-cln'))", "wait": 0.5},
+  {"shot": "settings-node-setup-cln", "height": "full"},
+  {"js": "click(\$('ln-kind-lnd'))", "wait": 0.5},
   {"js": "click(\$('sub-security'))", "wait": 1},
   {"shot": "settings-security", "height": "full"},
   {"js": "click(\$('sub-data'))", "wait": 1.5},
@@ -673,6 +677,13 @@ cat >"$SCRATCH/plan-lightning-cln.json" <<EOF
 [ {"load": "$BASE/", "wait": 1},
   {"js": "document.getElementById('pass').value = '$PASS'; document.getElementById('unlock-form').requestSubmit();", "wait": 3},
   {"until": "$ready", "timeout": 60, "wait": 1},
+  {"js": "location.hash = '#settings'", "wait": 1.5},
+  {"js": "click(\$('sub-node'))", "wait": 1},
+  {"shot": "settings-node-cln", "height": "full"},
+  {"js": "click(\$('sub-wallets'))", "wait": 1},
+  {"until": "\$('ln-acc-body').textContent.includes('unavailable on Core Lightning')", "timeout": 30, "wait": 0.5},
+  {"js": "\$('h-ln-acc').scrollIntoView()", "wait": 0.5},
+  {"shot": "settings-wallets-cln", "clip": "#ln-acc-box", "pad": 8},
   {"js": "location.hash = '#lightning'", "wait": 1.5},
   {"until": "!!document.querySelector('#ln-body .ln-closed') && \$('ln-body').textContent.includes('approximate')", "timeout": 30, "wait": 0.5},
   {"js": "document.querySelector('#ln-body .ln-closed').open = true", "wait": 0.5},

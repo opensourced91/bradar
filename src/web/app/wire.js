@@ -2,7 +2,8 @@
   function openNodeSettings() {
     location.hash = "#settings";
     showSection("node");
-    if (S.cfg.server?.lightning) changeNode("ln"); else $("ln-link").focus();
+    if (S.cfg.server?.lightning) changeNode("ln");
+    else (S.ln.formKind === "cln" ? $("ln-onion") : $("ln-link")).focus();
   }
 
   // ---------- wiring: every event via addEventListener (CSP: no inline handlers) ----------
@@ -193,6 +194,8 @@
     $("c-cancel").addEventListener("click", () => cancelNode("c"));
     $("ln-change").addEventListener("click", () => changeNode("ln"));
     $("ln-cancel").addEventListener("click", () => cancelNode("ln"));
+    $("ln-kind-lnd").addEventListener("click", () => setLightningKind("lnd"));
+    $("ln-kind-cln").addEventListener("click", () => setLightningKind("cln"));
     $("c-save").addEventListener("click", () => saveSection("connection"));
     $("s-save").addEventListener("click", () => saveSection("security"));
     $("p-save").addEventListener("click", () => saveSection("privacy"));
@@ -203,6 +206,7 @@
     $("ln-bake-lncli").addEventListener("click", () => { S.bake = "lncli"; renderBake(); });
     $("ln-bake-umb").addEventListener("click", () => { S.bake = "umbrel"; renderBake(); });
     $("ln-copy-bake").addEventListener("click", () => copy(bakeShown(), "Command"));
+    $("ln-copy-rune").addEventListener("click", () => copy(runeCreateText(), "Command"));
     $("ln-mac-choose").addEventListener("click", () => $("ln-mac-file").click());
     $("ln-mac-file").addEventListener("change", chooseMacaroon);
     $("ln-mac-hex").addEventListener("input", () => { if (S.ln.macaroon) { S.ln.macaroon = ""; S.ln.macaroonName = ""; renderLightningSettings(); } });

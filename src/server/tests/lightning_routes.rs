@@ -1460,12 +1460,13 @@ async fn channel_transactions_are_tagged_across_activity_and_coin_history() {
     }
 }
 
-/// The bake commands have one source (`macaroon::BAKE_COMMAND`, `BAKE_COMMAND_UMBREL`):
-/// the page's copies (Settings → Node, read again by Activity's macaroon note), the user
-/// guide's Settings part and the decision record's match it.
+/// The bake commands have one source (`macaroon::BAKE_COMMAND`, `BAKE_COMMAND_UMBREL`) and the
+/// Core Lightning rune command one (`rune::CREATE_COMMAND`): the page's copies (Settings → Node,
+/// read again by Activity's/missing-wallet notes) and the user guide's Settings part match them.
 #[test]
 fn the_page_shows_the_bake_commands_of_the_one_source() {
     use lightning::macaroon::{BAKE_COMMAND, BAKE_COMMAND_UMBREL};
+    use lightning::rune::CREATE_COMMAND;
     for (name, doc) in [
         (
             "user-guide/settings.md",
@@ -1482,12 +1483,19 @@ fn the_page_shows_the_bake_commands_of_the_one_source() {
             "{name}: the Umbrel command"
         );
     }
+    assert!(
+        include_str!("../../../docs/user-guide/settings.md").contains(CREATE_COMMAND),
+        "user-guide/settings.md: the rune create command"
+    );
     let page = include_str!("../../web/index.html");
     assert!(page.contains(&format!(
         r#"<pre class="cmd" id="ln-bake">{BAKE_COMMAND}</pre>"#
     )));
     assert!(page.contains(&format!(
         r#"<pre class="cmd" id="ln-bake-umbrel">{BAKE_COMMAND_UMBREL}</pre>"#
+    )));
+    assert!(page.contains(&format!(
+        r#"<pre class="cmd" id="ln-rune-create">{CREATE_COMMAND}</pre>"#
     )));
 }
 
@@ -1577,6 +1585,7 @@ async fn core_lightning_settings_save_and_never_return_the_rune() {
     // The saved Core Lightning node is polled: through the fake LND's proxy only the LND port
     // answers, so clnrest is unreachable — offline, and the view carries no secret either.
     let live = wait_lightning(&state, &creds, "offline").await;
+    assert_eq!(live["kind"], "cln");
     assert!(
         live["error"]
             .as_str()
@@ -1591,16 +1600,11 @@ async fn core_lightning_settings_save_and_never_return_the_rune() {
         );
     }
     // The accounts answer says the on-chain wallet is unavailable, naming no secret.
-    let Json(accounts) = lightning_accounts(State(Arc::clone(&state)), creds.clone())
-        .await
-        .ok()
-        .unwrap();
+    let accounts = ln_accounts(&state, &creds).await.ok().unwrap();
     let accounts_text = serde_json::to_string(&accounts).unwrap();
     assert!(!accounts_text.contains(&rune), "{accounts_text}");
-    assert!(
-        accounts_text.contains("unavailable on Core Lightning"),
-        "{accounts_text}"
-    );
+    assert_eq!(accounts["missing"], "unavailable on Core Lightning");
+    assert_eq!(accounts["proposal"], Value::Null);
 
     // A Wallets-only save keeps the node as it was; so does a lightning save without a rune
     // (whether it names the kind or leaves it out to keep the stored one).
@@ -1680,6 +1684,92 @@ async fn core_lightning_settings_save_and_never_return_the_rune() {
     let view: Value = serde_json::from_str(&config_json(&state, &creds).await).unwrap();
     assert_eq!(view["lightning"]["kind"], "lnd");
     assert_eq!(view["lightning"]["calls"].as_array().unwrap().len(), 8);
+}
+
+/// A Core Lightning node that is connected gets the same "unavailable on Core Lightning" answer
+/// for the on-chain wallet as the config view, and the accounts route asks the node nothing:
+/// `Call::Accounts` is never granted by a rune (D62 §7).
+#[tokio::test]
+async fn core_lightning_accounts_are_unavailable_without_a_request() {
+    use crate::testing::fake_cln::{self, FakeCln};
+    let fake = FakeCln::start(fake_cln::Mode::Normal).await;
+    let dir = TempPath::dir("main_cln_accounts");
+    let paths = Paths::in_dir(dir.to_path_buf());
+    let state = Arc::new(AppState {
+        paths: paths.clone(),
+        sse: SSE_TIMING,
+        ..test_state()
+    });
+    let mut cfg = demo_config(fake.proxy());
+    cfg.lightning = Some(LightningConfig {
+        kind: lightning::NodeKind::Cln,
+        onion: fake::FAKE_ONION.into(),
+        port: fake_cln::CLN_PORT,
+        macaroon: Zeroizing::new(String::new()),
+        rune: Some(Zeroizing::new(fake.rune())),
+        cert: None,
+    });
+    let (config, db) = {
+        let paths = paths.clone();
+        tokio::task::spawn_blocking(move || storage::access::create(&paths, cfg, PASS))
+            .await
+            .unwrap()
+            .ok()
+            .unwrap()
+    };
+    let creds = test_session(&state, config, db);
+    let live = wait_lightning(&state, &creds, "connected").await;
+    assert_eq!(live["kind"], "cln");
+    let view: Value = serde_json::from_str(&config_json(&state, &creds).await).unwrap();
+    assert_eq!(view["lightning"]["kind"], "cln");
+    assert_eq!(view["lightning"]["calls"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        view["lightning"]["missing"],
+        serde_json::json!(["unavailable on Core Lightning"])
+    );
+    let before = fake.requests().len();
+    let body = ln_accounts(&state, &creds).await.ok().unwrap();
+    assert_eq!(body["missing"], "unavailable on Core Lightning");
+    assert_eq!(body["proposal"], Value::Null);
+    assert_eq!(
+        fake.requests().len(),
+        before,
+        "the accounts route asked the Core Lightning node nothing"
+    );
+}
+
+/// A rune that lacks one of the seven reads lists it beside the wallet's "unavailable on Core
+/// Lightning" phrase, and the view's kind is `cln` (D62).
+#[tokio::test]
+async fn a_rune_missing_a_method_lists_it_and_keeps_the_wallet_unavailable() {
+    let fake = FakeLnd::start(Mode::Normal).await;
+    let dir = TempPath::dir("main_cln_rune_subset");
+    let (state, creds, _paths) = lightning_session(&fake, &dir, SSE_TIMING).await;
+    let rune = lightning::rune::encode_test_rune(
+        "=0&method=getinfo|method=listpeerchannels|method=listclosedchannels|method=listchainmoves|method=listinvoices|method=decode",
+    );
+    let add = serde_json::json!({
+        "kind": "cln", "onion": fake::FAKE_ONION, "port": 3010, "rune": rune,
+    });
+    assert_eq!(
+        status(save_with(&state, &creds, &fake, add).await),
+        StatusCode::OK
+    );
+    let live = wait_lightning(&state, &creds, "offline").await;
+    assert_eq!(live["kind"], "cln");
+    let view: Value = serde_json::from_str(&config_json(&state, &creds).await).unwrap();
+    assert_eq!(
+        view["lightning"]["missing"],
+        serde_json::json!(["listsendpays", "unavailable on Core Lightning"])
+    );
+    let calls = view["lightning"]["calls"].as_array().unwrap();
+    assert!(
+        calls.iter().all(|c| c != "listsendpays"),
+        "the missing rune method isn't listed as allowed: {calls:?}"
+    );
+    let accounts = ln_accounts(&state, &creds).await.ok().unwrap();
+    assert_eq!(accounts["missing"], "unavailable on Core Lightning");
+    assert_eq!(accounts["proposal"], Value::Null);
 }
 
 /// Switching between LND and Core Lightning without sending a new certificate does not keep the
