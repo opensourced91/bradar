@@ -47,6 +47,27 @@ jobs:
       - name: Run the gates
         run: tools/gates.sh
 
+  trial:
+    name: Trial (${{ matrix.os }})
+    if: github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15, macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show the runner
+        run: |
+          uname -a
+          sw_vers
+          echo "runner.arch=${{ runner.arch }} runner.os=${{ runner.os }}"
+          echo "ImageOS=$ImageOS"
+
   linux:
     name: Tests (Linux)
     if: github.event.repository.private == false
