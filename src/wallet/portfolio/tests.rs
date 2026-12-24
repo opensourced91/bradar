@@ -12,6 +12,7 @@ fn config(wallets: &[(&str, String)]) -> Config {
                 name: (*name).into(),
                 descriptor: descriptor.clone(),
                 origin: None,
+                origin_source: None,
                 source: None,
                 chain: None,
             })

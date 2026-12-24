@@ -37,6 +37,7 @@ fn config(wallets: &[(&str, String)], gap_limit: u32) -> Config {
                     name: name.to_string(),
                     descriptor: descriptor.clone(),
                     origin: None,
+                    origin_source: None,
                     source: None,
                     chain: None,
                 })
@@ -193,6 +194,7 @@ fn the_hybrid_account_is_two_wallets_only_when_used() {
             name: x.name.clone(),
             descriptor: x.descriptor.clone(),
             origin: None,
+            origin_source: None,
             source: None,
             chain: None,
         });

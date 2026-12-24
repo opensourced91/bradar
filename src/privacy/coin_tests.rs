@@ -6,7 +6,7 @@
 use super::coins::{self, CoinPrivacy, KeyVisible, PEEL_CHAIN_MIN};
 use super::graph::{self, Graph, LinkKind};
 use super::groups::LinkStep;
-use super::sources::{self, Knows};
+use super::sources::{self, KnownSource, Knows};
 use super::tests::{EXT, MINE, MY_CHANGE, W, Who, addr, settings};
 use super::*;
 use crate::labels::{LabelIndex, LabelType, Origin, OriginFrom, outpoint_ref};
@@ -949,9 +949,30 @@ fn a_merge_needs_both_origins_and_no_coinjoin() {
 
 // ---------- a wallet's default origin ----------
 
-/// Wallet `W`'s default origin is KYC.
-fn kyc_default() -> HashMap<String, Origin> {
-    [(W.to_string(), Origin::Kyc)].into_iter().collect()
+/// Wallet `W`'s default origin is KYC, without a source name.
+fn kyc_default() -> HashMap<String, WalletDefault> {
+    [(
+        W.to_string(),
+        WalletDefault {
+            origin: Origin::Kyc,
+            source: None,
+        },
+    )]
+    .into_iter()
+    .collect()
+}
+
+/// Wallet `W`'s default origin is KYC, naming `source`.
+fn kyc_default_with(source: &str) -> HashMap<String, WalletDefault> {
+    [(
+        W.to_string(),
+        WalletDefault {
+            origin: Origin::Kyc,
+            source: Some(source.to_string()),
+        },
+    )]
+    .into_iter()
+    .collect()
 }
 
 #[test]
@@ -1017,8 +1038,17 @@ fn a_wallet_default_comes_only_after_every_label_tag() {
     assert_eq!(at(&rows[5], 0), unknown);
     assert_eq!(ix.coin_origin(&rows[0].txid, 0, None), unknown);
     // An "unknown" default is no default.
-    let none = HistoryIndex::default()
-        .with_wallet_origins([(W.to_string(), Origin::Unknown)].into_iter().collect());
+    let none = HistoryIndex::default().with_wallet_origins(
+        [(
+            W.to_string(),
+            WalletDefault {
+                origin: Origin::Unknown,
+                source: None,
+            },
+        )]
+        .into_iter()
+        .collect(),
+    );
     assert_eq!(none.coin_origin(&rows[0].txid, 0, Some(W)), unknown);
 }
 
@@ -1091,7 +1121,129 @@ fn spending_a_defaulted_kyc_coin_with_a_non_kyc_one_is_a_kyc_merge() {
     assert_eq!(merges(&ix.with_wallet_origins(kyc_default())), 1);
 }
 
+// D67 §1, §6: history::wallet_origins carries a KYC wallet default's source name (valid and
+// lower-cased); a bad stored name reads as not named, and a non-KYC default carries none.
+#[test]
+fn wallet_origins_carries_the_named_source_and_drops_bad_stored_names() {
+    let descriptor = crate::testing::fake_electrum::segwit_descriptor();
+    let mut cfg = config();
+    cfg.wallets = vec![crate::wallet::config::Wallet {
+        name: "Exchange".into(),
+        descriptor,
+        origin: Some(Origin::Kyc),
+        origin_source: Some("Exchange-A".into()),
+        source: None,
+        chain: None,
+    }];
+    let id = cfg.wallets[0].id().unwrap();
+    let defaults = history::wallet_origins_for_tests(&cfg);
+    assert_eq!(
+        defaults.get(&id),
+        Some(&WalletDefault {
+            origin: Origin::Kyc,
+            source: Some("exchange-a".into())
+        })
+    );
+    cfg.wallets[0].origin_source = Some("bad!".into());
+    assert_eq!(
+        history::wallet_origins_for_tests(&cfg).get(&id),
+        Some(&WalletDefault {
+            origin: Origin::Kyc,
+            source: None
+        }),
+        "a bad stored name reads as Source not named"
+    );
+    cfg.wallets[0].origin = Some(Origin::NonKyc);
+    cfg.wallets[0].origin_source = Some("exchange-a".into());
+    assert_eq!(
+        history::wallet_origins_for_tests(&cfg).get(&id),
+        Some(&WalletDefault {
+            origin: Origin::NonKyc,
+            source: None
+        })
+    );
+}
+
 // ---------- KYC sources of each coin (D67 §3) ----------
+
+// D67 §1, §6: a named wallet default links its coins to that source, as the unnamed source
+// did; a label tag on a coin still wins over it (non-KYC, or another named source).
+#[test]
+fn a_named_wallet_default_links_its_source_and_tags_still_win() {
+    let (a1, a2, a3) = (addr('w', 1), addr('w', 2), addr('w', 3));
+    let untagged = funding(1, 50_000, &a1);
+    let cash = funding(2, 40_000, &a2);
+    let other = funding(3, 30_000, &a3);
+    let mut labels = LabelIndex::default();
+    labels.insert(LabelType::Output, cash.at(0), "meetup #nokyc".into());
+    labels.insert(LabelType::Output, other.at(0), "Kiosk #kyc:other".into());
+    let rows = [untagged, cash, other];
+    let txs = history(&rows);
+    let ix = history::coins_index(&txs, &labels, &config(), &Default::default())
+        .with_wallet_origins(kyc_default_with("exchange-a"));
+    let r = super::report(&txs, &ix, &settings());
+    assert_eq!(
+        report_source_names(&r),
+        [Some("exchange-a".to_string()), Some("other".to_string())],
+        "the wallet's source and the tag's own; no unnamed source"
+    );
+    let from_wallet = coin(&r.coins, &rows[0].at(0));
+    assert_eq!(
+        (
+            from_wallet.origin,
+            from_wallet.origin_default,
+            from_wallet.kyc_linked
+        ),
+        (Origin::Kyc, true, true)
+    );
+    assert_eq!(names_of(&r, from_wallet), [Some("exchange-a".to_string())]);
+    // A #nokyc tag on a coin of that wallet wins: non-KYC, not linked to the default's source.
+    let cash_coin = coin(&r.coins, &rows[1].at(0));
+    assert_eq!(
+        (
+            cash_coin.origin,
+            cash_coin.origin_default,
+            cash_coin.kyc_linked
+        ),
+        (Origin::NonKyc, false, false)
+    );
+    assert!(cash_coin.sources.is_empty());
+    // A #kyc:other tag wins too: linked to other, not to the wallet's exchange-a.
+    let other_coin = coin(&r.coins, &rows[2].at(0));
+    assert_eq!(
+        (
+            other_coin.origin,
+            other_coin.origin_default,
+            other_coin.kyc_linked
+        ),
+        (Origin::Kyc, false, true)
+    );
+    assert_eq!(names_of(&r, other_coin), [Some("other".to_string())]);
+    let graph = graph::build(&txs, &ix, &settings());
+    let reason = sources::reasons(&txs, &graph, &ix, (txs[0].txid, 0)).unwrap();
+    assert_eq!(reason.sources[0].source, Some("exchange-a".to_string()));
+    assert_eq!(reason.sources[0].how, Knows::WalletDefault);
+    assert_eq!(reason.sources[0].nearest, rows[0].at(0));
+    let info = r
+        .sources
+        .iter()
+        .find(|s| s.source == Some("exchange-a".into()))
+        .unwrap();
+    assert_eq!(
+        (info.first_time, info.last_time),
+        (None, None),
+        "a source known only through a wallet default has no dates"
+    );
+    // The one-transaction index fallback carries the same source name.
+    let fallback = HistoryIndex::default().with_wallet_origins(kyc_default_with("exchange-a"));
+    assert_eq!(
+        fallback.coin_sources("aa", 0, Some(W)),
+        [KnownSource {
+            source: Some("exchange-a".into()),
+            how: Knows::WalletDefault,
+        }]
+    );
+}
 
 #[test]
 fn a_group_links_one_or_two_sources_to_every_coin_in_it() {
@@ -1932,6 +2084,105 @@ fn the_three_loading_paths_agree_on_a_deposits_change() {
             .map(|f| (f.txid.as_str(), f.yours.clone()))
             .collect::<Vec<_>>(),
         [(id(3).as_str(), vec![Origin::Unknown])]
+    );
+}
+
+// D67 §1, §6: the detail's one-transaction index carries a wallet default's named source
+// into its direct sources, so a spend with a labelled coin finds both sources.
+#[test]
+fn the_detail_index_names_a_wallet_default_source() {
+    use crate::labels;
+    use crate::storage::db_key::DbKey;
+    use crate::storage::store::{self, InputRow, OutputRow, OwnedAddress, TxRecord};
+    use crate::util::TempPath;
+
+    let mut cfg = config();
+    cfg.wallets = vec![crate::wallet::config::Wallet {
+        name: "Exchange".into(),
+        descriptor: crate::testing::fake_electrum::segwit_descriptor(),
+        origin: Some(Origin::Kyc),
+        origin_source: Some("exchange-a".into()),
+        source: None,
+        chain: None,
+    }];
+    let wid = cfg.wallets[0].id().unwrap();
+    let path = TempPath::db("privacy_detail_wallet_default_source");
+    let mut conn = store::open(&path, &DbKey::test()).unwrap();
+    let (a1, a2, theirs) = (addr('w', 1), addr('w', 2), addr('w', 0xaa));
+    let owned = |address: &str| OwnedAddress {
+        address: address.to_string(),
+        wallet_id: wid.clone(),
+        chain: 0,
+        index: 0,
+    };
+    store::record_addresses(&mut conn, &[owned(&a1), owned(&a2)]).unwrap();
+    let id = |n: u8| format!("{n:02x}").repeat(32);
+    let out = |vout: i64, value: i64, address: &str| OutputRow {
+        vout,
+        value,
+        address: Some(address.to_string()),
+    };
+    let input = |prev: String, vin: i64, value: i64, address: &str| InputRow {
+        vin,
+        prev_txid: prev,
+        prev_vout: 0,
+        spent: Some((value, Some(address.to_string()))),
+        sequence: u32::MAX,
+        low_r: None,
+    };
+    let record = |n: u8, inputs: Vec<InputRow>, outputs: Vec<OutputRow>| TxRecord {
+        txid: id(n),
+        height: 100 + i64::from(n),
+        block_time: 1_600_000_000,
+        fee: Some(1_000),
+        vsize: 141,
+        version: 2,
+        locktime: 0,
+        outputs,
+        inputs,
+    };
+    // 1: an untagged receive (the wallet's default, exchange-a). 2: a #kyc:exchange-b receive.
+    // 3: spends both.
+    for rec in [
+        record(
+            1,
+            vec![input(id(0xe1), 0, 51_000, &theirs)],
+            vec![out(0, 50_000, &a1)],
+        ),
+        record(
+            2,
+            vec![input(id(0xe2), 0, 41_000, &theirs)],
+            vec![out(0, 40_000, &a2)],
+        ),
+        record(
+            3,
+            vec![input(id(1), 0, 50_000, &a1), input(id(2), 1, 40_000, &a2)],
+            vec![out(0, 89_000, &theirs)],
+        ),
+    ] {
+        store::insert_tx_atomic(&mut conn, &rec).unwrap();
+    }
+    labels::store::save(&mut conn, LabelType::Tx, &id(2), "#kyc:exchange-b", None).unwrap();
+    let labels = labels::store::index(&conn).unwrap();
+    let detail = crate::wallet::transactions::detail(&conn, std::slice::from_ref(&wid), &id(3))
+        .unwrap()
+        .unwrap();
+    let view = TxView::new(&detail.inputs, &detail.outputs);
+    let one = history::index(&conn, &view, &[], &cfg, &labels, &Default::default()).unwrap();
+    assert_eq!(
+        one.coin_sources(&id(1), 0, Some(&wid)),
+        [KnownSource {
+            source: Some("exchange-a".into()),
+            how: Knows::WalletDefault,
+        }]
+    );
+    let found = analyze(&view, &one, &settings());
+    assert!(
+        found.iter().any(|f| f.kind
+            == FindingKind::SourcesTogether {
+                sources: vec!["exchange-a".into(), "exchange-b".into()],
+            }),
+        "{found:?}"
     );
 }
 

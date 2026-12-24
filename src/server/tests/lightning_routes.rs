@@ -1089,6 +1089,7 @@ async fn the_node_wallet_is_proposed_then_saved_like_any_wallet() {
             name: w["name"].as_str().unwrap().into(),
             descriptor: w["descriptor"].as_str().unwrap().into(),
             origin: None,
+            origin_source: None,
             source: None,
             chain: None,
         });

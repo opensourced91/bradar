@@ -43,7 +43,11 @@ view never shows a balance.
 
 Five sections behind the gear: Wallets · Node · Privacy · Security · Data. Each saves on its
 own to the unchanged `POST /config`, with the server's current config and only that section's
-fields changed (`sectionPayload`), so a save never touches another section. **The passphrase is
+fields changed (`sectionPayload`), so a save never touches another section. A wallet's editor
+shows its optional **Source** field only when its Origin is KYC (D67 §1, §6): the label
+editor's name rule and `GET /api/labels/sources` suggestions (which include wallet defaults),
+checked by the field and sent as `origin_source`; changing it starts no rescan and re-reads the
+privacy report as changing the origin does. **The passphrase is
 asked when Save is pressed**: an inline confirm under the form (`openAsk`: one sentence saying
 what will be saved, the passphrase field, Save and Cancel), emptied after every attempt and
 never stored; the server checks it on every save as before. A save that forgets wallets says so
@@ -304,7 +308,7 @@ All session-gated; POSTs behind the Origin guard; `DefaultBodyLimit` 16 KiB exce
 | `GET /api/labels` | `{ total, transactions, coins, addresses }` (rows with a label). |
 | `POST /api/labels` `{type, ref, label}` | Set/remove one label; **400** type not `tx`/`output`/`addr` or bad ref; **404** not yours; one transaction; counts as activity; no passphrase. Answers `{ label }` (`null` = removed). |
 | `GET /api/labels/coins?q=` | `{ matches: ["txid:vout", …] }` — stored coins, and pending ones while Live. |
-| `GET /api/labels/sources` | `{ sources: ["…", …] }` — the distinct valid `#kyc:<name>` source names in your shown labels, lower-cased and sorted, for the label editor's suggestions. Read-only through `read_db`; stores nothing; no cap (D59). |
+| `GET /api/labels/sources` | `{ sources: ["…", …] }` — the distinct valid `#kyc:<name>` source names in your shown labels and the valid KYC source names of your wallet defaults (D67 §1, §6), lower-cased and sorted, for the Source fields' suggestions. Read-only through `read_db`; stores nothing; no cap (D59). |
 | `GET /api/labels/forget-preview?wallet=<id>` | `{ transactions, labels }` that removing that wallet would delete (dry run). **400** no or unknown wallet. |
 | `POST /api/labels/export` `{passphrase, format: age\|jsonl}` | **400** for any other format. KDF slot: the passphrase must open the vault (**403**, throttled 1 s; **429** busy) → every row as BIP329 JSONL with the optional fields we know (`tx`: `height` only with ≥ 6 confirmations and only while Live, `time`, `fee`, `value` = net; `addr`: `keypath`, `heights`; `output`/`input`: `value`, `height`, `time`, `keypath`; `origin` = the stored one, else the owning wallet's abbreviated descriptor) → for `age`, encrypted to the same passphrase with age's scrypt recipient at 2^18. Built in a `Zeroizing` buffer, sent as the body: `Content-Type: application/octet-stream` (age) or `application/jsonl; charset=utf-8`, `Content-Disposition: attachment; filename="bradar-labels-YYYY-MM-DD.jsonl[.age]"`, `Cache-Control: no-store`. Nothing on disk. **409** if there are no labels. |
 | `POST /api/labels/import` (body = the file, ≤ 10 MiB → **413**) | Plain or age (by its header; passphrase in `x-labels-passphrase`, percent-encoded UTF-8; **400** if missing). Age: KDF slot, scrypt work factor capped at 2^18 (`set_max_work_factor`, checked before any scrypt work → **400**), wrong passphrase **403** (throttled), plaintext ≤ 10 MiB. Then `bip329::parse` (**400** with the line), `plan_import` (tie + compare: new / replace (old → new, first 50) / details (spendable or origin) / unchanged / ignored / shortened) and the rows to write go into the session as the one `PendingImport` (a fresh 64-hex token, 10 min). Nothing is written. |

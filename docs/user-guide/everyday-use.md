@@ -411,8 +411,9 @@ gets the Exposed note below. *Linked to KYC* and the KYC link note use this fact
 linked to KYC when its group (see below) holds any coin known to a source, spent or not.
 Tagging a deposit can link more coins than tagging withdrawals alone.
 
-**Linked to a source.** A named KYC tag (`#kyc:exchange-a`) marks its source; plain `#kyc` and a
-wallet's default origin give *Source not named*. A source is linked to every coin of a group in
+**Linked to a source.** A named KYC tag (`#kyc:exchange-a`), or a KYC wallet default that names
+a source, marks its source; plain `#kyc` and a wallet's default without a name give *Source not
+named*. A source is linked to every coin of a group in
 which at least one coin is directly tied to it, spent or not — one level only. Each coin is
 linked to the sources of its group, and has at least one source exactly when it is *Linked to
 KYC*. Open a coin to see **Linked to:**, one entry per source: its name (or *Source not named*)
@@ -632,7 +633,8 @@ obtained without identity checks (cash, a meetup, mining).
   editor, on Activity, Coins and Receive. A name there becomes `#kyc:<name>` in the label — for
   example `#kyc:exchange-a` — and the rest of the label stays as written. A source name has 1 to
   32 letters, digits, `-` or `_`; upper and lower case are the same. The field suggests the names
-  already used in your labels. It follows a tag you type in the label, and the field edits one
+  already used in your labels or as a wallet's default source. It follows a tag you type in the
+  label, and the field edits one
   name: clearing it leaves plain `#kyc` (**KYC, source not named**). Saving without editing the
   field keeps the label text exactly as written. A name the rule refuses, or one that won't fit
   in 255 characters, shows a message by the field and is not written to the label; saving waits
@@ -662,17 +664,23 @@ obtained without identity checks (cash, a meetup, mining).
   the origin set for its wallet in [Settings → Wallets](settings.md#settings--wallets) — for every coin of
   that wallet, change included. A tag always wins over it: a `#nokyc` coin in a KYC wallet is
   non-KYC. The coin's notes then say *Origin: KYC (wallet default)*. Handy for a wallet that only
-  ever receives from an exchange.
+  ever receives from an exchange. A **KYC** wallet can also name its **Source** there
+  (`exchange-a`, the same rule as a tag's name): the coins of that wallet without a tag are
+  then linked to that source as if each carried `#kyc:exchange-a`. A tag on a coin still wins:
+  `#nokyc` leaves it non-KYC, a plain `#kyc` leaves it *Source not named*, and `#kyc:other`
+  links it to `other` instead. A wallet's default
+  without a source is *Source not named*.
 
   | Order | Where the origin comes from |
   |---|---|
   | 1 | The coin's own label, if it has a tag |
   | 2 | Its address's label, if it has a tag |
   | 3 | Its transaction's label, if it has a tag (on a deposit with three or more outputs, not for its own outputs) |
-  | 4 | Its wallet's default origin, if set |
+  | 4 | Its wallet's default origin (and named KYC source), if set |
   | — | Otherwise **Unknown** |
-- The wallet's default is a setting, not a label: it is kept in `vault.age`, not in a labels
-  export (BIP329 files have no place for a whole wallet). Your `vault.age` backup carries it.
+- The wallet's default (its origin and source) is a setting, not a label: it is kept in
+  `vault.age`, not in a labels export (BIP329 files have no place for a whole wallet). Your
+  `vault.age` backup carries it.
 - If the label is already near 255 characters, the selector says there's no room for the tag.
 - An unknown origin is never guessed: it only ever yields a Caution, never Exposed.
 

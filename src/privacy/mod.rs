@@ -503,14 +503,25 @@ pub struct HistoryIndex {
     /// with the names from labels and deposits. Small hand-built indexes fall back to the
     /// origins, deposit facts and wallet defaults in [`HistoryIndex::coin_sources`].
     direct_sources: HashMap<String, Vec<sources::KnownSource>>,
-    /// Wallet id → its default origin (Settings → Wallets), for wallets that have one (never
-    /// [`Origin::Unknown`]).
-    wallet_origins: HashMap<String, Origin>,
+    /// Wallet id → its default origin from Settings → Wallets and, with a KYC default, the KYC
+    /// source name it names (D67 §1, §6): a [`WalletDefault`]. Never [`Origin::Unknown`].
+    wallet_origins: HashMap<String, WalletDefault>,
     /// Wallet id → where it always puts its change, for wallets with that habit (D43,
     /// [`fingerprint::change_sides`]).
     change_sides: HashMap<String, ChangeSide>,
     /// The next-spend rule's picks and checks (D53, [`next_spend::index`]).
     next_spends: next_spend::NextSpendIndex,
+}
+
+/// A wallet's default origin from Settings → Wallets (D40) and, with a KYC default, the KYC
+/// source name it names (D67 §1, §6): the valid, lower-cased name, or `None` for *Source not
+/// named* (plain `#kyc` or a default without a name).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalletDefault {
+    /// [`Origin::Kyc`] or [`Origin::NonKyc`]; never [`Origin::Unknown`] once loaded.
+    pub origin: Origin,
+    /// The named KYC source of a KYC default, lower-cased.
+    pub source: Option<String>,
 }
 
 /// A coin's effective origin, and whether it is its wallet's default (no label tag decided it).
@@ -614,12 +625,13 @@ impl HistoryIndex {
         self
     }
 
-    /// The same index, with your wallets' default origins (wallet id → origin). An
-    /// [`Origin::Unknown`] entry is dropped: no default and an unknown default mean the same.
-    pub fn with_wallet_origins(mut self, defaults: HashMap<String, Origin>) -> Self {
+    /// The same index, with your wallets' default origins and their KYC source names (wallet
+    /// id → [`WalletDefault`], D40, D67 §1, §6). An [`Origin::Unknown`] entry is dropped: no
+    /// default and an unknown default mean the same.
+    pub fn with_wallet_origins(mut self, defaults: HashMap<String, WalletDefault>) -> Self {
         self.wallet_origins = defaults
             .into_iter()
-            .filter(|(_, o)| *o != Origin::Unknown)
+            .filter(|(_, d)| d.origin != Origin::Unknown)
             .collect();
         self
     }
@@ -640,7 +652,7 @@ impl HistoryIndex {
         // `or_else` is lazy: the wallet lookup only runs when no tag decided.
         tagged
             .or_else(|| {
-                let origin = *self.wallet_origins.get(wallet?)?;
+                let origin = self.wallet_origins.get(wallet?)?.origin;
                 Some(CoinOrigin {
                     origin,
                     wallet_default: true,
@@ -668,8 +680,9 @@ impl HistoryIndex {
     /// The KYC sources that directly know your coin `txid:vout` (spent or not), and how each
     /// knows it (D67 §2). `wallet` = its owning wallet's id (`None` = owner unknown). The
     /// whole-history index carries the names from labels and deposits
-    /// ([`history::coins_index`]); a hand-built or one-transaction index falls back to its
-    /// origins, deposit facts and wallet defaults, where a label-derived source is unnamed.
+    /// ([`history::coins_index_with_sides`]); a hand-built or one-transaction index falls back
+    /// to its origins, deposit facts and wallet defaults (named when the default names a
+    /// source), where a label-derived source is unnamed.
     pub fn coin_sources(
         &self,
         txid: &str,
@@ -688,9 +701,11 @@ impl HistoryIndex {
                     how: sources::Knows::PaidYou,
                 });
             }
-        } else if wallet.and_then(|w| self.wallet_origins.get(w)) == Some(&Origin::Kyc) {
+        } else if let Some(default) = wallet.and_then(|w| self.wallet_origins.get(w))
+            && default.origin == Origin::Kyc
+        {
             out.push(sources::KnownSource {
-                source: None,
+                source: default.source.clone(),
                 how: sources::Knows::WalletDefault,
             });
         }

@@ -220,6 +220,7 @@ fn config(node: &FakeElectrum, lnd: &FakeLnd) -> Config {
             name: "Synthetic SegWit".into(),
             descriptor: testing::fake_electrum::segwit_descriptor(),
             origin: None,
+            origin_source: None,
             source: None,
             chain: None,
         }],

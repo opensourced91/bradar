@@ -174,6 +174,18 @@
       const b = e.target.closest("[data-act]");
       if (b) { showSaved("wallets", ""); walletAction(b.dataset.act, Number(b.dataset.i)); }
     });
+    // The wallet editor's Origin selector shows/hides its Source field; its Source field
+    // checks as you type and normalises on change (settings.js, same rule as the label editor).
+    $("w-list").addEventListener("input", e => {
+      const id = e.target && e.target.id;
+      if (id && /^w-source-\d+$/.test(id)) walletSourceInput(Number(id.slice(9)));
+    });
+    $("w-list").addEventListener("change", e => {
+      const id = e.target && e.target.id;
+      if (!id) return;
+      if (/^w-origin-\d+$/.test(id)) walletOriginChanged(Number(id.slice(9)));
+      else if (/^w-source-\d+$/.test(id)) walletSourceChanged(Number(id.slice(9)));
+    });
     // Editing a section again clears its saved confirmation and closes its open ask (which
     // would save what it said before the edit).
     for (const [section, ids] of Object.entries(SECTION_IDS)) {

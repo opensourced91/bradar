@@ -63,12 +63,18 @@ fn row_label<'a>(list: &'a Value, txid: &str) -> &'a Value {
     &items.iter().find(|t| t["txid"] == txid).unwrap()["label"]
 }
 
-/// `GET /api/labels/sources`: distinct valid source names from the shown labels, sorted;
-/// labels without a tag or with an invalid name are ignored; a locked session is refused.
+/// `GET /api/labels/sources`: distinct valid source names from the shown labels and wallet
+/// defaults (D67 §1, §6), sorted; labels without a tag or with an invalid name are ignored, a
+/// bad stored wallet name reads as not named, and a locked session is refused.
 #[tokio::test]
 async fn label_sources_are_distinct_sorted_and_session_gated() {
     let path = TempPath::db("main_labels_sources");
-    let (state, jar) = unlocked(demo_config("127.0.0.1:9".into()), &path);
+    let mut cfg = demo_config("127.0.0.1:9".into());
+    cfg.wallets[0].origin = Some(labels::Origin::Kyc);
+    cfg.wallets[0].origin_source = Some("Exchange-A".into());
+    cfg.wallets[1].origin = Some(labels::Origin::Kyc);
+    cfg.wallets[1].origin_source = Some("bad!".into());
+    let (state, jar) = unlocked(cfg, &path);
     let db = Arc::clone(&locked(&state.unlocked).as_ref().unwrap().db);
     for (kind, reference, label) in [
         (
@@ -97,7 +103,8 @@ async fn label_sources_are_distinct_sorted_and_session_gated() {
         .unwrap();
     assert_eq!(
         serde_json::to_value(&sources).unwrap(),
-        json!({ "sources": ["alpha", "exchange-b"] })
+        json!({ "sources": ["alpha", "exchange-a", "exchange-b"] }),
+        "the wallet's default source is suggested too (lower-cased); a bad stored one is not"
     );
     lock_session(&state).await;
     assert_eq!(

@@ -67,8 +67,8 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 ## `src/wallet/` — what you watch and what it means (pure)
 
 - `config.rs` — `Config` (`validate`, `check_connection`, `for_tests`), `Wallet` (`chains`,
-  `id`), `LightningConfig`, `chains_of`, `check_mainnet_keys`; the limits `GAP_LIMIT`,
-  `MAX_WALLETS`.
+  `id`, `origin_source_name`), `LightningConfig`, `chains_of`, `check_mainnet_keys`; the limits
+  `GAP_LIMIT`, `MAX_WALLETS`.
 - `derivation.rs` — `descriptor_address`, `scripthash`, `MAX_ADDRESS_INDEX`.
 - `classify.rs` — `classify` → `Classification`, `TxType`.
 - `pending_tx.rs` — `PendingTx`, `assemble`, `depths`, `summaries`, `detail`.
@@ -146,11 +146,12 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 
 ## `src/privacy/` — what an observer could learn (pure, except `history.rs`)
 
-- `mod.rs` — `Finding`, `FindingKind`, `Level`, `TxView`, `HistoryIndex`, `is_deposit`,
-  `HEURISTICS`, `analyze`, `report_with`.
+- `mod.rs` — `Finding`, `FindingKind`, `Level`, `TxView`, `HistoryIndex`, `WalletDefault`,
+  `is_deposit`, `HEURISTICS`, `analyze`, `report_with`.
 - `heuristics.rs` — one `fn` per rule: `address_reuse`, `change_identifiable`, `coinjoin`,
   `sources_together`, `non_kyc_deposit`, …
-- `history.rs` — the only SQL: `index`, `load`, `views`, `fundings`, `lightning_facts`.
+- `history.rs` — the only SQL: `index`, `load`, `views`, `fundings`, `lightning_facts`;
+  `wallet_origins`.
 - `graph.rs` — `UnionFind`, `build` → `Graph`, `Link`, `LinkKind`.
 - `coins.rs` — `analyze_with` → (`CoinPrivacy`, `sources::ReportSources`), `CoinNote`, `KeyVisible`.
 - `sources.rs` — `Knows`, `KnownSource`, `sorted_names`, `SourceInfo`, `ReportSources`, `SourceTable`, `reasons` → `CoinSources`, `SourceReason`.

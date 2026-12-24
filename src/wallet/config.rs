@@ -14,7 +14,7 @@
 //! - A chain gets its number in one place, [`chains_of`] (D49); a wallet's id is its canonical
 //!   descriptor's checksum ([`wallet_id`], D21).
 
-use crate::labels::Origin;
+use crate::labels::{MAX_SOURCE_NAME_CHARS, Origin, source_name};
 use crate::wallet::derivation::descriptor_address;
 use bitcoin::NetworkKind;
 use bitcoin::hex::FromHex;
@@ -327,6 +327,14 @@ pub struct Wallet {
     /// without a default is written exactly as before. Never [`Origin::Unknown`] once validated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
+    /// The KYC **source name** of a KYC default origin (D67 §1, §6, Settings → Wallets):
+    /// 1 to [`MAX_SOURCE_NAME_CHARS`] ASCII letters, digits, `-` or `_`, stored lower-cased.
+    /// Only with [`Wallet::origin`] = [`Origin::Kyc`]; a name with any other origin is dropped
+    /// by [`Config::validate`]. Optional like `origin` (D38): absent reads as *Source not
+    /// named* and is left out when `None`, so a config without one is written exactly as
+    /// before. Not part of the wallet's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_source: Option<String>,
     /// Whose wallet it is (D49): `None` = your own, [`WalletSource::Node`] = your Lightning
     /// node's. Optional like `origin` (D38): a vault saved before it existed reads as `None`,
     /// and `None` is left out, so such a config is written exactly as before. Not part of the
@@ -348,9 +356,20 @@ impl Wallet {
             name: name.into(),
             descriptor: descriptor.into(),
             origin: None,
+            origin_source: None,
             source: None,
             chain: None,
         }
+    }
+
+    /// This wallet's valid KYC source name (D67 §1, §6), lower-cased: `Some` only when the
+    /// default origin is [`Origin::Kyc`] and the stored name passes [`source_name`]. An invalid
+    /// stored name reads as *Source not named* (D38: it never locks the user out).
+    pub fn origin_source_name(&self) -> Option<String> {
+        if self.origin != Some(Origin::Kyc) {
+            return None;
+        }
+        source_name(self.origin_source.as_deref()?)
     }
 
     /// This wallet's stable id — see [`wallet_id`].
@@ -557,7 +576,9 @@ impl Config {
     /// `1..=`[`MAX_AUTO_LOCK_MINUTES`] and `dust_threshold_sats` in
     /// `1..=`[`MAX_DUST_THRESHOLD_SATS`], a Lightning node's settings if any (D45,
     /// `LightningConfig::validate`); a wallet's default origin of
-    /// [`Origin::Unknown`] is stored as no default (`None`). The error text is shown to the
+    /// [`Origin::Unknown`] is stored as no default (`None`), a KYC default's source name
+    /// (D67 §1, §6) must pass [`source_name`] (stored lower-cased) and is dropped when the
+    /// origin isn't KYC. The error text is shown to the
     /// user as-is. Runs at setup and config save; unlock checks the stored-config rules alone
     /// ([`Config::check_connection`]).
     pub fn validate(&mut self) -> Result<(), Box<dyn Error>> {
@@ -581,6 +602,23 @@ impl Config {
         for wallet in &mut self.wallets {
             if wallet.origin == Some(Origin::Unknown) {
                 wallet.origin = None; // "unknown" is no default: one spelling for it
+            }
+            if wallet.origin != Some(Origin::Kyc) {
+                wallet.origin_source = None; // a name belongs only to a KYC default (D67 §1)
+            }
+        }
+        for (i, wallet) in self.wallets.iter_mut().enumerate() {
+            if let Some(raw) = wallet.origin_source.take() {
+                let Some(name) = source_name(&raw) else {
+                    return Err(format!(
+                        "wallet {} ('{}'): a source name has 1 to {MAX_SOURCE_NAME_CHARS} \
+                         letters, digits, - or _",
+                        i + 1,
+                        wallet.name
+                    )
+                    .into());
+                };
+                wallet.origin_source = Some(name);
             }
         }
         let mut parsed = Vec::with_capacity(self.wallets.len());

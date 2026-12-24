@@ -12,6 +12,7 @@ fn wallet(name: &str, descriptor: String) -> Wallet {
         name: name.into(),
         descriptor,
         origin: None,
+        origin_source: None,
         source: None,
         chain: None,
     }

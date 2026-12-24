@@ -11,6 +11,7 @@ fn segwit() -> Wallet {
         name: "Segwit".into(),
         descriptor: format!("wpkh({XPUB}/<0;1>/*)"),
         origin: None,
+        origin_source: None,
         source: None,
         chain: None,
     }
@@ -20,6 +21,7 @@ fn taproot() -> Wallet {
         name: "Taproot".into(),
         descriptor: format!("tr({XPUB}/<0;1>/*)"),
         origin: None,
+        origin_source: None,
         source: None,
         chain: None,
     }
@@ -60,6 +62,7 @@ fn forgotten_ids_are_removed_or_changed_wallets() {
         name: "Segwit".into(),
         descriptor: format!("wpkh({XPUB}/0/*)"),
         origin: None,
+        origin_source: None,
         source: None,
         chain: None,
     };

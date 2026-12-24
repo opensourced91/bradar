@@ -139,6 +139,7 @@ fn discovery_overlap_is_an_error_naming_both_wallets() {
         name: name.into(),
         descriptor,
         origin: None,
+        origin_source: None,
         source: None,
         chain: None,
     };

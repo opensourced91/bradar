@@ -134,7 +134,7 @@ and labels. Your real backup is your wallet's seed, kept as your wallet software
 **Your backup checklist**
 
 - [ ] **`vault.age`** from the [data directory](getting-started.md#where-your-data-lives) — your settings (your
-  wallets' default origins and your Lightning node's macaroon or rune included) **and** the key of
+  wallets' default origins and named KYC sources and your Lightning node's macaroon or rune included) **and** the key of
   `history.db`. Without it `history.db` can't be read.
 - [ ] **A labels export** (*Settings → Data → Export labels…*, encrypted) — re-export after you label
   more. Your node rebuilds the transactions, but **not your labels**.
