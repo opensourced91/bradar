@@ -96,7 +96,8 @@ sequenceDiagram
 
 Runs at open, after every reconnect, after an overflow, and as a rescan. Its progress is
 published (D30): `Walking { checked: 0 }`, then the running count of addresses subscribed after
-each window, then `Processing { done, total }` per chunk; leaving `CatchingUp` clears it.
+each window of the walk or the gap-window extension, then `Processing { done, total }` per
+chunk; leaving `CatchingUp` clears it.
 
 1. `subscribe_headers` → the tip.
 2. For each wallet and chain: the shared gap walk (`gap_walk::walk`) with the **subscribe

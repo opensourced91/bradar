@@ -112,7 +112,7 @@ impl Worker {
             }
         }
         // Here, not only in `refresh`: their unchanged statuses must reach the pending seed too.
-        let further = self.extend(client, &mut watch)?;
+        let further = self.extend(client, &mut watch, true)?;
         used.extend(further.iter().filter(|(_, s)| s.is_some()).cloned());
         targets.extend(further);
         let processed = self.refresh(client, &mut watch, targets, limited, true)?;
@@ -242,7 +242,7 @@ impl Worker {
                     }
                 }
             }
-            targets = self.extend(client, watch)?;
+            targets = self.extend(client, watch, false)?;
             if targets.is_empty() {
                 break;
             }
@@ -328,12 +328,15 @@ impl Worker {
     }
 
     /// Keep every chain's gap window full: subscribe addresses until `gap_limit` unused ones
-    /// follow the last used one. Returns every address subscribed here with its status (the
-    /// used ones may need processing).
+    /// follow the last used one. When `walking` (the catch-up's extension before processing),
+    /// `Walking { checked }` is published after each window with the count of watched addresses;
+    /// inside `refresh` it stays under `Processing`. Returns every address subscribed here with
+    /// its status (the used ones may need processing).
     fn extend(
         &mut self,
         client: &mut ElectrumClient,
         watch: &mut Watch,
+        walking: bool,
     ) -> Result<Vec<Target>, Box<dyn Error>> {
         let gap = self.config.gap_limit;
         let cap = self.timing.max_subscriptions;
@@ -375,9 +378,13 @@ impl Worker {
                     };
                     watch.by_scripthash.insert(sh, Watched { address, owned });
                 }
+                let checked = watch.by_scripthash.len();
                 let cursor = &mut watch.chains[ci];
                 cursor.next = end;
                 cursor.last_used = last_used;
+                if walking {
+                    self.update(|s| s.set_progress(Some(Progress::Walking { checked })));
+                }
             }
         }
         Ok(found)

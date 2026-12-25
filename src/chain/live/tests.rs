@@ -898,6 +898,20 @@ fn a_high_recorded_index_is_reached_in_batches() {
         },
     );
     live(&engine);
+    use Progress::{Processing, Walking};
+    let mut expected = vec![
+        Walking { checked: 0 },
+        Walking { checked: 100 },
+        Walking { checked: 200 },
+    ];
+    expected.extend((3..=18).map(|i| Walking { checked: i * 100 }));
+    expected.push(Walking { checked: 1_821 });
+    expected.push(Processing { done: 0, total: 0 });
+    assert_eq!(
+        engine.progress_log(),
+        expected,
+        "the window extension counts its windows"
+    );
     // Headers + the two chains' first windows + 16 extension batches of 100 through 1699 and
     // one of 21 (1700..1721) + the pending seed's balances and unspent coins.
     assert_eq!(node.round_trips() - trips, 1 + 2 + 17 + 2);
@@ -907,6 +921,16 @@ fn a_high_recorded_index_is_reached_in_batches() {
     assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 1720)), 2);
     assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 1721)), 1);
     assert_eq!(stored_sats(&db), 3_000);
+    // A used address extending the window later (inside `refresh`) stays out of the walking count.
+    node.pay(&fake::address(&seg(), 0, 1720), 1_000);
+    engine.wait_for("extended past 1720", |_| {
+        node.requests_for(SUBSCRIBE, &sh(0, 1740)) == 2
+    });
+    assert_eq!(
+        engine.progress_log(),
+        expected,
+        "no walking progress during processing"
+    );
     assert!(engine.stop(Duration::from_secs(5)));
 }
 
