@@ -613,13 +613,13 @@ new request, no schema change. Each sits where the data it needs already is:
   carries `fee` and `vsize` (the stored tx fee, or the pending one's; the detail fills them from
   `tx_fee` and `vsize`); a zero or missing size → unknown.
 - **`join_shaped`** — for the generic branch, after `detect_coinjoin` rejects a transaction
-  whose every input is yours (D39): no output address twice, none equal to an input's (unknown
-  addresses never count); no output with no address **and** value 0 (the store's stand-in for
-  `OP_RETURN`); `n_in·5 ≥ n_out` and `n_out·5 ≥ n_in`; and either `2·(distinct input values +
-  unknown input values + distinct output values) ≤ n_in + n_out` or `equal_majority`: inputs of
-  yours **and** of someone else, at least three equal outputs of one value with one yours and at
-  least two not, at least as many inputs as equal outputs, and equal outputs at least half of
-  all outputs.
+  whose every input is yours (D39): the ratio `n_in·5 ≥ n_out` and `n_out·5 ≥ n_in` runs first;
+  addresses are hashed in a `HashSet` (no output address twice, none equal to an input's;
+  unknown addresses never count); no output with no address **and** value 0 (the store's
+  stand-in for `OP_RETURN`); and either `2·(distinct input values + unknown input values +
+  distinct output values) ≤ n_in + n_out` or `equal_majority`: inputs of yours **and** of
+  someone else, at least three equal outputs of one value with one yours and at least two not,
+  at least as many inputs as equal outputs, and equal outputs at least half of all outputs.
 - **Peel links.** `peel_lengths` keeps, per payment with identifiable change, a `Built` (version
   as `TxVersion`, locktime as `LockKind` zero / height / time, `SequenceStyle` over every
   input) and whether its own rate is whole. A parent counts only if `Built::same_as` — every
