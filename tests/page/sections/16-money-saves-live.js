@@ -23,3 +23,20 @@
         eq(rest.map(k => body[k]), rest.map(k => asSaved[k]), `saving ${section} keeps every other setting as the server has it`);
       }
     }
+    // A pending payment is among the five recent rows, also with five stored ones.
+    {
+      const recent = JSON.parse(JSON.stringify(fx("tx_recent")));
+      while (recent.items.length < 5) recent.items.push({ ...recent.items[0] });
+      recent.pending = [{ ...fx("tx_all").pending[0] }];
+      BT = boot({ hash: "#overview", recent }); await settle();
+      check($("recent").innerHTML.includes(recent.pending[0].txid), "a pending tx is among the five recent rows");
+    }
+    // A folded run with an unknown value has no total: a partial sum is no figure.
+    {
+      const d = JSON.parse(JSON.stringify(fx("detail_sent")));
+      const many = Array.from({ length: 12 }, (_, i) => ({ ...d.inputs[0], prev_vout: i, owner: null,
+        value: i === 5 ? null : i ? 1000 : 5000 }));
+      const gap = /\d+ more inputs[\s\S]*?<\/button>/.exec(BT.detailHTML({ ...d, privacy: [], inputs: many }))?.[0] ?? "";
+      check(gap.includes("11 more inputs · #2–#12 · not yours") && !gap.includes("amt"),
+        "a fold with an unknown value shows no total");
+    }
