@@ -211,7 +211,7 @@ sequenceDiagram
   participant S as supervise_save (task)
   participant C as ConfigSave::commit (task)
   participant B as blocking pool
-  H->>H: session (401, before the body), validate + forgotten ids (blocking pool, 400)
+  H->>H: session (401, before the body), revision check (409), validate + forgotten ids (blocking pool, 400)
   H->>H: KDF permit (429), then same DB, config and revision? session 401 / changed settings 409, nothing changed
   H->>S: tokio::spawn — the permit moves in
   S->>C: tokio::spawn

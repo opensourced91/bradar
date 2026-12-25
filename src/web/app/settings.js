@@ -486,7 +486,7 @@
   // the line at the top of Settings.
   function saveErrorTarget(section, key) {
     const card = { wallets: "set-wallets", connection: "set-node", security: "set-security",
-                   privacy: "set-privacy", lightning: "set-node", lnacc: "set-node" }[section];
+                   privacy: "set-privacy", lightning: "set-node", lnacc: "set-wallets" }[section];
     const hidden = (card && $(card).hidden) ||
       (section === "lightning" && $("ln-form").hidden) ||
       (section === "lnacc" && ($("ln-acc-box").hidden || $("ln-acc-save-box").hidden)) ||

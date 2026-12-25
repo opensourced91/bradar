@@ -288,6 +288,27 @@
           $("cfg-load-error").textContent.includes("nothing was saved"),
           "when the reload hides the form, the message is visible at the top of Settings");
 
+    // The node-wallet save's message: by its button when the Wallets card is shown, at the top
+    // of Settings when the user moved to another section before the 409 came back.
+    const accData = { missing: null, proposal: { gap_limit: 20, accounts: [
+      { name: "default", kind: "Native SegWit", path: "m/84'/0'/0'", receive: 3, change: 2, watch_only: false, skipped: null,
+        wallets: [{ name: "Node", descriptor: "wpkh(node)", id: "cccccccc", chains: "both", watched_by: null }], gap: [] }] } };
+    const withLn = JSON.parse(JSON.stringify(config));
+    withLn.lightning = { kind: "lnd", onion: "b".repeat(56) + ".onion", port: 8080, calls: [], missing: [], cert_pinned: false };
+    for (const moveTo of [null, "node"]) {
+      BT = boot({ hash: "#settings" });
+      routes.unshift(["/api/config", [200, withLn]]);
+      await settle(); BT.showSection("wallets"); await settle();
+      routes.unshift(["/api/lightning/accounts", [200, accData]]);
+      $("ln-acc-read").click(); await settle();
+      routes.unshift(["/config", () => { if (moveTo) BT.showSection(moveTo); return [409, "settings changed meanwhile — reload"]; }]);
+      $("ln-acc-save").click(); await settle();
+      $("lnacc-pass").value = "pw"; $("lnacc-ok").click(); await settle();
+      const said = id => $(id).textContent.includes("This save changed nothing");
+      if (!moveTo) check(said("ln-acc-error"), "the message is by the node-wallet Save button");
+      else check(said("cfg-load-error"), "with the Wallets card hidden, the message is at the top");
+    }
+
     // ---- 9. hostile wallet names everywhere ----
     const hostile = JSON.parse(JSON.stringify(portfolio));
     hostile.wallets[0].name = `<img src=x onerror=alert(1)>"'`;
