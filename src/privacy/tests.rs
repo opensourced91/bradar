@@ -1742,3 +1742,77 @@ fn the_current_deposit_source_does_not_count_as_knowing_an_input() {
         "{found:?}"
     );
 }
+
+// ---------- coinjoin shapes and look-alikes (D39, D52) ----------
+
+/// Inputs `(value, mine)`, outputs `(value, mine)`; every address distinct.
+fn shape(ins: &[(i64, bool)], outs: &[(i64, bool)]) -> Tx {
+    let mut tx = Tx::default();
+    for (k, (v, mine)) in ins.iter().enumerate() {
+        tx = tx.input(
+            Some(*v),
+            Some(format!("in{k}")),
+            if *mine { MINE } else { EXT },
+        );
+    }
+    for (k, (v, mine)) in outs.iter().enumerate() {
+        tx = tx.output(*v, Some(format!("out{k}")), if *mine { MINE } else { EXT });
+    }
+    tx
+}
+
+#[test]
+fn an_own_split_shows_the_kyc_merge_not_a_coinjoin() {
+    use crate::labels::{Origin, OriginFrom};
+    let tx = shape(
+        &[(1_000_000, true); 3],
+        &[
+            (900_000, true),
+            (900_000, true),
+            (900_000, true),
+            (299_000, true),
+        ],
+    );
+    let origins = HashMap::from([
+        (input_outpoint(&tx, 0), (Origin::Kyc, OriginFrom::Coin)),
+        (input_outpoint(&tx, 1), (Origin::NonKyc, OriginFrom::Coin)),
+    ]);
+    let found = analyze(&tx.view(), &no_index().with_origins(origins), &settings());
+    assert!(detect_coinjoin(&tx.view()).is_none());
+    assert!(
+        found
+            .iter()
+            .any(|f| matches!(f.kind, FindingKind::KycMerge { .. }) && f.level == Level::Exposed),
+        "the KYC merge is shown: {found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|f| matches!(f.kind, FindingKind::MergedCoins { .. })),
+        "the merged coins are shown: {found:?}"
+    );
+    assert!(
+        found.iter().all(|f| !matches!(
+            f.kind,
+            FindingKind::CoinjoinMixed { .. } | FindingKind::ToxicChange { .. }
+        )),
+        "no coinjoin findings: {found:?}"
+    );
+}
+
+#[test]
+fn an_own_split_to_a_kyc_source_is_a_deposit_not_a_coinjoin() {
+    use crate::labels::Origin;
+    use std::collections::HashSet;
+    let tx = Tx::default()
+        .input(Some(1_000_000), Some(addr('w', 1)), MINE)
+        .input(Some(1_000_000), Some(addr('w', 2)), MINE)
+        .input(Some(1_000_000), Some(addr('w', 3)), MINE)
+        .output(500_000, Some(addr('w', 0xaa)), EXT)
+        .output(500_000, Some(addr('w', 4)), MY_CHANGE)
+        .output(500_000, Some(addr('w', 5)), MINE)
+        .output(299_000, Some(addr('w', 6)), MY_CHANGE);
+    let view = tx.view();
+    assert!(detect_coinjoin(&view).is_none());
+    assert!(is_deposit("tx", &view, Some(Origin::Kyc), &HashSet::new()));
+}

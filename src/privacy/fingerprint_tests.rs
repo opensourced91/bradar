@@ -555,6 +555,24 @@ fn received_payments_coinbases_coinjoins_and_unknown_details_give_no_fingerprint
     assert!(unknown.is_empty());
 }
 
+#[test]
+fn an_own_split_gives_a_wallet_fingerprint() {
+    // Every input is yours: your wallet built the split, so its traits are read.
+    let mut own = rows(11, 101);
+    for _ in 0..3 {
+        own = own.mine();
+    }
+    own = own
+        .output(90_000, addr('w', 0xa1), MINE)
+        .output(90_000, addr('w', 0xa2), MINE)
+        .output(90_000, addr('w', 0xa3), MINE)
+        .output(29_000, addr('w', 0xa4), MY_CHANGE);
+    assert!(
+        fingerprint::traits(&own.view()).is_some(),
+        "a split of your own coins is your spend"
+    );
+}
+
 // ---------- per wallet ----------
 
 // D44: the sequence style is counted per wallet like every other trait.

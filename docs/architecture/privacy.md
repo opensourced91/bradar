@@ -56,7 +56,7 @@ flowchart LR
 | `sources_together` `{sources}` | Caution | Owned inputs directly known before this spend to two or more named KYC sources (not counting a source that learns a coin only from this deposit), and at least one of those sources does not know every input that has a named source (`HistoryIndex::coin_sources`, D67 §5). Not for a coinjoin; unnamed sources do not count. |
 | `non_kyc_deposit` `{sources, non_kyc}` | Exposed | The tx is a deposit (D67 §2: a KYC-tagged spend of yours with an output that isn't yours, not a coinjoin or channel opening), its label names at least one KYC source (`sources`), and at least one owned input has non-KYC origin (wallet defaults included; `non_kyc` how many). |
 | `dust` `{value}` | Caution | An owned output below `dust_threshold_sats` in a non-coinbase tx with no owned input. One per coin. |
-| `coinjoin_mixed` `{coinjoin, equal_outputs}` | Note | A coinjoin shape (Whirlpool: 5 × 5 at 100,000 / 1,000,000 / 5,000,000 / 50,000,000 sats; WabiSabi: ≥ 50 inputs and outputs, ≥ 5 values repeated ≥ 3 times; generic: ≥ 3 equal outputs, as many inputs, one of them yours) and an owned output among the mixed values. One per value. |
+| `coinjoin_mixed` `{coinjoin, equal_outputs}` | Note | A coinjoin shape — never when every input is yours — and an owned output among the mixed values. Shapes: Whirlpool: 5 × 5 at 100,000 / 1,000,000 / 5,000,000 / 50,000,000 sats; WabiSabi: ≥ 50 inputs and outputs, ≥ 5 values repeated ≥ 3 times; generic: ≥ 3 equal outputs, as many inputs, one of the outputs yours. One per value. |
 | `toxic_change` `{coinjoin}` | Caution | Owned outputs of a coinjoin that aren't mixed. |
 | `script_fingerprint` `{script}` | Note | Owned inputs from a multisig or `sh(wpkh)` wallet (from its descriptor). One per script kind. |
 | `wallet_fingerprint` `{traits}` | Note | A spend of yours (owned input, not a coinbase or coinjoin) whose v9 details are stored: its traits, unknown ones left out (D43, [Wallet fingerprint](#wallet-fingerprint-privacyfingerprintrs-d43)). |
@@ -615,7 +615,8 @@ new request, no schema change. Each sits where the data it needs already is:
 - **`join_shaped`** — all of: no output address twice, none equal to an input's (unknown
   addresses never count); no output with no address **and** value 0 (the store's stand-in for
   `OP_RETURN`); `n_in·5 ≥ n_out` and `n_out·5 ≥ n_in`; `2·(distinct input values + unknown input
-  values + distinct output values) ≤ n_in + n_out`.
+  values + distinct output values) ≤ n_in + n_out`. `detect_coinjoin` returns no coinjoin when
+  every input is yours, before any shape (D39).
 - **Peel links.** `peel_lengths` keeps, per payment with identifiable change, a `Built` (version
   as `TxVersion`, locktime as `LockKind` zero / height / time, `SequenceStyle` over every
   input) and whether its own rate is whole. A parent counts only if `Built::same_as` — every

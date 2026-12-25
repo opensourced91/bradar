@@ -70,3 +70,7 @@ writes the sentences from a kind and its data.
   generic join in the tests has one input value and few output values, distinct or no addresses);
   the new case — an exchange batch with 4 equal payouts among 20 outputs from 4 inputs, a coinjoin
   under the old rule — no longer is: its payout is noted and nothing is suppressed.
+- **2026-12-25 — A coinjoin needs other people's inputs.** No coinjoin of any kind — Whirlpool,
+  WabiSabi or generic — is recognised when every input is yours: a split of your own coins is a
+  spend of yours, whatever its outputs look like, so merged coins, KYC merges, change, wallet
+  fingerprint, deposits and close-in-time analysis see it.

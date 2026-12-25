@@ -104,3 +104,10 @@ oldest-coins-first is one pass with a `BTreeSet`. No existing test vector change
 exchange batch case that the old rule called a coinjoin now has its payout noted, and D40's
 end-to-end chain breaks at the mempool change, as the stricter rule intends. The new findings,
 filters and sentences were checked in the page harness and captured from the fake chain.
+
+## Amendments
+
+- **2026-12-25 — A coinjoin needs other people's inputs.** No coinjoin of any kind — Whirlpool,
+  WabiSabi or generic — is recognised when every input is yours: a split of your own coins is a
+  spend of yours, whatever its outputs look like, so merged coins, KYC merges, change, wallet
+  fingerprint, deposits and close-in-time analysis see it.

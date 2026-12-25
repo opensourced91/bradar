@@ -373,6 +373,30 @@ fn coinjoins_skip_merged_inputs_keep_mixed_outputs_apart_and_link_toxic_change()
     ));
 }
 
+#[test]
+fn an_own_split_links_its_inputs_as_spent_together_not_as_a_coinjoin() {
+    let a: Vec<String> = (1..=7).map(|n| addr('w', n)).collect();
+    let (f1, f2, f3) = (
+        funding(1, 1_000_000, &a[0]),
+        funding(2, 1_000_000, &a[1]),
+        funding(3, 1_000_000, &a[2]),
+    );
+    let split = tx(4)
+        .spend(&f1, 0)
+        .spend(&f2, 0)
+        .spend(&f3, 0)
+        .out(900_000, Some(a[3].clone()), MINE)
+        .out(900_000, Some(a[4].clone()), MINE)
+        .out(900_000, Some(a[5].clone()), MINE)
+        .out(299_000, Some(a[6].clone()), MY_CHANGE);
+    let rows = [f1, f2, f3, split];
+    let g = graph_of(&rows);
+    let path = g
+        .path(g.node(&a[0]).unwrap(), g.node(&a[1]).unwrap())
+        .expect("inputs of one spend are linked");
+    assert_eq!(path[0].kind, LinkKind::SpentTogether);
+}
+
 // ---------- peel chains ----------
 
 /// A coin of 100,000 at receive 1, then `n` payments in a row (30,000, 20,000, 10,000 —

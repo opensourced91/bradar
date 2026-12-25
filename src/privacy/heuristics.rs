@@ -528,6 +528,8 @@ fn value_counts(outputs: &[Coin<'_>]) -> HashMap<u64, u32> {
 }
 
 /// The coinjoin shape of `tx`, if any — checked in this order:
+/// - **never when every input is yours**: no one else took part, so a split of your own coins
+///   is not a coinjoin whatever its outputs look like (D39);
 /// - **Whirlpool**: exactly 5 inputs and 5 outputs, all of one value in [`WHIRLPOOL_POOLS`];
 /// - **WabiSabi**: at least [`WABISABI_MIN_COINS`] inputs and outputs, with at least 5 distinct
 ///   values each repeated at least 3 times; an output is mixed when its value appears twice or
@@ -537,6 +539,10 @@ fn value_counts(outputs: &[Coin<'_>]) -> HashMap<u64, u32> {
 ///   of a payout ([`join_shaped`], D52). Of several such values, the one with the most outputs
 ///   (then the larger value).
 pub(super) fn detect_coinjoin(tx: &TxView<'_>) -> Option<Coinjoin> {
+    // Every input yours: no one else took part, whatever the shape.
+    if tx.inputs.iter().all(|i| i.owned.is_some()) {
+        return None;
+    }
     let counts = value_counts(&tx.outputs);
     let (n_in, n_out) = (tx.inputs.len(), tx.outputs.len());
     if n_in == WHIRLPOOL_SIZE
