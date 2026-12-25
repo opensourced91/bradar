@@ -331,3 +331,16 @@ about 5 ms at 20,000 watched addresses); it is now read once per catch-up and ke
 memory. The fake-node round trips are unchanged: parents and transactions were already fetched
 once per round. Item 10 has no number to show: it removes a copied encryptor, it does not speed
 anything up. Nothing was rejected for lack of a gain.
+
+**Config save revision (2026-12-25).** The settings a save is based on are named by a revision
+counter in the session, in memory only (never the vault or the database): raised whenever
+`restart_engine` puts a different config in force (a failed save puts the same config back and
+keeps the revision), returned by `GET /api/config`, and sent back by each section's save. Under
+the lock that already re-checks the session DB and captured config, `save_config` also refuses a
+save whose revision is missing or not the session's current revision with the same 409 and
+nothing changed; a new session starts at 0 and a page from an earlier session still gets 401
+from the page key. Setup shares the payload and sends no revision. On that 409 the page reloads
+the current settings, closes the passphrase confirm so its stale values cannot be resent, and
+tells the user that nothing was saved, the current settings are shown and typing may have been
+lost; it does not resend the save. This keeps a tab with old settings from removing a wallet
+added or undoing settings changed elsewhere, and applies to every section, not only Wallets.

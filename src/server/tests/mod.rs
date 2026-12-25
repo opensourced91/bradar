@@ -458,6 +458,18 @@ async fn preview(
     .map_err(|AppError(code, m)| (code, m))
 }
 
+/// A save based on the settings in force when it starts: the revision `GET /api/config`
+/// returns now, as the page sends it. Tests of a missing or stale revision call
+/// `server::routes::config::save_config` directly.
+async fn save_config_current(
+    State(state): State<Arc<AppState>>,
+    creds: Creds,
+    Json(mut payload): Json<ConfigPayload>,
+) -> Result<StatusCode, AppError> {
+    payload.revision = session_config_revision(&state, &creds).map(|(_, revision)| revision);
+    server::routes::config::save_config(State(state), creds, Json(payload)).await
+}
+
 /// The demo config with the segwit wallet removed (a save that purges), as a payload.
 fn taproot_only(node: &FakeElectrum, passphrase: &str) -> ConfigPayload {
     let cfg = demo_config(node.proxy());
@@ -472,6 +484,7 @@ fn taproot_only(node: &FakeElectrum, passphrase: &str) -> ConfigPayload {
         dust_threshold_sats: cfg.dust_threshold_sats,
         check_next_spends: cfg.check_next_spends,
         lightning: None,
+        revision: None,
     }
 }
 

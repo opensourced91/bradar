@@ -43,7 +43,14 @@ view never shows a balance.
 
 Five sections behind the gear: Wallets · Node · Privacy · Security · Data. Each saves on its
 own to the unchanged `POST /config`, with the server's current config and only that section's
-fields changed (`sectionPayload`), so a save never touches another section. A wallet's editor
+fields changed (`sectionPayload`), so a save never touches another section. `sectionPayload`
+also sends the `revision` that came with that config. When a save answers **409**, the page
+closes the passphrase box so its stale values can't be resent and loads the settings again
+(`loadConfig`) so every form shows the current values. For *settings changed meanwhile — reload*
+(the settings changed after the page read them, through another save or a lost answer) it says
+by the section's Save button that nothing was saved and unsaved typing may have been lost; any
+other 409 (an old-format vault) shows the server's own text. It never sends the save again by
+itself, and an ordinary save after the reload sends the new revision. A wallet's editor
 shows its optional **Source** field only when its Origin is KYC (D67 §1, §6): the label
 editor's name rule and `GET /api/labels/sources` suggestions (which include wallet defaults),
 checked by the field and sent as `origin_source`; changing it starts no rescan and re-reads the

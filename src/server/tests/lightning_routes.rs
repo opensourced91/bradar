@@ -47,7 +47,7 @@ async fn save_with(
         body["lightning"] = lightning;
     }
     let payload: ConfigPayload = serde_json::from_value(body).unwrap();
-    save_config(State(Arc::clone(state)), creds.clone(), Json(payload)).await
+    save_config_current(State(Arc::clone(state)), creds.clone(), Json(payload)).await
 }
 
 fn stored_lightning(paths: &Paths) -> Option<LightningConfig> {
@@ -1102,7 +1102,7 @@ async fn the_node_wallet_is_proposed_then_saved_like_any_wallet() {
     });
     let payload: ConfigPayload = serde_json::from_value(body).unwrap();
     assert_eq!(
-        status(save_config(State(Arc::clone(&state)), creds.clone(), Json(payload)).await),
+        status(save_config_current(State(Arc::clone(&state)), creds.clone(), Json(payload)).await),
         StatusCode::OK
     );
     let saved = storage::vault::load(&paths.vault, PASS).unwrap().config;
@@ -1128,7 +1128,7 @@ async fn the_node_wallet_is_proposed_then_saved_like_any_wallet() {
     });
     let payload: ConfigPayload = serde_json::from_value(body).unwrap();
     assert_eq!(
-        status(save_config(State(Arc::clone(&state)), creds.clone(), Json(payload)).await),
+        status(save_config_current(State(Arc::clone(&state)), creds.clone(), Json(payload)).await),
         StatusCode::OK
     );
     let kept = storage::vault::load(&paths.vault, PASS).unwrap().config;
@@ -1834,4 +1834,95 @@ async fn switching_kinds_does_not_keep_the_other_nodes_certificate() {
         stored_lightning(&paths).unwrap().cert.is_none(),
         "the Core Lightning certificate is still pinned for the LND node"
     );
+}
+
+/// A save body as the page sends it: the view's fields (with its revision) and `change` on top.
+async fn page_save_with(
+    state: &Arc<AppState>,
+    creds: &Creds,
+    view: &Value,
+    change: Value,
+) -> Result<StatusCode, AppError> {
+    let mut body = view.clone();
+    let o = body.as_object_mut().unwrap();
+    o.remove("lightning");
+    for w in o["wallets"].as_array_mut().unwrap() {
+        let w = w.as_object_mut().unwrap();
+        for key in ["id", "kind", "multisig", "first_address"] {
+            w.remove(key);
+        }
+    }
+    o.insert("passphrase".into(), serde_json::json!(PASS));
+    for (k, v) in change.as_object().unwrap() {
+        o.insert(k.clone(), v.clone());
+    }
+    save_config(
+        State(Arc::clone(state)),
+        creds.clone(),
+        Json(serde_json::from_value(body).unwrap()),
+    )
+    .await
+}
+
+// A Lightning save and removal send the config revision the page read: a removal based on
+// settings before another save is refused and keeps the node; with a fresh read it removes it.
+#[tokio::test]
+async fn a_lightning_save_and_removal_use_the_current_revision() {
+    let fake = FakeLnd::start(Mode::Normal).await;
+    let dir = TempPath::dir("main_ln_save_revision");
+    let (state, creds, paths) = lightning_session(&fake, &dir, SSE_TIMING).await;
+    let view = |v: String| serde_json::from_str::<Value>(&v).unwrap();
+    let a = view(config_json(&state, &creds).await);
+    assert_eq!(a["revision"].as_u64(), Some(0));
+    assert_eq!(a["lightning"], Value::Null);
+
+    // Save the node with the revision the page read.
+    let add = serde_json::json!({
+        "onion": fake::FAKE_ONION,
+        "port": testing::fake_lnd::LND_PORT,
+        "macaroon": fake.macaroon_hex(),
+    });
+    assert_eq!(
+        status(page_save_with(&state, &creds, &a, serde_json::json!({ "lightning": add })).await),
+        StatusCode::OK
+    );
+    assert!(stored_lightning(&paths).is_some(), "the node is stored");
+
+    // Read again with the node in force, then another section's save changes the settings.
+    let b = view(config_json(&state, &creds).await);
+    assert_eq!(b["revision"].as_u64(), Some(1));
+    assert!(b["lightning"].is_object());
+    assert_eq!(
+        status(
+            page_save_with(
+                &state,
+                &creds,
+                &b,
+                serde_json::json!({ "auto_lock_minutes": 30 })
+            )
+            .await
+        ),
+        StatusCode::OK
+    );
+
+    // Removing the node from the old read is refused; the node stays.
+    let remove = serde_json::json!({ "lightning": { "remove": true } });
+    assert_eq!(
+        status(page_save_with(&state, &creds, &b, remove.clone()).await),
+        StatusCode::CONFLICT
+    );
+    assert!(
+        stored_lightning(&paths).is_some(),
+        "the stale removal changed nothing"
+    );
+
+    // A fresh read removes it.
+    let fresh = view(config_json(&state, &creds).await);
+    assert_eq!(fresh["revision"].as_u64(), Some(2));
+    assert_eq!(
+        status(page_save_with(&state, &creds, &fresh, remove).await),
+        StatusCode::OK
+    );
+    assert!(stored_lightning(&paths).is_none());
+    lock_session(&state).await;
 }

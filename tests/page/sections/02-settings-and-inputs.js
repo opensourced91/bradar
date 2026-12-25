@@ -2,6 +2,7 @@
     BT = boot({ hash: "#settings" }); await settle();
     const fields = ["tor_proxy", "electrum_onion", "electrum_port", "gap_limit", "auto_lock_minutes", "dust_threshold_sats"];
     const base = BT.sectionPayload(config, "none", {}, "pw");
+    eq([base.revision, config.revision], [0, 0], "the payload carries the config revision it was read with");
     const conn = BT.sectionPayload(config, "connection",
       { tor_proxy: "127.0.0.1:9150", electrum_onion: "x.onion", electrum_port: 1, gap_limit: 30 }, "pw");
     eq(fields.filter(f => conn[f] !== base[f]), ["tor_proxy", "electrum_onion", "electrum_port", "gap_limit"], "connection changes only its fields");
@@ -180,6 +181,73 @@
     routes.unshift(["/config", [400, "Electrum host must be a v3 onion <img src=x onerror=alert(1)>"]]);
     await saveWith("c-save", "c", "pw");
     check($("c-ask-error").textContent.includes("<img src=x") && !$("c-ask-error").innerHTML.includes("<img"), "an error text is shown as text");
+
+    // A stale save (409) reloads the current settings and says what happened; it is never
+    // resent by itself, and making the change again with the reloaded revision succeeds.
+    BT = boot({ hash: "#settings" }); await settle();
+    const newerCfg = JSON.parse(JSON.stringify(config));
+    newerCfg.auto_lock_minutes = 45;
+    newerCfg.revision = 7;
+    routes.unshift(["/config", [409, "settings changed meanwhile — reload"]]);
+    routes.unshift(["/api/config", [200, newerCfg]]);
+    fetchLog.length = 0;
+    $("s-autolock").value = "30";
+    await saveWith("s-save", "s", "pw");
+    const stalePosts = fetchLog.filter(c => c.url === "/config");
+    const stalePostAt = fetchLog.findIndex(c => c.url === "/config");
+    const staleGetAt = fetchLog.findIndex(c => c.url === "/api/config");
+    eq(stalePosts.length, 1, "a stale save is sent once — never resent by itself");
+    check(stalePostAt >= 0 && staleGetAt > stalePostAt, "on 409 the page loads the settings again");
+    check($("s-ask").hidden && $("s-saved").textContent === "" &&
+          $("s-error").textContent.includes("Your settings changed in another tab or window — nothing was saved.") &&
+          $("s-error").textContent.includes("The page now shows the current settings") &&
+          $("s-error").textContent.includes("anything typed in the forms may have been lost") &&
+          $("s-error").textContent.includes("Make your change again."),
+          "on 409 the confirm closes and the message says what happened and that typing may be lost");
+    eq([$("s-autolock").value, BT.S.cfg.server.revision, JSON.parse(stalePosts[0].body).revision],
+       [45, 7, 0], "the page shows the current settings; the refused save carried the old revision");
+    routes.unshift(["/config", [200, ""]]);
+    routes.unshift(["/api/config", [200, newerCfg]]);
+    fetchLog.length = 0;
+    $("s-autolock").value = "30";
+    await saveWith("s-save", "s", "pw");
+    const retryPost = fetchLog.find(c => c.url === "/config");
+    check(retryPost && JSON.parse(retryPost.body).revision === 7 && $("s-ask").hidden && $("s-error").textContent === "",
+          "making the change again sends the current revision and succeeds");
+
+    // A lost answer leaves the page on the old copy; saving another section then sends the old
+    // revision and gets 409, after which the page reloads the current settings and says so.
+    BT = boot({ hash: "#settings" }); await settle();
+    BT.showSection("privacy"); await settle();
+    const savedCfg = JSON.parse(JSON.stringify(config));
+    savedCfg.auto_lock_minutes = 30;
+    savedCfg.revision = 1;
+    const lostSent = [];
+    let lostFirst = true;
+    routes.unshift(["/config", (url, opts) => {
+      lostSent.push(JSON.parse(opts.body));
+      if (lostFirst) { lostFirst = false; throw new Error("Failed to fetch"); }
+      return [409, "settings changed meanwhile — reload"];
+    }]);
+    routes.unshift(["/api/config", [200, savedCfg]]);
+    fetchLog.length = 0;
+    $("s-autolock").value = "30";
+    $("s-save").click(); await settle();
+    $("s-pass").value = "pw"; $("s-ok").click(); await settle();
+    check($("s-ask-error").textContent === "Couldn't reach the app: Failed to fetch" && !$("s-ask").hidden,
+          "a lost answer leaves the confirm open with the network error");
+    eq([BT.S.cfg.server.revision, $("s-autolock").value], [0, "30"],
+       "the page still holds the settings it read before the save");
+    $("p-dust").value = "2500";
+    await saveWith("p-save", "p", "pw");
+    eq(lostSent.map(b => [b.revision, b.auto_lock_minutes, b.dust_threshold_sats]),
+       [[0, 30, 1000], [0, 15, 2500]], "both saves from the old copy carry its revision 0");
+    check($("p-ask").hidden && $("p-error").textContent.includes("Your settings changed in another tab or window") &&
+          $("p-error").textContent.includes("anything typed in the forms may have been lost"),
+          "the next section's save gets 409, closes the confirm and says what happened");
+    eq([BT.S.cfg.server.revision, $("s-autolock").value, $("p-dust").value],
+       [1, 30, 1000], "the page reloads the current settings; the unsaved typing is gone");
+    check(lostSent.length === 2, "the refused save is not sent again by itself");
 
     // ---- 9. hostile wallet names everywhere ----
     const hostile = JSON.parse(JSON.stringify(portfolio));

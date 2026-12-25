@@ -727,6 +727,7 @@ async fn an_import_confirmed_after_a_wallet_removal_never_resurrects_its_labels(
             dust_threshold_sats: cfg.dust_threshold_sats,
             check_next_spends: cfg.check_next_spends,
             lightning: None,
+            revision: None,
         }
     };
     let token_of = |p: &Value| p["token"].as_str().unwrap().to_string();
@@ -749,7 +750,7 @@ async fn an_import_confirmed_after_a_wallet_removal_never_resurrects_its_labels(
     );
 
     // (a) Removing the segwit wallet drops the waiting import.
-    let wrong = save_config(
+    let wrong = save_config_current(
         State(Arc::clone(&state)),
         jar.clone(),
         Json(taproot_only("wrong passphrase!")),
@@ -764,7 +765,7 @@ async fn an_import_confirmed_after_a_wallet_removal_never_resurrects_its_labels(
             .is_some(),
         "a failed save keeps it"
     );
-    let saved = save_config(
+    let saved = save_config_current(
         State(Arc::clone(&state)),
         jar.clone(),
         Json(taproot_only(PASS)),
@@ -797,7 +798,7 @@ async fn an_import_confirmed_after_a_wallet_removal_never_resurrects_its_labels(
         }
     };
     assert_eq!(
-        status(save_config(State(Arc::clone(&state)), jar.clone(), Json(both)).await),
+        status(save_config_current(State(Arc::clone(&state)), jar.clone(), Json(both)).await),
         StatusCode::OK
     );
     wait_view(&state, "segwit synced again", |v| v.phase == "live").await;
@@ -810,7 +811,7 @@ async fn an_import_confirmed_after_a_wallet_removal_never_resurrects_its_labels(
         .take();
     assert_eq!(
         status(
-            save_config(
+            save_config_current(
                 State(Arc::clone(&state)),
                 jar.clone(),
                 Json(taproot_only(PASS))

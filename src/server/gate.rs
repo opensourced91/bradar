@@ -226,11 +226,22 @@ pub(super) struct SessionKey {
     pub(super) key: String,
 }
 
-/// Return the unlocked config IF the request presents this session's cookie AND page key.
-pub(super) fn session_config(state: &AppState, creds: &Creds) -> Option<Arc<Config>> {
+/// Return the unlocked config and its revision IF the request presents this session's cookie
+/// AND page key.
+pub(super) fn session_config_revision(
+    state: &AppState,
+    creds: &Creds,
+) -> Option<(Arc<Config>, u64)> {
     let guard = locked(&state.unlocked);
     let u = guard.as_ref()?;
-    creds.matches(u).then(|| u.config.clone())
+    creds
+        .matches(u)
+        .then(|| (u.config.clone(), u.config_revision))
+}
+
+/// Return the unlocked config IF the request presents this session's cookie AND page key.
+pub(super) fn session_config(state: &AppState, creds: &Creds) -> Option<Arc<Config>> {
+    session_config_revision(state, creds).map(|(config, _)| config)
 }
 
 /// Config + DB handle IF the request holds a valid session (cookie AND page key).
@@ -309,6 +320,7 @@ pub(super) fn open_session(
         alive: watch::channel(()).0,
         streams: Arc::new(AtomicUsize::new(0)),
         config,
+        config_revision: 0,
         db,
         token: token.clone(),
         page_key: page_key.clone(),

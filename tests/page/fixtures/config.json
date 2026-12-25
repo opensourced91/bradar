@@ -32,5 +32,6 @@
  "gap_limit": 20,
  "auto_lock_minutes": 15,
  "dust_threshold_sats": 1000,
- "lightning": null
+ "lightning": null,
+ "revision": 0
 }

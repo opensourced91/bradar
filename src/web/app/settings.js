@@ -231,6 +231,7 @@
   function sectionPayload(server, section, values, passphrase) {
     const body = {
       passphrase,
+      revision: server.revision, // the settings this save starts from: an older revision is refused
       wallets: (server.wallets || []).map(savedWallet),
       tor_proxy: server.tor_proxy,
       electrum_onion: server.electrum_onion,
@@ -460,19 +461,40 @@
       forgetting = walletsToForget(S.cfg.server, S.cfg.draft);
       if (forgetting.length) okLabel = "Delete history, labels & save";
     }
-    openAsk(key, section, askText(section, values, S.cfg.server), pass => postSection(section, values, pass), okLabel);
+    openAsk(key, section, askText(section, values, S.cfg.server), pass => postSection(section, values, pass, key), okLabel);
     if (forgetting.length) showForget(forgetting);
   }
 
+  // The server's 409 text when a save is based on settings no longer in force (routes/config.rs
+  // SETTINGS_CHANGED; a Rust test keeps the two equal). Another 409 (an old vault) has its own text.
+  const SETTINGS_CHANGED = "settings changed meanwhile — reload";
+  // What the user reads after that 409: the save did not happen, the page reloaded the current
+  // settings, and typing in the forms was replaced by them.
+  const STALE_SAVE = "Your settings changed in another tab or window — nothing was saved. The page now shows the current settings; anything typed in the forms may have been lost. Make your change again.";
+  // The same when reloading the settings failed: they are not shown yet.
+  const STALE_SAVE_OFFLINE = "Your settings changed in another tab or window — nothing was saved. Reload the page to see the current settings; anything typed in the forms may have been lost.";
+
   // The request of a save (today's: the same endpoint and payload). "" when saved, else the
   // error to show in the ask.
-  async function postSection(section, values, passphrase) {
+  async function postSection(section, values, passphrase, key = SECTION_IDS[section].ask) {
     const r = await api("/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(sectionPayload(S.cfg.server, section, values, passphrase)),
     });
     if (r.status === 401) { closeAsk(); goHome(); return ""; }
+    if (r.status === 409) {
+      const text = await r.text();
+      // The settings this save was based on are no longer in force (another save, another tab
+      // or a lost answer): close the confirm so its old values can never be sent again, load
+      // the current settings, and say so by the section's Save button. Never resend the save.
+      closeAsk();
+      await loadConfig();
+      const target = key === "lnrm" ? "cfg-load-error" : SECTION_IDS[section].error;
+      showError(target, text !== SETTINGS_CHANGED ? (text || "Error (409).")
+        : S.stale.cfg ? STALE_SAVE_OFFLINE : STALE_SAVE);
+      return "";
+    }
     // 400: invalid descriptor, onion, proxy, gap limit… — the server's text says which.
     if (r.status !== 200) return (await failure(r, "Wrong passphrase.")).message;
     closeAsk();
