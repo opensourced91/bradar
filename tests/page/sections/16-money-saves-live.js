@@ -64,3 +64,13 @@
       eq([BT.planReload(live, { ...live, tip: 101 }).portfolio, BT.planReload(live, { ...live, phase: "offline" }).portfolio,
           BT.planReload(live, live).portfolio], [true, true, false], "a new block or leaving Live reloads the balances");
     }
+    // A label file's passphrase travels in a header: percent-encoded, as the server reads it.
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      Object.assign(BT.S.labels, { file: new Uint8Array([0x61, 0x67, 0x65]).buffer, fileName: "l.age", age: true, preview: null });
+      routes.unshift(["/api/labels/import", [422, "x"]]);
+      $("lbl-import-pass").value = "café déjà vu";
+      $("lbl-open").click(); await settle();
+      eq(fetchLog.find(c => c.url === "/api/labels/import")?.headers["x-labels-passphrase"], "caf%C3%A9%20d%C3%A9j%C3%A0%20vu",
+        "the label file's passphrase is percent-encoded");
+    }
