@@ -408,7 +408,8 @@ labels…** and choose the file; the app shows **what would change** before anyt
 - **new** — labels for things that have none yet;
 - **replace a label you have** — listed *old → new*;
 - **ignored — not in your wallets** — anything not provably yours (another wallet's, a testnet
-  address, a type this app doesn't use, a malformed reference), and empty labels;
+  address, a type this app doesn't use, a malformed reference), empty labels, and lines with
+  only an origin for an item with nothing stored;
 - **shortened to 255 characters**;
 - sometimes also **origin / spendable changes** and **already the same**.
 
@@ -431,8 +432,9 @@ here, or not for your wallets.*
   and only while Live), time, fee and amount, an address's derivation path and the heights it
   was used at.
 - A preview is valid for 10 minutes and once only; locking or saving your settings drops it.
-- A record without a label leaves your label alone (BIP329's rule); its origin still applies and
-  is written back at the next export. Records for inputs or for your wallets' extended keys are
+- A record without a label leaves your label alone (BIP329's rule); on an item you already have,
+  its origin still applies and is written back at the next export. An origin-only record for an
+  item with nothing stored is ignored. Records for inputs or for your wallets' extended keys are
   kept and written back too, though not shown. When a file has several lines for the same item,
   they are merged field by field: a later label, origin or spendable value replaces an earlier
   one, while an omitted field leaves the earlier value.

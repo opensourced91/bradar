@@ -601,6 +601,10 @@ pub fn plan_import(
             continue;
         }
         let existing = labels::store::get(conn, record.kind, &record.reference)?;
+        if record.label.is_none() && record.spendable.is_none() && existing.is_none() {
+            p.ignored += 1; // origin alone never creates a row
+            continue;
+        }
         let old_label = existing.as_ref().and_then(|e| e.label.clone());
         let old_spendable = existing.as_ref().and_then(|e| e.spendable);
         let old_origin = existing.as_ref().and_then(|e| e.origin.as_deref());

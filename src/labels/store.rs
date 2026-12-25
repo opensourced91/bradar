@@ -217,7 +217,8 @@ pub struct ImportOutcome {
 
 /// Write a confirmed import — every record still yours, or none (one SQL transaction). A record
 /// without a label leaves an existing label as it is (BIP329); its `spendable`/`origin` still
-/// apply.
+/// apply to an item with a stored row. An origin-only record for an item with no stored row is
+/// skipped: an `origin` alone never creates a row.
 ///
 /// **Ownership is checked again here**, against the DB and `config` as they are now and inside
 /// the same transaction as the writes ([`Ownership::tie`]): the preview's check is minutes old,
@@ -243,6 +244,10 @@ pub fn import(
             outcome.dropped += 1;
             continue;
         };
+        if r.label.is_none() && r.spendable.is_none() && get(&sql, r.kind, &r.reference)?.is_none()
+        {
+            continue; // origin alone: nothing stored to update
+        }
         upsert(
             &sql,
             r.kind,

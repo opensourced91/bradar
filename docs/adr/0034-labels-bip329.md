@@ -97,3 +97,9 @@ spend seconds in unoptimized scrypt; optimizing scrypt in the dev profile was tr
   that an omitted `label` or `spendable` must not alter the existing value, and keeps a label from
   one account's line when a later account line for the same item carries none (Sparrow writes a
   line per account, labelled or not).
+- **2026-12-25 — an origin alone never stores a row.** An import record that carries only
+  `origin`, with no `label` or `spendable`, is ignored unless a row is already stored for that
+  item; when one is, the origin change is still imported and the existing label stays. Rows
+  stored by earlier imports are left alone. A file with 1,000 transactions in Sparrow's shape
+  (50 labelled lines among 3,000) therefore offers and stores 50 labels instead of creating 3,000
+  rows.
