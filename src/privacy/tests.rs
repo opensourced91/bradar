@@ -1998,6 +1998,20 @@ fn coinjoin_shapes_and_lookalikes() {
 }
 
 #[test]
+fn two_equal_outputs_of_yours_and_one_other_are_not_a_join() {
+    let tx = shape(
+        &[(1_000_000, true), (1_100_000, true), (1_200_000, false)],
+        &[
+            (900_000, true),
+            (900_000, true),
+            (900_000, false),
+            (599_000, true),
+        ],
+    );
+    assert_eq!(detect_coinjoin(&tx.view()), None);
+}
+
+#[test]
 fn an_own_split_shows_the_kyc_merge_not_a_coinjoin() {
     use crate::labels::{Origin, OriginFrom};
     let tx = shape(
