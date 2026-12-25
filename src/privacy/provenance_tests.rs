@@ -961,3 +961,157 @@ fn channel_steps_name_the_open_and_stop_at_the_close() {
         [StepKind::Received]
     );
 }
+
+/// A payment spending the coin a cooperative close paid you is an ordinary spend: its
+/// change's history goes on through it and shows the KYC coin spent beside it, while the
+/// close's own coin and a force close's sweep still come from a channel and stop there.
+#[test]
+fn a_payment_spending_a_close_coin_keeps_going_and_shows_the_kyc_coin_beside_it() {
+    let f0 = funding(1, 1_000_000, &addr('w', 1));
+    let open = tx(2)
+        .spend(&f0, 0)
+        .out(500_000, Some(addr('w', 0xf0)), EXT)
+        .out(499_000, Some(addr('w', 2)), MY_CHANGE);
+    let close = tx(3)
+        .spend(&open, 0)
+        .out(400_000, Some(addr('w', 3)), MINE)
+        .out(99_000, Some(addr('w', 0xf1)), EXT);
+    let kyc = funding(6, 300_000, &addr('w', 6));
+    let pay = tx(7)
+        .spend(&close, 0)
+        .spend(&kyc, 0)
+        .out(550_000, Some(addr('w', 0xf7)), EXT)
+        .out(149_000, Some(addr('w', 7)), MY_CHANGE);
+    let force = tx(9)
+        .foreign(Some(500_000))
+        .out(300_000, Some(addr('s', 9)), EXT);
+    let sweep = tx(10)
+        .spend(&force, 0)
+        .out(299_000, Some(addr('w', 10)), MINE);
+    let rows = [
+        f0,
+        open.clone(),
+        close.clone(),
+        kyc.clone(),
+        pay.clone(),
+        force.clone(),
+        sweep.clone(),
+    ];
+    let channels = channel_index(&rows[1], &rows[2], &rows[5]);
+    let mut labels = LabelIndex::default();
+    labels.insert(LabelType::Tx, kyc.txid.clone(), "Exchange #kyc".into());
+    let txs = history(&rows);
+    let ix = history::coins_index(&txs, &labels, &config(), &Default::default());
+    let walk = |coin: &str| {
+        provenance::history(
+            &txs,
+            &ix,
+            &settings(),
+            &labels,
+            &channels,
+            parse_coin(coin).unwrap(),
+        )
+        .expect("a coin of yours")
+    };
+    let h = walk(&pay.at(1));
+    let payment = &h.steps[0];
+    assert_eq!(payment.kind, StepKind::SpentTogether { count: 2 });
+    assert_eq!(payment.parents.len(), 2);
+    let input = |coin: &str| {
+        payment
+            .inputs
+            .iter()
+            .find(|c| c.coin.as_deref() == Some(coin))
+            .unwrap()
+    };
+    assert_eq!(input(&close.at(0)).role, Role::History);
+    let beside = input(&kyc.at(0));
+    assert_eq!(beside.role, Role::AlsoSpent);
+    assert_eq!(
+        beside.origin,
+        Some(Origin::Kyc),
+        "the KYC coin spent beside the close's coin"
+    );
+    let parent = |txid: &str| h.steps.iter().find(|s| s.txid == txid).unwrap();
+    assert_eq!(parent(&kyc.txid).kind, StepKind::Received);
+    let closed = parent(&close.txid);
+    assert!(matches!(
+        &closed.kind,
+        StepKind::FromChannel { channel_point, .. } if channel_point == &open.at(0)
+    ));
+    assert_eq!(closed.end, Some(End::Channel));
+    // The close's own coin and the force close's sweep still come from a channel and stop.
+    let own = walk(&close.at(0));
+    assert!(matches!(kinds(&own)[..], [StepKind::FromChannel { .. }]));
+    assert_eq!(end_of(&own), Some(End::Channel));
+    let swept = walk(&sweep.at(0));
+    assert!(matches!(
+        &kinds(&swept)[..],
+        [StepKind::FromChannel { channel_point, .. }] if channel_point.ends_with(":3")
+    ));
+    assert_eq!(end_of(&swept), Some(End::Channel));
+}
+
+/// A new channel funded with the coin a cooperative close paid you is a channel open: its
+/// change's history starts with the open and then follows the close's coin to the channel.
+#[test]
+fn a_channel_funded_with_a_close_coin_opens_then_shows_where_the_coin_came_from() {
+    use crate::lightning::channels::{ChannelIndex, ChannelTx, Role as R};
+    let paid = funding(1, 1_000_000, &addr('w', 1));
+    let open = tx(2)
+        .spend(&paid, 0)
+        .out(500_000, Some(addr('s', 2)), EXT)
+        .out(499_000, Some(addr('w', 2)), MY_CHANGE);
+    let close = tx(3)
+        .spend(&open, 0)
+        .out(400_000, Some(addr('w', 3)), MINE)
+        .out(99_000, Some(addr('w', 0xf1)), EXT);
+    let reopen = tx(4)
+        .spend(&close, 0)
+        .out(300_000, Some(addr('s', 4)), EXT)
+        .out(99_000, Some(addr('w', 4)), MY_CHANGE);
+    let rows = [paid, open.clone(), close, reopen.clone()];
+    let peer = format!("02{}", "a1".repeat(32));
+    let row = |txid: &str, role, point: String, capacity| ChannelTx {
+        txid: txid.into(),
+        role,
+        channel_point: point,
+        peer: peer.clone(),
+        capacity,
+        public: None,
+        taproot: None,
+    };
+    let channels = ChannelIndex::new(vec![
+        row(&open.txid, R::Open, open.at(0), 500_000),
+        row(&rows[2].txid, R::Close, open.at(0), 500_000),
+        row(&reopen.txid, R::Open, reopen.at(0), 300_000),
+    ]);
+    let txs = history(&rows);
+    let labels = LabelIndex::default();
+    let ix = history::coins_index(&txs, &labels, &config(), &Default::default());
+    let h = provenance::history(
+        &txs,
+        &ix,
+        &settings(),
+        &labels,
+        &channels,
+        (&reopen.txid, 1),
+    )
+    .unwrap();
+    assert_eq!(
+        kinds(&h),
+        [
+            StepKind::ChannelOpen {
+                peer: peer.clone(),
+                capacity: 300_000,
+                channel_point: reopen.at(0),
+            },
+            StepKind::FromChannel {
+                peer,
+                capacity: 500_000,
+                channel_point: open.at(0),
+            }
+        ]
+    );
+    assert_eq!(end_of(&h), Some(End::Channel));
+}

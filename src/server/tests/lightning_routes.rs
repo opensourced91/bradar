@@ -1212,9 +1212,10 @@ async fn a_cancelled_accounts_request_holds_its_permit_until_the_work_ends() {
 }
 
 /// Channel txs end to end (D48), over the fake Electrum chain and the fake LND behind the
-/// same Tor proxy: a funding tx from the wallet, a cooperative close, a force close's sweep
-/// and a pending open — tagged in Activity (rows, pending row, detail), the type filter by
-/// direction, the coin history's channel steps; removing the node clears the tags.
+/// same Tor proxy: a funding tx from the wallet, a cooperative close whose coin is spent in an
+/// ordinary payment (stored and pending), a force close's sweep and a pending open — tagged in
+/// Activity (rows, pending row, detail), the type filter by direction, the coin history's
+/// channel steps and the privacy notes agree; removing the node clears the tags.
 #[tokio::test]
 async fn channel_transactions_are_tagged_across_activity_and_coin_history() {
     use fake::{FakeChain, address, foreign_address};
@@ -1248,6 +1249,42 @@ async fn channel_transactions_are_tagged_across_activity_and_coin_history() {
         ],
         0,
     );
+    // A stored payment spending the cooperative close's coin with a KYC coin, and a second
+    // cooperative close whose coin a pending payment spends.
+    let kyc_coin = chain.fund(&address(&seg, 0, 9), 300_000, 123);
+    let pay = chain.spend(
+        &[bitcoin::OutPoint::new(close, 0), kyc_coin],
+        &[
+            (&foreign_address(0xc4), 550_000),
+            (&address(&seg, 1, 3), 149_000),
+        ],
+        126,
+    );
+    let coin3 = chain.fund(&address(&seg, 0, 10), 500_000, 128);
+    let open2 = chain.spend(
+        &[coin3],
+        &[
+            (&foreign_address(0xc5), 400_000),
+            (&address(&seg, 1, 4), 99_000),
+        ],
+        130,
+    );
+    let close2 = chain.spend(
+        &[bitcoin::OutPoint::new(open2, 0)],
+        &[
+            (&address(&seg, 0, 11), 300_000),
+            (&foreign_address(0xc6), 99_000),
+        ],
+        132,
+    );
+    let pending_pay = chain.spend(
+        &[bitcoin::OutPoint::new(close2, 0)],
+        &[
+            (&foreign_address(0xc7), 150_000),
+            (&address(&seg, 1, 5), 149_000),
+        ],
+        0,
+    );
     let node = FakeElectrum::start(chain).unwrap();
     let lnd = FakeLnd::start(Mode::Normal).await;
     node.forward(testing::fake_lnd::LND_PORT, lnd.server());
@@ -1266,6 +1303,8 @@ async fn channel_transactions_are_tagged_across_activity_and_coin_history() {
           "close_height": 118, "close_type": "COOPERATIVE_CLOSE", "closing_tx_hash": close.to_string() },
         { "channel_point": format!("{}:3", "ee".repeat(32)), "remote_pubkey": peer("b2"), "capacity": "300000",
           "close_height": 119, "close_type": "REMOTE_FORCE_CLOSE", "closing_tx_hash": force.txid.to_string() },
+        { "channel_point": format!("{open2}:0"), "remote_pubkey": peer("a2"), "capacity": "500000",
+          "close_height": 132, "close_type": "COOPERATIVE_CLOSE", "closing_tx_hash": close2.to_string() },
     ]}));
     let mut cfg = demo_config(node.proxy());
     cfg.lightning = Some(LightningConfig {
@@ -1279,6 +1318,18 @@ async fn channel_transactions_are_tagged_across_activity_and_coin_history() {
     let path = TempPath::db("main_ln_channel_txs");
     let (state, jar) = unlocked(cfg, &path);
     wait_view(&state, "live", |v| v.phase == "live").await;
+    put_label(
+        &state,
+        &jar,
+        "output",
+        &format!("{}:0", kyc_coin.txid),
+        "Exchange #kyc",
+    )
+    .await
+    .unwrap();
+    put_label(&state, &jar, "tx", &pay.to_string(), "Shop payment")
+        .await
+        .unwrap();
     let tagged = |b: &TxListBody, txid: &str| -> Option<String> {
         txs(b)
             .into_iter()
@@ -1290,11 +1341,13 @@ async fn channel_transactions_are_tagged_across_activity_and_coin_history() {
         .ok()
         .unwrap();
     for _ in 0..500 {
-        let pending_tagged = b.pending.as_ref().is_some_and(|p| {
+        let pending_ready = b.pending.as_ref().is_some_and(|p| {
             p.iter()
                 .any(|r| r.txid == pending_open.to_string() && r.channel.is_some())
+                && p.iter().any(|r| r.txid == pending_pay.to_string())
         });
-        if tagged(&b, &open.to_string()).is_some() && pending_tagged {
+        let pay_listed = txs(&b).into_iter().any(|t| t.txid == pay.to_string());
+        if tagged(&b, &open.to_string()).is_some() && pending_ready && pay_listed {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1311,6 +1364,19 @@ async fn channel_transactions_are_tagged_across_activity_and_coin_history() {
         None,
         "an ordinary receive"
     );
+    assert_eq!(
+        tagged(&b, &pay.to_string()),
+        None,
+        "a payment spending the coin a cooperative close paid you"
+    );
+    let pay_row = txs(&b)
+        .into_iter()
+        .find(|t| t.txid == pay.to_string())
+        .unwrap();
+    assert_eq!(
+        (pay_row.tx_type, pay_row.net, pay_row.channel.as_ref()),
+        (wallet::classify::TxType::Sent, -551_000, None)
+    );
     let p = b.pending.take().unwrap();
     let row = p
         .iter()
@@ -1320,24 +1386,44 @@ async fn channel_transactions_are_tagged_across_activity_and_coin_history() {
         row.channel.as_ref().unwrap().role,
         lightning::channels::Role::Open
     );
+    let pending_pay_row = p
+        .iter()
+        .find(|r| r.txid == pending_pay.to_string())
+        .unwrap();
+    assert_eq!(
+        (
+            pending_pay_row.tx_type,
+            pending_pay_row.net,
+            pending_pay_row.channel.as_ref()
+        ),
+        (wallet::classify::TxType::Sent, -151_000, None)
+    );
     // Amounts unchanged: the open is your spend (500,000 to the channel + the fee).
     let open_row = txs(&b)
         .into_iter()
         .find(|t| t.txid == open.to_string())
         .unwrap();
     assert_eq!(open_row.net, -501_000);
-    // The type filter: open = sent, close and sweep = received; the pending open is sent.
+    // The type filter: open = sent, close and sweep = received; the payment spending the
+    // close's coin and the pending open and payment are sent.
     let sent = body(&state, &jar, typed("sent", None, None))
         .await
         .ok()
         .unwrap();
     assert!(txs(&sent).into_iter().any(|t| t.txid == open.to_string()));
+    assert!(txs(&sent).into_iter().any(|t| t.txid == pay.to_string()));
     assert!(!txs(&sent).into_iter().any(|t| t.txid == close.to_string()));
+    assert!(!txs(&sent).into_iter().any(|t| t.txid == sweep.to_string()));
+    let sent_pending = sent.pending.as_ref().unwrap();
     assert!(
-        sent.pending
-            .unwrap()
+        sent_pending
             .iter()
             .any(|t| t.txid == pending_open.to_string())
+    );
+    assert!(
+        sent_pending
+            .iter()
+            .any(|t| t.txid == pending_pay.to_string())
     );
     let received = body(&state, &jar, typed("received", None, None))
         .await
@@ -1353,7 +1439,64 @@ async fn channel_transactions_are_tagged_across_activity_and_coin_history() {
             .into_iter()
             .any(|t| t.txid == open.to_string())
     );
-    // The detail names the channel point.
+    assert!(
+        !txs(&received)
+            .into_iter()
+            .any(|t| t.txid == pay.to_string())
+    );
+    assert!(
+        !received
+            .pending
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|t| t.txid == pending_pay.to_string())
+    );
+    // A label search with the type filter lists and counts the payment under Sent only.
+    let searched = body(
+        &state,
+        &jar,
+        TxListParams {
+            q: Some("Shop payment".into()),
+            tx_type: Some("sent".into()),
+            ..params(None, None, Some("100"))
+        },
+    )
+    .await
+    .ok()
+    .unwrap();
+    let searched = serde_json::to_value(&searched).unwrap();
+    let hits: Vec<String> = searched["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i.get("txid").and_then(|t| t.as_str()).map(str::to_string))
+        .collect();
+    assert_eq!(
+        (hits, searched["match_count"].as_u64()),
+        (vec![pay.to_string()], Some(1))
+    );
+    let searched = body(
+        &state,
+        &jar,
+        TxListParams {
+            q: Some("Shop payment".into()),
+            tx_type: Some("received".into()),
+            ..params(None, None, Some("100"))
+        },
+    )
+    .await
+    .ok()
+    .unwrap();
+    let searched = serde_json::to_value(&searched).unwrap();
+    assert_eq!(
+        (
+            searched["items"].as_array().unwrap().len(),
+            searched["match_count"].as_u64()
+        ),
+        (0, Some(0))
+    );
+    // The detail names the channel point; the payment has no channel tag.
     let d = any_detail_json(&state, &jar, &close.to_string()).await;
     assert_eq!(d["channel"]["role"], "close");
     assert_eq!(d["channel"]["channel_point"], format!("{open}:0"));
@@ -1363,8 +1506,14 @@ async fn channel_transactions_are_tagged_across_activity_and_coin_history() {
         (d["pending"].clone(), d["channel"]["role"].clone()),
         (Value::Bool(true), Value::from("open"))
     );
+    let d = any_detail_json(&state, &jar, &pay.to_string()).await;
+    assert!(d.get("channel").is_none(), "{d}");
+    let d = any_detail_json(&state, &jar, &pending_pay.to_string()).await;
+    assert_eq!(d["pending"], Value::Bool(true));
+    assert!(d.get("channel").is_none(), "{d}");
     // The coin history: the close's coin comes from a channel (the walk stops), the
-    // funding's change is a channel open.
+    // funding's change is a channel open, and the payment spending the close's coin goes on
+    // with the KYC coin beside it.
     let h = coin_history_json(&state, &jar, &format!("{close}:0"))
         .await
         .unwrap();
@@ -1381,6 +1530,60 @@ async fn channel_transactions_are_tagged_across_activity_and_coin_history() {
         .await
         .unwrap();
     assert_eq!(h["steps"][0]["kind"], "from_channel");
+    let h = coin_history_json(&state, &jar, &format!("{pay}:1"))
+        .await
+        .unwrap();
+    let payment = &h["steps"][0];
+    assert_eq!(
+        (&payment["kind"], &payment["count"]),
+        (&Value::from("spent_together"), &Value::from(2))
+    );
+    let parents = payment["parents"].as_array().unwrap();
+    assert_eq!(parents.len(), 2, "{h}");
+    let steps = h["steps"].as_array().unwrap();
+    let by_txid = |txid: &str| steps.iter().find(|s| s["txid"] == txid).unwrap();
+    let closed = by_txid(&close.to_string());
+    assert_eq!(
+        (&closed["kind"], &closed["end"]),
+        (&Value::from("from_channel"), &Value::from("channel"))
+    );
+    let kyc_step = by_txid(&kyc_coin.txid.to_string());
+    assert_eq!(kyc_step["kind"], "received");
+    let kyc_input = payment["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["coin"] == format!("{}:0", kyc_coin.txid))
+        .unwrap();
+    assert_eq!(kyc_input["origin"], "kyc");
+    // The privacy report agrees on the same data: the payment's change takes no channel
+    // note of its own, while the force close's sweep keeps its notes.
+    let report = coins_privacy_json(&state, &jar).await;
+    let coins: &Vec<Value> = report["coins"].as_array().unwrap();
+    let change = coins
+        .iter()
+        .find(|c| c["txid"] == pay.to_string() && c["vout"] == 1)
+        .unwrap();
+    assert!(
+        !change["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["kind"] == "ln_public_funding"),
+        "the payment's change takes no channel note: {change}"
+    );
+    let swept = coins
+        .iter()
+        .find(|c| c["txid"] == sweep.to_string() && c["vout"] == 0)
+        .unwrap();
+    assert!(
+        swept["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["kind"] == "ln_public_funding" && n["from"] == "close"),
+        "a sweep keeps its notes: {swept}"
+    );
 
     // D58: one feed — on-chain and Lightning merged by time behind one cursor.
     for _ in 0..1000 {

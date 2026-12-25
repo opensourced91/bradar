@@ -266,7 +266,9 @@ pub struct TxSummary {
     pub channel: Option<ChannelTag>,
 }
 
-/// The channel tag of a stored tx (D48): its own row, else a sweep of a close's output.
+/// The channel tag of a stored tx (D48): its own row, else a sweep of a close's output that
+/// isn't yours — an output of a close that is yours is an ordinary coin, so spending it is a
+/// payment, not a sweep.
 pub fn channel_of(
     conn: &Connection,
     txid: &str,
@@ -275,7 +277,10 @@ pub fn channel_of(
     channels::tag_of(
         conn,
         txid,
-        inputs.iter().map(|i| (i.prev_txid.as_str(), i.prev_vout)),
+        inputs
+            .iter()
+            .filter(|i| i.owner.is_none())
+            .map(|i| (i.prev_txid.as_str(), i.prev_vout)),
     )
 }
 
