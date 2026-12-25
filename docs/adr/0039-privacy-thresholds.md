@@ -74,13 +74,5 @@ writes the sentences from a kind and its data.
   WabiSabi or generic — is recognised when every input is yours: a split of your own coins is a
   spend of yours, whatever its outputs look like, so merged coins, KYC merges, change, wallet
   fingerprint, deposits and close-in-time analysis see it.
-- **2026-12-25 — A join of one denomination plus change is recognised by ownership.** The
-  generic branch also accepts a transaction with inputs of yours and of someone else, at least
-  three equal outputs of one value of which one is yours and at least two are not, at least as
-  many inputs as equal outputs, equal outputs at least half of all outputs, and D52's address,
-  `OP_RETURN` and ratio conditions; D52's distinct-values shape stays accepted. Ownership keeps
-  an ordinary payment — which never spends your coin with a stranger's — out, while without it
-  ordinary exchange payouts are called coinjoins. The price: a PayJoin that pays three equal
-  amounts (one to yourself) fits the rule. Limits: Wasabi 1.1 with several levels, small
-  WabiSabi rounds, a join of which you watch only the receiving wallet, and an exchange payout
-  from several inputs of one value are not distinguished.
+- **2026-12-25 — A join of one denomination plus change is recognised by ownership; the rule is
+  D52's (see its same-date amendment).**
