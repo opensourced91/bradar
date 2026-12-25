@@ -14,7 +14,7 @@ use crate::wallet::transactions::{InputView, OutputView};
 use std::collections::HashMap;
 
 /// One transaction's rows, owning their strings.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Rows {
     txid: String,
     height: Option<u32>,
@@ -643,4 +643,98 @@ fn answers_round_trip_through_the_table_only_for_a_stored_spend() {
     )
     .unwrap();
     assert_eq!(next_spend::load(&conn).unwrap().len(), rows.len());
+}
+
+/// Condition 4 as its sentence says it, walking every tx that spends from an input address of `t`:
+/// the reference the lookup is checked against.
+fn only_together_by_walking(txs: &[HistoryTx<'_>], t: usize) -> Option<bool> {
+    let inputs = &txs[t].view.inputs;
+    if inputs
+        .iter()
+        .any(|c| c.owned.is_none() || c.address.is_none())
+    {
+        return None;
+    }
+    let own: Vec<_> = inputs.iter().map(|c| c.address).collect();
+    let mut answer = Some(true);
+    for tx in txs {
+        if !tx.view.inputs.iter().any(|c| own.contains(&c.address)) {
+            continue;
+        }
+        for c in &tx.view.inputs {
+            match c.address {
+                Some(_) if !own.contains(&c.address) => return Some(false),
+                Some(_) => {}
+                None => answer = None,
+            }
+        }
+    }
+    answer
+}
+
+// Condition 4 is answered from sets; it must say what walking the history says, for shared,
+// reused, foreign and unknown input addresses, spends without inputs and pending txs alike.
+#[test]
+fn inputs_only_ever_spent_together_match_the_walk() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut pick = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let mut seen = [0usize; 3];
+    let rounds = 3_000;
+    for _ in 0..rounds {
+        let (addresses, txs) = (1 + pick(8), 1 + pick(10));
+        let rows: Vec<Rows> = (0..txs)
+            .map(|t| {
+                let mut row = tx(&format!("t{t}"), 100);
+                if pick(6) == 0 {
+                    (row.pending, row.height) = (true, None);
+                }
+                for _ in 0..pick(4) {
+                    // Address 0 is someone else's; the rest are yours.
+                    let a = pick(addresses);
+                    let who = if a == 0 { EXT } else { MINE };
+                    let prev = txid(&format!("p{}", pick(12)));
+                    row = row.input(&prev, 0, &addr('w', u8::try_from(a).unwrap()), who);
+                    if pick(12) == 0 {
+                        let coin = row.ins.last_mut().unwrap();
+                        coin.address = None;
+                        if pick(2) == 0 {
+                            (coin.owner, coin.path) = (None, None);
+                        }
+                    }
+                }
+                row
+            })
+            .collect();
+        let txs = history(&rows);
+        let (answers, _) = next_spend::only_together_of_each(&txs);
+        for (t, answer) in answers.into_iter().enumerate() {
+            assert_eq!(
+                answer,
+                only_together_by_walking(&txs, t),
+                "tx {t} of {rows:#?}"
+            );
+            seen[answer.map_or(2, usize::from)] += 1;
+        }
+    }
+    assert!(
+        seen.iter().all(|&n| n > 500),
+        "every answer is covered: {seen:?}"
+    );
+}
+
+// D59: one address spent from again and again. Each spend's condition 4 looks at its own inputs,
+// never at every other spend of the address.
+#[test]
+fn a_much_reused_address_costs_no_more_per_spend() {
+    let rows: Vec<Rows> = (0..2_000)
+        .map(|n| tx(&format!("t{n}"), 100 + n).input(&txid(&format!("p{n}")), 0, &a_in(), MINE))
+        .collect();
+    let (answers, looked_at) = next_spend::only_together_of_each(&history(&rows));
+    assert!(answers.iter().all(|a| *a == Some(true)));
+    assert_eq!(looked_at, 2_000);
 }

@@ -296,40 +296,82 @@ impl<'a> Clusters<'a> {
     }
 }
 
-/// The history the rule reads, indexed once: who spent each outpoint, and every tx each
-/// address was an input of.
+/// The history the rule reads, indexed once: who spent each outpoint, and the sets of input
+/// addresses ever spent together.
 struct Facts<'h, 'a> {
     txs: &'h [HistoryTx<'a>],
     spender: HashMap<(&'a str, u32), usize>,
-    spent_from: HashMap<&'a str, Vec<usize>>,
+    together: Together<'a>,
     clusters: Clusters<'a>,
+    /// How many input coins condition 4 examined, for the cost test.
+    #[cfg(test)]
+    looked_at: std::cell::Cell<usize>,
+}
+
+/// The connected sets of input addresses joined by any shared tx (coinjoins included, unlike
+/// [`Clusters`]): each address's set, how many addresses the set holds, and the sets a tx with
+/// an input of unknown address spends from.
+struct Together<'a> {
+    /// Address → its set (the set's union-find root).
+    set: HashMap<&'a str, usize>,
+    /// How many addresses each set holds, indexed by the root.
+    size: Vec<usize>,
+    /// The sets a tx with an input of unknown address spends from.
+    gap: HashSet<usize>,
+}
+
+impl<'a> Together<'a> {
+    fn build(txs: &[HistoryTx<'a>]) -> Self {
+        let mut uf = UnionFind::default();
+        let mut set: HashMap<&'a str, usize> = HashMap::new();
+        let mut gaps: Vec<usize> = Vec::new();
+        for tx in txs {
+            let mut first: Option<usize> = None;
+            for a in tx.view.inputs.iter().filter_map(|c| c.address) {
+                let n = *set.entry(a).or_insert_with(|| uf.add());
+                match first {
+                    Some(f) => {
+                        uf.union(f, n);
+                    }
+                    None => first = Some(n),
+                }
+            }
+            if tx.view.inputs.iter().any(|c| c.address.is_none()) {
+                gaps.extend(first);
+            }
+        }
+        let mut size = vec![0; set.len()];
+        for n in set.values_mut() {
+            *n = uf.find(*n);
+            size[*n] += 1;
+        }
+        let gap = gaps.into_iter().map(|n| uf.find(n)).collect();
+        Together { set, size, gap }
+    }
 }
 
 impl<'h, 'a> Facts<'h, 'a> {
     fn new(txs: &'h [HistoryTx<'a>]) -> Self {
         let mut spender = HashMap::new();
-        let mut spent_from: HashMap<&'a str, Vec<usize>> = HashMap::new();
         for (t, tx) in txs.iter().enumerate() {
-            for c in &tx.view.inputs {
+            for prev in tx.view.inputs.iter().filter_map(|c| c.spends) {
                 // Stored txs come first (`history::views`): a stored spender wins.
-                if let Some(prev) = c.spends {
-                    spender.entry(prev).or_insert(t);
-                }
-                if let Some(a) = c.address {
-                    spent_from.entry(a).or_default().push(t);
-                }
+                spender.entry(prev).or_insert(t);
             }
         }
         Facts {
             txs,
             spender,
-            spent_from,
+            together: Together::build(txs),
             clusters: Clusters::build(txs),
+            #[cfg(test)]
+            looked_at: std::cell::Cell::new(0),
         }
     }
 
     /// Condition 4 for the tx `t`: its inputs were only ever spent together with each other —
-    /// every tx spending from one of its input addresses spends from those addresses only.
+    /// every tx spending from one of its input addresses spends from those addresses only, so
+    /// its input addresses are the whole of their [`Together`] set.
     /// Unknown (an input of someone else's, an address not known): `Maybe`.
     fn only_together(&self, t: usize) -> Q {
         let inputs = &self.txs[t].view.inputs;
@@ -339,20 +381,19 @@ impl<'h, 'a> Facts<'h, 'a> {
         {
             return Q::Maybe;
         }
-        let set: HashSet<&str> = inputs.iter().filter_map(|c| c.address).collect();
-        let mut answer = Q::Yes;
-        for a in &set {
-            for &other in self.spent_from.get(a).map_or(&[][..], Vec::as_slice) {
-                for c in &self.txs[other].view.inputs {
-                    match c.address {
-                        Some(x) if !set.contains(x) => return Q::No,
-                        None => answer = Q::Maybe,
-                        Some(_) => {}
-                    }
-                }
-            }
+        #[cfg(test)]
+        self.looked_at.set(self.looked_at.get() + inputs.len());
+        let own: HashSet<&str> = inputs.iter().filter_map(|c| c.address).collect();
+        let Some(&set) = own.iter().next().and_then(|a| self.together.set.get(a)) else {
+            return Q::Yes; // no inputs: nothing was ever spent with them
+        };
+        if self.together.size[set] > own.len() {
+            Q::No
+        } else if self.together.gap.contains(&set) {
+            Q::Maybe
+        } else {
+            Q::Yes
         }
-        answer
     }
 
     /// Conditions 1, 3 and 4 for an output of yours (`txid:vout`), against `s` (your spend's
@@ -368,6 +409,20 @@ impl<'h, 'a> Facts<'h, 'a> {
             Some(_) => self.only_together(t),
         }
     }
+}
+
+/// Condition 4 for every tx (`None` = unknown), and how many input coins it examined.
+#[cfg(test)]
+pub(super) fn only_together_of_each(txs: &[HistoryTx<'_>]) -> (Vec<Option<bool>>, usize) {
+    let facts = Facts::new(txs);
+    let answers = (0..txs.len())
+        .map(|t| match facts.only_together(t) {
+            Q::Yes => Some(true),
+            Q::No => Some(false),
+            Q::Maybe => None,
+        })
+        .collect();
+    (answers, facts.looked_at.get())
 }
 
 /// The observer's next-spend verdict on every spend of yours in `txs` (module docs), with the
