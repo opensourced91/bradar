@@ -1,7 +1,7 @@
 //! Settings: the config editor's routes (read, save, a wallet's id) and changing the passphrase.
 
 use crate::server::blocking::{kdf_permit, off_runtime, run_blocking};
-use crate::server::gate::{Creds, session_config, session_full};
+use crate::server::gate::{Creds, session_config, session_config_revision, session_full_revision};
 use crate::server::session::{
     drop_pending_import, lock_session_of, restart_engine, signed_in_failure, stop_engine,
     suspend_lightning, take_engine, touch,
@@ -46,6 +46,11 @@ pub(crate) struct ConfigPayload {
     /// every other section's save leaves this out and must not lose them.
     #[serde(default)]
     pub(crate) lightning: Option<LightningPayload>,
+    /// The revision of the settings this save is based on (`GET /api/config`). A save whose
+    /// revision is missing or no longer in force is refused (409). Setup shares this payload
+    /// and sends none.
+    #[serde(default)]
+    pub(crate) revision: Option<u64>,
 }
 
 /// Settings → Node's part of a config save (D45, D62). The credential (hex macaroon or rune) and
@@ -184,6 +189,8 @@ pub(crate) struct ConfigView {
     check_next_spends: bool,
     /// The Lightning node, without its secrets (D45); `null` when none is connected.
     lightning: Option<LightningSettingsView>,
+    /// The session's config revision ([`ConfigPayload::revision`]); read again after a 409.
+    revision: u64,
 }
 
 /// Settings → Node as the page sees it (D45, D62): the node's kind and address, which of the
@@ -256,8 +263,8 @@ impl From<&Wallet> for WalletView {
     }
 }
 
-impl From<&Config> for ConfigView {
-    fn from(c: &Config) -> Self {
+impl From<(&Config, u64)> for ConfigView {
+    fn from((c, revision): (&Config, u64)) -> Self {
         ConfigView {
             wallets: c.wallets.iter().map(WalletView::from).collect(),
             tor_proxy: c.tor_proxy.clone(),
@@ -268,17 +275,20 @@ impl From<&Config> for ConfigView {
             dust_threshold_sats: c.dust_threshold_sats,
             check_next_spends: c.check_next_spends,
             lightning: c.lightning.as_ref().map(LightningSettingsView::from),
+            revision,
         }
     }
 }
 
-/// Return the current (decrypted) config, with wallet ids, so the edit form can prefill. Gated.
+/// Return the current (decrypted) config, with wallet ids and its revision, so the edit form
+/// can prefill and a save can name the settings it is based on. Gated.
 pub(crate) async fn get_config(
     State(state): State<Arc<AppState>>,
     creds: Creds,
 ) -> Result<Json<ConfigView>, AppError> {
-    let config = session_config(&state, &creds).ok_or_else(AppError::locked)?;
-    Ok(Json(ConfigView::from(config.as_ref())))
+    let (config, revision) =
+        session_config_revision(&state, &creds).ok_or_else(AppError::locked)?;
+    Ok(Json(ConfigView::from((config.as_ref(), revision))))
 }
 
 /// `POST /api/wallet-id` body.
@@ -331,14 +341,19 @@ pub(crate) async fn wallet_id_of(
 /// force, so neither it nor a rescan (which needs a running engine) writes during the purge
 /// (D27). The vault keeps the DB key it already held (D23), read from that verifying decryption
 /// (`storage::access::save_config`). Gated; invalid config (incl. a non-onion host or a non-loopback
-/// proxy, D29) → 400, wrong passphrase → 403 (throttled like unlock), settings changed by another
-/// save → 409, busy → 429, an unexpected failure → 500. A successful save drops a labels import
-/// waiting for its confirm.
+/// proxy, D29) → 400, wrong passphrase → 403 (throttled like unlock), a save based on settings
+/// that are no longer in force — its revision missing or older, or another save replaced the
+/// captured config — → 409, busy → 429, an unexpected failure → 500. A successful save drops a
+/// labels import waiting for its confirm.
 ///
-/// **Not cancellable.** Validation runs before the KDF slot is taken, so the session is then
-/// checked again: if it no longer owns the captured DB, the stale save answers 401; if another
-/// save changed the captured config, it answers 409. Either refusal happens before stopping an
-/// engine or touching the vault or DB. Once those checks pass, the whole sequence —
+/// **Not cancellable.** The payload's revision is compared with the session's before
+/// validation (a missing or stale revision answers 409 whatever the payload holds), and
+/// validation runs before the KDF slot is taken, so the session is then checked again: if it
+/// no longer owns the captured DB, the stale save answers 401; if another save replaced the
+/// captured config, or the revision is not the session's current revision (settings read
+/// before an earlier save, or before a lost answer), it answers 409. Either refusal happens
+/// before stopping an engine or touching the vault or DB. Once those checks pass, the whole
+/// sequence —
 /// engine stop → passphrase check, vault write, purge → config swap, engine restart → import
 /// dropped — runs in a task of its own ([`ConfigSave::commit`], watched by [`supervise_save`]);
 /// this handler only awaits that task's answer. If the browser disconnects, axum drops this
@@ -352,8 +367,17 @@ pub(crate) async fn save_config(
     creds: Creds,
     Json(payload): Json<ConfigPayload>,
 ) -> Result<StatusCode, AppError> {
-    let (old, db) = session_full(&state, &creds).ok_or_else(AppError::locked)?;
+    let (old, db, current_revision) =
+        session_full_revision(&state, &creds).ok_or_else(AppError::locked)?;
     touch(&state);
+    let revision = payload.revision;
+    // A save from settings read before an earlier save is refused before validation too:
+    // validation merges a Lightning change with `old` (the config in force now), so a stale
+    // change could answer a misleading 400 (say, a missing macaroon after the node was
+    // removed elsewhere) instead of the 409 that makes the page reload.
+    if revision != Some(current_revision) {
+        return Err(AppError(StatusCode::CONFLICT, SETTINGS_CHANGED.into()));
+    }
     // Validation derives addresses: on the blocking pool, not a runtime worker (D44).
     let before = Arc::clone(&old);
     let (passphrase, config, forgotten) = off_runtime(move || {
@@ -367,8 +391,10 @@ pub(crate) async fn save_config(
     save_validation_paused(&state).await;
     let permit = kdf_permit(&state)?;
     // Validation yielded before the slot was taken: a Lock + new unlock may have replaced the
-    // session, or another save may have changed this session's config. Either way, this save's
-    // captured state is stale; refuse it before it can stop an engine or touch the vault or DB.
+    // session, another save may have changed this session's config, or a save that started
+    // together with this one may have replaced it (its revision and config both moved). Either
+    // way, this save's captured state is stale; refuse it before it can stop an engine or touch
+    // the vault or DB.
     {
         let session = locked(&state.unlocked);
         let Some(u) = session.as_ref() else {
@@ -377,7 +403,7 @@ pub(crate) async fn save_config(
         if !Arc::ptr_eq(&u.db, &db) {
             return Err(AppError::locked());
         }
-        if !Arc::ptr_eq(&u.config, &old) {
+        if !Arc::ptr_eq(&u.config, &old) || revision != Some(u.config_revision) {
             return Err(AppError(StatusCode::CONFLICT, SETTINGS_CHANGED.into()));
         }
     }
@@ -393,8 +419,10 @@ pub(crate) async fn save_config(
         .unwrap_or_else(|e| Err(AppError::internal(e)))
 }
 
-/// 409 body when another save changed the session's config while this one validated.
-const SETTINGS_CHANGED: &str = "settings changed meanwhile — reload";
+/// 409 body when the settings a save is based on are no longer in force: its revision is
+/// missing or older than the session's, or another save replaced the config during validation.
+/// The page compares a save's 409 with this exact text (`settings.js` `SETTINGS_CHANGED`).
+pub(crate) const SETTINGS_CHANGED: &str = "settings changed meanwhile — reload";
 
 /// 500 body when a config save failed in a way it can't account for (a panic): the session was
 /// locked, so the next unlock reads whatever the vault holds.

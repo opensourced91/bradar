@@ -26,7 +26,7 @@ fn a_wallet_source_is_checked_and_read_as_not_named_when_stored_bad() {
         config.wallets[0].origin_source.as_deref(),
         Some("exchange-a")
     );
-    let view = serde_json::to_value(ConfigView::from(&config)).unwrap();
+    let view = serde_json::to_value(ConfigView::from((&config, 0))).unwrap();
     assert_eq!(view["wallets"][0]["origin_source"], "exchange-a");
     assert!(view["wallets"][1].get("origin_source").is_none());
 
@@ -55,7 +55,7 @@ fn a_wallet_source_is_checked_and_read_as_not_named_when_stored_bad() {
     stored.wallets[0].origin = Some(labels::Origin::Kyc);
     stored.wallets[0].origin_source = Some("bad!".into());
     stored.check_connection().unwrap();
-    let view = serde_json::to_value(ConfigView::from(&stored)).unwrap();
+    let view = serde_json::to_value(ConfigView::from((&stored, 0))).unwrap();
     assert_eq!(view["wallets"][0]["origin"], "kyc");
     assert!(view["wallets"][0].get("origin_source").is_none());
 }
@@ -75,7 +75,7 @@ fn config_view_never_carries_the_db_key() {
     }]);
     let key = storage::db_key::DbKey::generate().unwrap();
     let contents = storage::vault::VaultContents::new(config, key.clone());
-    let json = serde_json::to_string(&ConfigView::from(&contents.config)).unwrap();
+    let json = serde_json::to_string(&ConfigView::from((&contents.config, 0))).unwrap();
     let toml = toml::to_string(&contents.config).unwrap();
     for text in [&json, &toml] {
         assert!(!text.contains(key.to_hex().as_str()), "{text}");
@@ -194,8 +194,9 @@ async fn config_save_restarts_the_engine_with_the_config_in_force() {
         dust_threshold_sats: 2_500,
         check_next_spends: true,
         lightning: None,
+        revision: None,
     };
-    let saved = save_config(
+    let saved = save_config_current(
         State(Arc::clone(&state)),
         jar.clone(),
         Json(payload(passphrase, 25)),
@@ -232,7 +233,7 @@ async fn config_save_restarts_the_engine_with_the_config_in_force() {
     assert_eq!(node.requests_of("blockchain.headers.subscribe"), 2); // a new engine caught up
     assert_eq!(node.clients(), 1); // the old connection is closed
 
-    let wrong = save_config(
+    let wrong = save_config_current(
         State(Arc::clone(&state)),
         jar.clone(),
         Json(payload("wrong passphrase!", 30)),
@@ -378,8 +379,9 @@ async fn marking_the_nodes_change_wallet_makes_its_coins_change() {
         dust_threshold_sats: cfg.dust_threshold_sats,
         check_next_spends: cfg.check_next_spends,
         lightning: None,
+        revision: None,
     };
-    let saved = save_config(State(Arc::clone(&state)), jar.clone(), Json(payload)).await;
+    let saved = save_config_current(State(Arc::clone(&state)), jar.clone(), Json(payload)).await;
     assert_eq!(status(saved), StatusCode::OK);
     let (_, db) = session_full(&state, &jar).unwrap();
     assert_eq!(
@@ -597,7 +599,7 @@ async fn a_config_save_completes_even_if_its_request_is_dropped() {
     let (state, jar, paths) = vault_session(&node, &dir).await;
     import_waiting(&state, &jar).await;
     let (reached, release) = arm_save_pause(&state);
-    let request = tokio::spawn(save_config(
+    let request = tokio::spawn(save_config_current(
         State(Arc::clone(&state)),
         jar.clone(),
         Json(taproot_only(&node, PASS)),
@@ -635,7 +637,7 @@ async fn a_failed_vault_write_keeps_the_config_the_vault_holds() {
     squatter.push(".tmp");
     std::fs::create_dir(&squatter).unwrap();
 
-    let failed = save_config(
+    let failed = save_config_current(
         State(Arc::clone(&state)),
         jar.clone(),
         Json(taproot_only(&node, PASS)),
@@ -659,7 +661,7 @@ async fn a_lock_during_a_config_save_stays_locked() {
     let dir = TempPath::dir("main_cfg_lock_during");
     let (state, jar, paths) = vault_session(&node, &dir).await;
     let (reached, release) = arm_save_pause(&state);
-    let request = tokio::spawn(save_config(
+    let request = tokio::spawn(save_config_current(
         State(Arc::clone(&state)),
         jar.clone(),
         Json(taproot_only(&node, PASS)),
@@ -695,7 +697,7 @@ async fn a_config_save_that_loses_its_session_changes_nothing() {
     let dir = TempPath::dir("main_cfg_new_unlock_during_validation");
     let (state, old_jar, paths) = vault_session(&node, &dir).await;
     let (reached, release) = arm_validation_pause(&state);
-    let request = tokio::spawn(save_config(
+    let request = tokio::spawn(save_config_current(
         State(Arc::clone(&state)),
         old_jar,
         Json(taproot_only(&node, PASS)),
@@ -752,7 +754,7 @@ async fn a_config_save_refuses_settings_changed_by_another_save() {
     let dir = TempPath::dir("main_cfg_second_save_changes_config");
     let (state, jar, paths) = vault_session(&node, &dir).await;
     let (reached, release) = arm_validation_pause(&state);
-    let first = tokio::spawn(save_config(
+    let first = tokio::spawn(save_config_current(
         State(Arc::clone(&state)),
         jar.clone(),
         Json(taproot_only(&node, PASS)),
@@ -762,7 +764,8 @@ async fn a_config_save_refuses_settings_changed_by_another_save() {
     // The second save keeps both wallets and completes while the first is paused.
     let mut second_payload = taproot_only(&node, PASS);
     second_payload.wallets = demo_config(node.proxy()).wallets;
-    let second = save_config(State(Arc::clone(&state)), jar.clone(), Json(second_payload)).await;
+    let second =
+        save_config_current(State(Arc::clone(&state)), jar.clone(), Json(second_payload)).await;
     assert_eq!(status(second), StatusCode::OK);
     let (second_config, second_db) = session_full(&state, &jar).unwrap();
     let second_ids = second_config.wallet_ids().unwrap();
@@ -817,7 +820,7 @@ async fn a_panic_during_a_config_save_locks_the_session() {
     let (state, jar, paths) = vault_session(&node, &dir).await;
     let (_reached, release) = arm_save_pause(&state);
     drop(release); // the pause panics instead of waiting
-    let failed = save_config(
+    let failed = save_config_current(
         State(Arc::clone(&state)),
         jar.clone(),
         Json(taproot_only(&node, PASS)),
@@ -840,4 +843,304 @@ async fn a_panic_during_a_config_save_locks_the_session() {
     assert_eq!(config.wallet_ids().unwrap(), vault_wallet_ids(&paths));
     lock_session(&state).await;
     wait_no_clients(&node).await;
+}
+
+/// The config fields a two-tab test watches and the stored tx, address and label counts.
+#[derive(Debug, PartialEq)]
+struct SessionCounts {
+    wallets: Vec<(String, Option<String>)>,
+    gap_limit: u32,
+    dust_threshold_sats: u64,
+    check_next_spends: bool,
+    auto_lock_minutes: u32,
+    txs: i64,
+    addresses: i64,
+    labels: i64,
+}
+
+/// Snapshot the config fields and stored history counts for a two-tab test.
+fn session_counts(state: &Arc<AppState>, jar: &Creds) -> SessionCounts {
+    let (c, db) = session_full(state, jar).unwrap();
+    let conn = locked(&db);
+    let n = |t: &str| -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    SessionCounts {
+        wallets: c
+            .wallets
+            .iter()
+            .map(|w| (w.name.clone(), w.origin_source.clone()))
+            .collect(),
+        gap_limit: c.gap_limit,
+        dust_threshold_sats: c.dust_threshold_sats,
+        check_next_spends: c.check_next_spends,
+        auto_lock_minutes: c.auto_lock_minutes,
+        txs: n("txs"),
+        addresses: n("addresses"),
+        labels: n("labels"),
+    }
+}
+
+/// Label a transaction, an address and a coin of the Segwit wallet (synced).
+async fn label_segwit_sample(state: &Arc<AppState>, jar: &Creds) {
+    let data = fake::demo_chain();
+    let seg = fake::segwit_descriptor();
+    let addr = fake::address(&seg, 0, 1).to_string();
+    let tx = data
+        .outpoint_paying(&fake::address(&seg, 0, 1))
+        .unwrap()
+        .txid
+        .to_string();
+    let change_tx = data.outpoint_paying(&fake::address(&seg, 1, 0)).unwrap();
+    put_label(state, jar, "tx", &tx, "Salary #kyc:exchange-a")
+        .await
+        .unwrap();
+    put_label(state, jar, "addr", &addr, "Employer")
+        .await
+        .unwrap();
+    put_label(state, jar, "output", &change_tx.to_string(), "Change")
+        .await
+        .unwrap();
+}
+
+/// `GET /api/config` as the page receives it.
+async fn config_json(state: &Arc<AppState>, jar: &Creds) -> Value {
+    let Json(view) = get_config(State(Arc::clone(state)), jar.clone())
+        .await
+        .ok()
+        .unwrap();
+    serde_json::to_value(&view).unwrap()
+}
+
+// A save is based on the settings the page read (`GET /api/config`): tab A reads its
+// settings, tab B adds a wallet and changes other settings, then tab A saves only its
+// auto-lock from the copy it read first. It must be refused with 409 and change nothing.
+#[tokio::test]
+async fn a_save_from_settings_read_before_another_save_changes_nothing() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let dir = TempPath::dir("main_cfg_two_tabs");
+    let (state, jar, paths) = vault_session(&node, &dir).await;
+    let both = config_json(&state, &jar).await;
+    // Start with Taproot only.
+    let start = json!({ "wallets": [both["wallets"][1].clone()] });
+    assert_eq!(
+        status(page_save(&state, &jar, &both, start).await),
+        StatusCode::OK
+    );
+    wait_view(&state, "live", |v| v.phase == "live").await;
+
+    let tab_a = config_json(&state, &jar).await;
+
+    // Tab B: adds Segwit as KYC from exchange-a, renames Taproot, changes gap, dust and next-spend.
+    let mut segwit = both["wallets"][0].clone();
+    segwit["origin"] = json!("kyc");
+    segwit["origin_source"] = json!("exchange-a");
+    let mut taproot = both["wallets"][1].clone();
+    taproot["name"] = json!("Renamed");
+    let change = json!({
+        "wallets": [taproot, segwit],
+        "gap_limit": 33,
+        "dust_threshold_sats": 2500,
+        "check_next_spends": false,
+    });
+    let tab_b = config_json(&state, &jar).await;
+    assert_eq!(
+        status(page_save(&state, &jar, &tab_b, change).await),
+        StatusCode::OK
+    );
+    wait_view(&state, "live", |v| v.phase == "live").await;
+    // ... and labels a transaction, an address and a coin of the new wallet.
+    label_segwit_sample(&state, &jar).await;
+
+    let before = session_counts(&state, &jar);
+    assert_eq!(before.labels, 3, "three labels exist before the stale save");
+    let vault_before = std::fs::read(&paths.vault).unwrap();
+
+    let answer = page_save(&state, &jar, &tab_a, json!({ "auto_lock_minutes": 30 })).await;
+    let code = status(answer);
+    let after = session_counts(&state, &jar);
+    eprintln!("tab A's save: {code}\nbefore: {before:?}\nafter:  {after:?}");
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(after, before);
+    assert_eq!(std::fs::read(&paths.vault).unwrap(), vault_before);
+
+    // Read again, the same save works.
+    let fresh = config_json(&state, &jar).await;
+    let code = status(page_save(&state, &jar, &fresh, json!({ "auto_lock_minutes": 30 })).await);
+    assert_eq!(code, StatusCode::OK);
+    let after_save = session_counts(&state, &jar);
+    assert_eq!(after_save.wallets, before.wallets, "wallets unchanged");
+    assert_eq!(
+        after_save.auto_lock_minutes, 30,
+        "the new auto-lock is saved"
+    );
+    assert_eq!(
+        [after_save.txs, after_save.addresses, after_save.labels],
+        [before.txs, before.addresses, before.labels],
+        "history, addresses and labels kept"
+    );
+    lock_session(&state).await;
+    wait_no_clients(&node).await;
+}
+
+// The same two-tab sequence saving the Wallets section: tab A read its settings before tab B
+// added Segwit and labeled it. Saving tab A's old wallets list (Taproot renamed) must be
+// refused instead of removing Segwit and purging its history and labels.
+#[tokio::test]
+async fn a_wallets_save_from_settings_read_before_another_save_removes_nothing() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let dir = TempPath::dir("main_cfg_two_tabs_wallets");
+    let (state, jar, paths) = vault_session(&node, &dir).await;
+    let both = config_json(&state, &jar).await;
+    let start = json!({ "wallets": [both["wallets"][1].clone()] });
+    assert_eq!(
+        status(page_save(&state, &jar, &both, start).await),
+        StatusCode::OK
+    );
+    wait_view(&state, "live", |v| v.phase == "live").await;
+    let tab_a = config_json(&state, &jar).await;
+
+    // Tab B adds Segwit (KYC, exchange-a) from its own read, then it syncs and gets labels.
+    let tab_b = config_json(&state, &jar).await;
+    let mut segwit = both["wallets"][0].clone();
+    segwit["origin"] = json!("kyc");
+    segwit["origin_source"] = json!("exchange-a");
+    let change = json!({ "wallets": [tab_b["wallets"][0].clone(), segwit] });
+    assert_eq!(
+        status(page_save(&state, &jar, &tab_b, change).await),
+        StatusCode::OK
+    );
+    wait_view(&state, "live", |v| v.phase == "live").await;
+    label_segwit_sample(&state, &jar).await;
+
+    let before = session_counts(&state, &jar);
+    assert_eq!(before.labels, 3, "three labels exist before the stale save");
+    let vault_before = std::fs::read(&paths.vault).unwrap();
+
+    // Tab A saves its Wallets section from the old copy: Taproot renamed, Segwit absent.
+    let mut tap = tab_a["wallets"][0].clone();
+    tap["name"] = json!("Renamed from A");
+    let answer = page_save(&state, &jar, &tab_a, json!({ "wallets": [tap] })).await;
+    let code = status(answer);
+    let after = session_counts(&state, &jar);
+    eprintln!("tab A's wallets save: {code}\nbefore: {before:?}\nafter:  {after:?}");
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(after, before);
+    assert_eq!(std::fs::read(&paths.vault).unwrap(), vault_before);
+
+    // Read again, saving the wallets works and keeps the new wallet and its labels.
+    let fresh = config_json(&state, &jar).await;
+    let mut fresh_wallets = fresh["wallets"].clone();
+    fresh_wallets[0]["name"] = json!("Renamed");
+    let code = status(page_save(&state, &jar, &fresh, json!({ "wallets": fresh_wallets })).await);
+    assert_eq!(code, StatusCode::OK);
+    let after_save = session_counts(&state, &jar);
+    assert_eq!(
+        after_save.wallets,
+        vec![
+            ("Renamed".to_string(), None),
+            ("Segwit".to_string(), Some("exchange-a".to_string())),
+        ]
+    );
+    assert_eq!(
+        [after_save.txs, after_save.addresses, after_save.labels],
+        [before.txs, before.addresses, before.labels],
+        "history, addresses and labels kept"
+    );
+    lock_session(&state).await;
+    wait_no_clients(&node).await;
+}
+
+// A page saves section after section: after each save it reads the config again (with the new
+// revision) and the next save succeeds; a save from the first read is refused.
+#[tokio::test]
+async fn saving_section_after_section_in_one_tab_works() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let dir = TempPath::dir("main_cfg_two_saves_one_tab");
+    let (state, jar, _paths) = vault_session(&node, &dir).await;
+    let first = config_json(&state, &jar).await;
+    assert_eq!(
+        first["revision"].as_u64(),
+        Some(0),
+        "a new session starts at 0"
+    );
+    let code = status(page_save(&state, &jar, &first, json!({ "auto_lock_minutes": 30 })).await);
+    assert_eq!(code, StatusCode::OK);
+    let second = config_json(&state, &jar).await;
+    assert_eq!(
+        second["revision"].as_u64(),
+        Some(1),
+        "a save puts a new revision in force"
+    );
+    let code = status(
+        page_save(
+            &state,
+            &jar,
+            &second,
+            json!({ "dust_threshold_sats": 2500, "check_next_spends": false }),
+        )
+        .await,
+    );
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(
+        config_json(&state, &jar).await["revision"].as_u64(),
+        Some(2)
+    );
+    let (config, _) = session_full(&state, &jar).unwrap();
+    assert_eq!(
+        (
+            config.auto_lock_minutes,
+            config.dust_threshold_sats,
+            config.check_next_spends
+        ),
+        (30, 2500, false),
+        "both sections' changes are in force"
+    );
+    // The first read is stale now: a save from it is refused and changes nothing.
+    let code = status(page_save(&state, &jar, &first, json!({ "gap_limit": 40 })).await);
+    assert_eq!(code, StatusCode::CONFLICT);
+    let (config, _) = session_full(&state, &jar).unwrap();
+    assert_eq!(config.gap_limit, 20);
+    lock_session(&state).await;
+    wait_no_clients(&node).await;
+}
+
+// A save without the config revision — a client that never read it, or a dropped field — is
+// refused with the existing 409 and leaves the config and vault unchanged.
+#[tokio::test]
+async fn a_config_save_without_a_revision_changes_nothing() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let dir = TempPath::dir("main_cfg_missing_revision");
+    let (state, jar, paths) = vault_session(&node, &dir).await;
+    let loaded = config_json(&state, &jar).await;
+    assert_eq!(loaded["revision"].as_u64(), Some(0));
+    let before = session_counts(&state, &jar);
+    let vault_before = std::fs::read(&paths.vault).unwrap();
+
+    let mut missing = loaded.clone();
+    missing.as_object_mut().unwrap().remove("revision");
+    assert_eq!(
+        status(page_save(&state, &jar, &missing, json!({ "auto_lock_minutes": 30 })).await),
+        StatusCode::CONFLICT
+    );
+    let mut null_rev = loaded.clone();
+    null_rev["revision"] = json!(null);
+    assert_eq!(
+        status(page_save(&state, &jar, &null_rev, json!({ "auto_lock_minutes": 30 })).await),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(session_counts(&state, &jar), before);
+    assert_eq!(std::fs::read(&paths.vault).unwrap(), vault_before);
+    lock_session(&state).await;
+    wait_no_clients(&node).await;
+}
+
+// The page tells a stale save (409) from another 409 (an old vault) by the server's exact text.
+#[test]
+fn the_page_knows_the_settings_changed_409_text() {
+    assert!(
+        APP_JS.contains(&format!("const SETTINGS_CHANGED = \"{SETTINGS_CHANGED}\";")),
+        "app.js SETTINGS_CHANGED must equal routes/config.rs SETTINGS_CHANGED"
+    );
 }

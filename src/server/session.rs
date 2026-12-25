@@ -181,12 +181,17 @@ pub(super) fn suspend_lightning(state: &AppState, db: &Arc<Mutex<Connection>>) {
 }
 
 /// Put `config` in force and start an engine for it — if this DB's session is still unlocked
-/// (a Lock may have happened meanwhile: then nothing starts). The Lightning task follows the
-/// config too (restarted when its section changed).
+/// (a Lock may have happened meanwhile: then nothing starts). Putting a different config in
+/// force raises the session's revision so a save based on older settings is refused; a failed
+/// save puts the same config back, keeping the revision. The Lightning task follows the config
+/// too (restarted when its section changed).
 pub(super) fn restart_engine(state: &AppState, db: &Arc<Mutex<Connection>>, config: Arc<Config>) {
     if let Some(u) = locked(&state.unlocked).as_mut()
         && Arc::ptr_eq(&u.db, db)
     {
+        if !Arc::ptr_eq(&u.config, &config) {
+            u.config_revision += 1;
+        }
         u.config = Arc::clone(&config);
         // D45: restarted only if the node's settings (or the Tor proxy) changed.
         u.lightning.apply(&config);

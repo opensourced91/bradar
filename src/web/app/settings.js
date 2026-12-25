@@ -224,13 +224,14 @@
     return out;
   }
 
-  // The body for POST /config (pure): the server's current config with only `section`'s
-  // fields changed — so saving one section never touches another. `lightning` is sent only by
-  // its own section (absent = the server keeps the node, its credential and certificate: the page
-  // never has them to send back).
+  // The body for POST /config (pure): the server config `server` the values were read from,
+  // with only `section`'s fields changed — so saving one section never touches another.
+  // `lightning` is sent only by its own section (absent = the server keeps the node, its
+  // credential and certificate: the page never has them to send back).
   function sectionPayload(server, section, values, passphrase) {
     const body = {
       passphrase,
+      revision: server.revision, // the settings this save starts from: an older revision is refused
       wallets: (server.wallets || []).map(savedWallet),
       tor_proxy: server.tor_proxy,
       electrum_onion: server.electrum_onion,
@@ -256,8 +257,8 @@
     return body;
   }
 
-  // Collect a section's fields from the form.
-  function sectionValues(section) {
+  // Collect a section's fields from the form; `server` is the config they are read against.
+  function sectionValues(section, server = S.cfg.server) {
     if (section === "wallets") {
       syncDraft();
       // A wallet's markers stay while it is the same wallet (its id); a new descriptor drops them.
@@ -279,7 +280,7 @@
       // that switches away from one names the kind.
       const kind = S.ln.formKind;
       const ln = { onion: $("ln-onion").value.trim(), port: Number($("ln-port").value || (kind === "cln" ? 3010 : 8080)) };
-      if (kind === "cln" || S.cfg.server?.lightning?.kind === "cln") ln.kind = kind;
+      if (kind === "cln" || server?.lightning?.kind === "cln") ln.kind = kind;
       if (kind === "cln") {
         const rune = $("ln-rune").value.trim();
         if (rune) ln.rune = rune;
@@ -382,9 +383,9 @@
   }
 
   // What a section's save will change, in one sentence (pure over the values).
-  function askText(section, values, server) {
+  function askText(section, values, server, draft) {
     if (section === "wallets") {
-      const ch = walletChanges(server, S.cfg.draft);
+      const ch = walletChanges(server, draft);
       return ch.length ? `Save ${plural(ch.length, "change", "changes")} to your wallets: ${ch.join(", ")}.` : "Save your wallets as they are.";
     }
     if (section === "lnacc") return `Save ${plural(values.changes, "change", "changes")} to your wallets: the node's wallets you ticked.`;
@@ -393,9 +394,9 @@
     }
     if (section === "lightning") {
       const ln = values.lightning;
-      const kind = ln.kind || S.cfg.server?.lightning?.kind || "lnd";
+      const kind = ln.kind || server?.lightning?.kind || "lnd";
       if (ln.remove) {
-        return `Remove your Lightning node from this app? Its address, ${lnCredential(lnKind(S.cfg.server?.lightning))} and certificate are deleted from the vault; nothing changes on your node.`;
+        return `Remove your Lightning node from this app? Its address, ${lnCredential(lnKind(server?.lightning))} and certificate are deleted from the vault; nothing changes on your node.`;
       }
       const cred = kind === "cln" ? (ln.rune ? ", a new rune" : "") : (ln.macaroon ? ", a new macaroon" : "");
       return `Save your Lightning node: ${shortOnion(ln.onion)}:${ln.port}${cred}${ln.cert ? ", a pinned certificate" : ""}.`;
@@ -416,13 +417,18 @@
     showSaved(section, "");
     closeAsk();
     if (!S.cfg.server) { err.textContent = "Settings are still loading."; return; }
-    const values = preset || sectionValues(section);
+    // The settings the values are read from, captured before any await: the request is built
+    // from this copy, so a reload while the confirm is open cannot pair old values with the
+    // new revision.
+    const server = S.cfg.server;
+    const draft = S.cfg.draft;
+    const values = preset || sectionValues(section, server);
     if (section === "lightning" && !values.lightning.remove) {
       const ln = values.lightning;
-      const kind = ln.kind || S.cfg.server?.lightning?.kind || "lnd";
-      const storedKind = S.cfg.server.lightning?.kind || "lnd";
+      const kind = ln.kind || server?.lightning?.kind || "lnd";
+      const storedKind = server.lightning?.kind || "lnd";
       if (!ln.onion) { err.textContent = "Enter your node's onion address."; $("ln-onion").focus(); return; }
-      const needsCredential = !S.cfg.server.lightning || storedKind !== kind;
+      const needsCredential = !server.lightning || storedKind !== kind;
       if (needsCredential && kind === "cln" && !ln.rune) {
         err.textContent = "Add the rune (the string `lightning-cli createrune` prints).";
         $("ln-rune").focus(); return;
@@ -440,7 +446,7 @@
       // A KYC wallet's optional source name follows the label editor's rule; a refused name
       // stays in its field with the reason and keeps the save closed (D67 §1, §6).
       syncDraft();
-      for (const [i, w] of S.cfg.draft.entries()) {
+      for (const [i, w] of draft.entries()) {
         if (walletOrigin(w.origin) !== "kyc") continue;
         const why = walletSourceError(w.origin_source);
         if (why) {
@@ -455,24 +461,59 @@
       // The server forgets these only after checking the passphrase; say so first — about the
       // wallets the server would really forget, by their ids.
       let unresolved;
-      try { unresolved = await resolveIds(S.cfg.draft); } catch (e) { unresolved = `Couldn't reach the app: ${e.message}`; }
+      try { unresolved = await resolveIds(draft); } catch (e) { unresolved = `Couldn't reach the app: ${e.message}`; }
       if (unresolved) { err.textContent = unresolved === "locked" ? "" : unresolved; return; }
-      forgetting = walletsToForget(S.cfg.server, S.cfg.draft);
+      forgetting = walletsToForget(server, draft);
       if (forgetting.length) okLabel = "Delete history, labels & save";
     }
-    openAsk(key, section, askText(section, values, S.cfg.server), pass => postSection(section, values, pass), okLabel);
+    openAsk(key, section, askText(section, values, server, draft), pass => postSection(server, section, values, pass, key), okLabel);
     if (forgetting.length) showForget(forgetting);
   }
 
+  // The server's 409 text when a save is based on settings no longer in force (routes/config.rs
+  // SETTINGS_CHANGED; a Rust test keeps the two equal). Another 409 (an old vault) has its own text.
+  const SETTINGS_CHANGED = "settings changed meanwhile — reload";
+  // What the user reads after that 409: only what the page knows — the settings changed after
+  // it read them (another tab, or an earlier save whose answer was lost), this request changed
+  // nothing, and the reloaded forms replaced the typing.
+  const STALE_SAVE = "Your settings changed after this page read them (in another tab, or by an earlier save whose answer was lost). This save changed nothing: nothing was saved by this request. The page now shows the current settings; anything typed in the forms may have been lost. Make your change again.";
+  // The same when reloading the settings failed: they are not shown yet.
+  const STALE_SAVE_OFFLINE = "Your settings changed after this page read them (in another tab, or by an earlier save whose answer was lost). This save changed nothing: nothing was saved by this request. Reload the page to see the current settings; anything typed in the forms may have been lost.";
+
+  // Where a save's 409 message goes: the section's own error line, unless the reloaded settings
+  // hide the part holding it (the Lightning form once a node is configured, the node's wallet
+  // box once it is gone, the connection form behind its summary, a section card not shown), then
+  // the line at the top of Settings.
+  function saveErrorTarget(section, key) {
+    const card = { wallets: "set-wallets", connection: "set-node", security: "set-security",
+                   privacy: "set-privacy", lightning: "set-node", lnacc: "set-wallets" }[section];
+    const hidden = (card && $(card).hidden) ||
+      (section === "lightning" && $("ln-form").hidden) ||
+      (section === "lnacc" && ($("ln-acc-box").hidden || $("ln-acc-save-box").hidden)) ||
+      (section === "connection" && $("c-form").hidden);
+    return key === "lnrm" || hidden ? "cfg-load-error" : SECTION_IDS[section].error;
+  }
+
   // The request of a save (today's: the same endpoint and payload). "" when saved, else the
-  // error to show in the ask.
-  async function postSection(section, values, passphrase) {
+  // error to show in the ask. `server` is the config snapshot the values were read from.
+  async function postSection(server, section, values, passphrase, key = SECTION_IDS[section].ask) {
     const r = await api("/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(sectionPayload(S.cfg.server, section, values, passphrase)),
+      body: JSON.stringify(sectionPayload(server, section, values, passphrase)),
     });
     if (r.status === 401) { closeAsk(); goHome(); return ""; }
+    if (r.status === 409) {
+      const text = await r.text();
+      // The settings this save was based on are no longer in force (another save, another tab
+      // or a lost answer): close the confirm so its old values can never be sent again, load
+      // the current settings, and say so where it is visible. Never resend the save.
+      closeAsk();
+      await loadConfig();
+      showError(saveErrorTarget(section, key), text !== SETTINGS_CHANGED ? (text || "Error (409).")
+        : S.stale.cfg ? STALE_SAVE_OFFLINE : STALE_SAVE);
+      return "";
+    }
     // 400: invalid descriptor, onion, proxy, gap limit… — the server's text says which.
     if (r.status !== 200) return (await failure(r, "Wrong passphrase.")).message;
     closeAsk();

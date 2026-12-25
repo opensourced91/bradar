@@ -34,9 +34,9 @@ job or a task that fails answers **500** with the error's text (`server/blocking
 | POST | `/setup` | Origin · KDF | JSON config + passphrase (256 KiB) | 200 `{key}` + cookie | 400 · 409 vault exists (before parsing) or orphan `history.db` · 413 · 429 · 500 | yes |
 | POST | `/unlock` | Origin · KDF | form `passphrase` (sent by `fetch`, 16 KiB) | 200 `{key}` + cookie | 401 (after 1 s) · 409 · 429 · 500 | yes |
 | POST | `/logout` | Origin · session (checked in the handler) | — | 303 → `/` | (no session: 303 → `/`, nothing changes) | — |
-| GET | `/api/config` | session | — | 200 config + per wallet `id`, `kind`, `multisig`, `first_address` | 401 | — |
+| GET | `/api/config` | session | — | 200 config + per wallet `id`, `kind`, `multisig`, `first_address` + `revision` | 401 | — |
 | POST | `/api/wallet-id` | Origin · session | JSON `{descriptor}` (16 KiB) | 200 `{id}` | 400 not a descriptor · 401 · 413 | — |
-| POST | `/config` | Origin · session · passphrase · KDF | JSON config + passphrase (256 KiB) | 200 | 400 · 401 · 403 (after 1 s) · 409 old-format vault or settings changed meanwhile · 413 · 429 · 500 | yes |
+| POST | `/config` | Origin · session · passphrase · KDF | JSON config + passphrase + `revision` (256 KiB) | 200 | 400 · 401 · 403 (after 1 s) · 409 old-format vault or settings changed meanwhile (stale/missing revision or another save) · 413 · 429 · 500 | yes |
 | POST | `/passphrase` | Origin · session · current passphrase · KDF | JSON `{current, new}` (16 KiB) | 200 | 400 · 401 · 403 (after 1 s) · 409 old-format vault · 413 · 429 · 500 | yes |
 | POST | `/rescan` | Origin · session | — | 202 | 401 · 409 | yes |
 | GET | `/api/live` | session | — | 200 `LiveView` | 401 | never |
@@ -89,13 +89,13 @@ Refresh](sync.md#the-retired-refresh-d30)). Every error body is plain text the p
 | `GET /api/privacy/history?coin=<txid>:<vout>` | session | One coin's history (D42), held or spent: its steps back through your transactions — see [A coin's history](privacy.md#a-coins-history-privacyprovenancers-d42). Strict reference (400), not yours or unknown (404). Read-only, no network request. |
 | `GET /api/privacy/sources?coin=<txid>:<vout>` | session | The KYC sources linked to one coin and the reason for each (D67 §3): `{sources: [{source, nearest, how, links}]}` — for each source linked to the coin, the nearest coin it directly knows, how it knows it (`paid_you` · `deposit` · `deposit_change` · `wallet_default`) and the links from the opened coin to it — see [Coin privacy](privacy.md#coin-privacy-privacy-d40). Strict reference (400), not yours or unknown (404). Read-only, no network request. |
 | `GET /api/labels` · `POST /api/labels` · `GET /api/labels/coins` · `GET /api/labels/forget-preview` · `POST /api/labels/export` · `POST /api/labels/import` · `…/import/confirm` · `…/import/cancel` | session; POSTs Origin; body limits | The labels (D34) — see [Labels](page.md#labels-d34). |
-| `GET /api/config` | session | The decrypted config plus, per wallet, its `id` (D21), `kind` (the type label from the parsed descriptor, `config::wallet_kind`), `multisig` and `first_address` (index 0 of its first chain: a change wallet's is a change address) — display only; `origin` / `origin_source` (D40, D67 §1, §6; a bad stored name is omitted or lower-cased) and `source` / `chain` come with the wallet (D49), the vault format is unchanged (D32) — and `dust_threshold_sats` (D37). The DB key is never part of it. `lightning` (D45, D62): `null`, or `{ kind, onion, port, calls, missing, cert_pinned }` with `kind` `lnd` \| `cln` and `calls` / `missing` in the kind's own names — for Core Lightning `missing` includes `"unavailable on Core Lightning"` (the on-chain wallet, D62 §7); **never the credential (macaroon or rune) or the certificate**. |
+| `GET /api/config` | session | The decrypted config plus, per wallet, its `id` (D21), `kind` (the type label from the parsed descriptor, `config::wallet_kind`), `multisig` and `first_address` (index 0 of its first chain: a change wallet's is a change address) — display only; `origin` / `origin_source` (D40, D67 §1, §6; a bad stored name is omitted or lower-cased) and `source` / `chain` come with the wallet (D49), the vault format is unchanged (D32) — and `dust_threshold_sats` (D37). `revision` is the session's config revision, in memory only: a save sends it back and a missing or older one is refused (**409**). The DB key is never part of it. `lightning` (D45, D62): `null`, or `{ kind, onion, port, calls, missing, cert_pinned }` with `kind` `lnd` \| `cln` and `calls` / `missing` in the kind's own names — for Core Lightning `missing` includes `"unavailable on Core Lightning"` (the on-chain wallet, D62 §7); **never the credential (macaroon or rune) or the certificate**. |
 | `GET /api/lightning/accounts` | session; one at a time (`AppState::ln_accounts`, 429) | Reads your node's on-chain wallet accounts **now** (`WalletKit.ListAccounts` over Tor — only on Settings' button for LND; the Core Lightning section hides the button and shows the reason, D48) and answers `{ missing: null \| "/walletrpc.WalletKit/ListAccounts" \| "unavailable on Core Lightning", proposal: { accounts: [{name, kind, path, receive, change, watch_only, skipped, wallets: [{name, descriptor, id, chains, watched_by, source, chain, mark: [{id, source, chain}]}], gap: [{chain, derived, needed}]}], gap_limit, gap_needed } }`. A credential without the call (for Core Lightning the on-chain wallet is unavailable, D62 §7: `missing` is `"unavailable on Core Lightning"`): `missing`, nothing sent. **Changes nothing** — the page saves the ticked wallets through `POST /config`. **404** no node; **502** the node's reason. The operation task owns the permit until the node read and proposal finish, including when the browser disconnects. See [Watching the node's wallet](lightning.md#watching-the-nodes-wallet-d48). |
 | `GET /api/lightning` | session | The Lightning snapshot (D45), from memory: `{ kind: lnd\|cln, state: not_configured\|connecting\|connected\|syncing\|offline\|refused, error, retry_at, last_contact, node, balance, channels, pending, closed, history: {payments, invoices, loading, capped} \| null, latest: [≤ 3 movements] (D46), unavailable: [{feature, reason}], version }`; `node.announced` = the node's announced addresses **counted by kind** `{onion, ipv4, ipv6, other}` (never the addresses), channels' `taproot`, pending channels' `private` / `taproot`, closed channels' `private` when the node says it (D50, D62), `approximate` on locked money (D62) and `state` when the kind is `unknown` (D62) — the page reads a `null` `closed[].close_height` as *block unknown*; with a node, `privacy_findings` = how many node findings the Privacy tab shows (a few indexed queries; a failure leaves it out). No credential (macaroon or rune), certificate or onion. The page reads it at start and on `event: lightning`. Never counts as activity. |
 | `POST /api/wallet-id` (JSON `{descriptor}`) | Origin; session | The wallet id (D21: the canonical descriptor's checksum, `config::wallet_id`) the descriptor — trimmed — would have: exactly what a config save compares in `ownership::forgotten_ids`. Settings asks it for every descriptor whose text changed before it warns that a save deletes a wallet's history, so an equivalent re-typing (`84'` → `84h`, a `#checksum` added) is the same wallet, as on the server. A POST so the descriptor (it carries the xpub) never sits in a URL. **400** with the parse error (`not a valid descriptor: …`) or for a malformed body, **413** past 16 KiB. Read-only; not activity. |
 | `GET /api/receive?wallet=<id>&index=<n>` | session | The Receive view's address (D32): `{ wallet, index, address, uri: "bitcoin:<address>", max_index, label }` (`label`: yours for that address, D34) — the **lowest unused** receive (chain 0) address: not in `addresses`, not (while Live) a pending coin's index or a pending tx's owned output. With `index`, the first unused one **at or after** it (the page's *Next address*; the server keeps no state). Never past `max_index` = last used receive index + `gap_limit` (`gap_limit − 1` when none is used; never above 99 999) → **409** with the reason. Your node's wallet → **409** *take its addresses from your node* (it only sees payments to addresses it derived itself); a wallet that is only a change chain → **409** (D49). **400**: no or unknown wallet, `index` not plain digits ≤ 100 000, a duplicate parameter. Derivation + DB read on the blocking pool. Read-only. |
 | `GET /api/receive/qr?wallet=<id>&index=<n>` | session | The same pick, as an SVG QR code (`Content-Type: image/svg+xml`, `no-store`) of `BITCOIN:<UPPERCASE ADDRESS>` (bech32 is case-insensitive; upper case lets QR use its denser alphanumeric mode) — base58 addresses keep `bitcoin:<address>`. Rendered by the `qrcode` crate; it only ever encodes an address the server derived. Header-only like every gated route: the page fetches it through `api()` and shows the SVG from an object URL (`img-src blob:`, D51) — an `<img src>` to it would send the cookie alone and get a 401. Same errors as above. |
-| `POST /config` (JSON, ≤ 256 KiB) | Origin; session **and** passphrase; KDF slot | Validates on the blocking pool (**400**, incl. D29's onion/proxy rules, D67's wallet source name and the 50-wallet / 4,096-byte caps), takes the KDF slot (**429** if busy), then re-checks the session and captured config (**401** if the session changed, **409** if another save changed settings; nothing changed in either case). Then, in order, in a task of its own that a dropped request can't cancel ([the config save](#the-config-save-post-config)): **stop the engine** (so no engine write and no rescan — which needs a running engine — can touch the purge) → re-verify the passphrase (**403** if wrong, throttled 1 s) → re-encrypt the vault (same DB key, taken from that decryption) → forget the removed wallets in the DB — history **and labels**, D34 — (D44: only after the vault write; a purge that fails then is logged, and the next unlock's `reconcile` finishes it) → swap the in-memory config → **restart the engine** with the config in force (the one the vault holds: the new one; the old one if the vault write failed) → on success, drop the labels import waiting for its confirm (`drop_pending_import`). The KDF slot is held throughout, which also keeps an import confirm out (it takes the slot too). **409** if the vault on disk is in an old format (`OLD_VAULT_MSG`) or another save changed settings during validation; **500** if the vault can't be written, and with the session locked if the sequence fails unexpectedly (a panic). Counts as activity. |
+| `POST /config` (JSON, ≤ 256 KiB) | Origin; session **and** passphrase; KDF slot | Compares the payload's revision with the session's (**409** if missing or stale, before validation, whatever the payload holds), validates on the blocking pool (**400**, incl. D29's onion/proxy rules, D67's wallet source name and the 50-wallet / 4,096-byte caps), takes the KDF slot (**429** if busy), then re-checks the session, captured config and revision (**401** if the session changed; **409** if the payload's revision is not the session's current revision, or the captured config was replaced while validating; nothing changed in either case). Then, in order, in a task of its own that a dropped request can't cancel ([the config save](#the-config-save-post-config)): **stop the engine** (so no engine write and no rescan — which needs a running engine — can touch the purge) → re-verify the passphrase (**403** if wrong, throttled 1 s) → re-encrypt the vault (same DB key, taken from that decryption) → forget the removed wallets in the DB — history **and labels**, D34 — (D44: only after the vault write; a purge that fails then is logged, and the next unlock's `reconcile` finishes it) → swap the in-memory config → **restart the engine** with the config in force (the one the vault holds: the new one; the old one if the vault write failed) → on success, drop the labels import waiting for its confirm (`drop_pending_import`). The KDF slot is held throughout, which also keeps an import confirm out (it takes the slot too). **409** if the vault on disk is in an old format (`OLD_VAULT_MSG`), the revision is missing or stale (settings read before an earlier save, possibly in another tab, or before a lost answer), or another save replaced the config during validation; **500** if the vault can't be written, and with the session locked if the sequence fails unexpectedly (a panic). Counts as activity. |
 | `POST /passphrase` (JSON `{current, new}`) | Origin; session **and** current passphrase; KDF slot | Decrypts the vault with `current` (**403** if wrong, throttled 1 s; **409** if the vault on disk is in an old format, `OLD_VAULT_MSG`, as at unlock) → checks `new` (**400** if < 12 chars) → re-encrypts the *same* contents (config + DB key) under `new`, atomically, at the pinned work factor (**500** `could not save the vault` if that write fails). The DB and the session are untouched. **429** if busy. |
 
 </details>
@@ -164,6 +164,7 @@ Setup/unlock fill it with:
 | `alive` | A `watch::Sender<()>` that is never sent on: it is **dropped** with the session, which closes every receiver at once — the end of the session's event streams (D30). First field, so it drops first. |
 | `streams` | The count of this session's open event streams (≤ 4). |
 | `config` | The decrypted `Config`, behind an `Arc`. |
+| `config_revision` | A counter raised whenever `restart_engine` puts a different config in force (a failed save puts the same `Arc` back, keeping it). Returned by `GET /api/config` and sent back by a save; in memory only. |
 | `db` | The open, keyed `rusqlite::Connection`, behind `Arc<Mutex<…>>`. |
 | `token` | A fresh 32-byte random token, hex — the cookie. |
 | `page_key` | A second fresh 32-byte random secret, hex — the page key (D44). |
@@ -210,8 +211,8 @@ sequenceDiagram
   participant S as supervise_save (task)
   participant C as ConfigSave::commit (task)
   participant B as blocking pool
-  H->>H: session (401, before the body), validate + forgotten ids (blocking pool, 400)
-  H->>H: KDF permit (429), then same DB and config? session 401 / changed settings 409, nothing changed
+  H->>H: session (401, before the body), revision check (409), validate + forgotten ids (blocking pool, 400)
+  H->>H: KDF permit (429), then same DB, config and revision? session 401 / changed settings 409, nothing changed
   H->>S: tokio::spawn — the permit moves in
   S->>C: tokio::spawn
   C->>C: take this session DB's engine and stop it
@@ -252,17 +253,29 @@ sequenceDiagram
 - **Unknown outcome → locked.** A panic in the sequence (in the blocking work or after it)
   means nobody knows how far it got: the session is locked (`lock_session_of`), and the next
   unlock reads the vault.
+- **Settings a save is based on (revision).** The session keeps a config revision in memory,
+  starting at 0 on unlock and raised by `restart_engine` whenever it puts a different config in
+  force (a failed save puts the same `Arc` back, keeping the revision); it is never in the vault or
+  the database. `GET /api/config` returns it as `revision`, and each section's save sends it back
+  in `ConfigPayload::revision`. `save_config` compares it with the session's revision when the
+  request starts (a missing or stale revision answers **409** before validation, whatever the
+  payload holds) and again with the captured config under the lock after the KDF slot. A new
+  session starts at 0 and a page from an earlier session still gets **401** from the page key
+  check. Setup shares `ConfigPayload` and has no revision.
 - **Session replacement while validating or saving.** A Lock + new unlock may replace the session
   during validation, before the save owns the KDF slot. Another save may also change this session's
-  config while this save validates. Immediately after acquiring the slot, the save checks both the
-  active session's DB and its captured config (`Arc::ptr_eq`): a different session answers **401**;
-  settings changed meanwhile answer **409** (*settings changed meanwhile — reload*). Either refusal
-  changes nothing — no engine stop, vault write or purge. Engine removal is scoped to that DB as
-  well. Once the commit holds the slot, no other unlock or setup can replace the session and no
-  second save can change its config. Lock, logout and auto-lock may still take it away mid-save
-  (the save already took its own engine out and stops it itself). Every later step checks the
-  session is still this save's DB, so nothing is restarted for a locked session; the vault write
-  lands and is what the next unlock reads.
+  config while this save validates, or the save may be based on settings that have changed since
+  it read them (its revision missing or older — read before an earlier save, possibly in another
+  tab, or before a save whose answer was lost). Immediately after acquiring the slot, the save
+  checks the active session's DB, its captured config (`Arc::ptr_eq`) and the payload's revision
+  against the session's revision: a different session answers **401**; settings changed meanwhile
+  answer **409** (*settings changed meanwhile — reload*). Either refusal changes nothing — no
+  engine stop, vault write or purge. Engine removal is scoped to that DB as well. Once the commit
+  holds the slot, no other unlock or setup can replace the session and no second save can change
+  its config. Lock, logout and auto-lock may still take it away mid-save (the save already took its
+  own engine out and stops it itself). Every later step checks the session is still this save's DB,
+  so nothing is restarted for a locked session; the vault write lands and is what the next unlock
+  reads.
 
 ### Idle auto-lock (D28)
 
@@ -284,9 +297,12 @@ sequenceDiagram
 Errors map to `AppError(StatusCode, String)`; the common three have constructors —
 `AppError::locked()` (401 `locked`), `::bad(msg)` (400) and `::internal(e)` (500, the error's
 text). The frontend renders the message text with
-`textContent` (never `innerHTML`), with its own wording for 403/429 (a 409 shows the server's
-text). A 401 on a data route (or on `/api/live` after the event stream failed) makes the page
-forget its page key and navigate to `/`.
+`textContent` (never `innerHTML`), with its own wording for 403/429; a 409 on any other route
+(a passphrase change, for example) shows the server's text. A 409 on a save closes the confirm
+and reloads the settings: when its body is `SETTINGS_CHANGED` it shows the page's own message,
+any other 409 (such as an old-format vault) the server's text. A 401 on a data route
+(or on `/api/live` after the event stream failed) makes the page forget its page key and
+navigate to `/`.
 
 **Two kinds of 403.** Inside a session a wrong passphrase is a 403 (a 401 would mean "locked"),
 and so is a request the guards refuse. The page tells them apart by the body: the Origin

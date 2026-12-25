@@ -587,7 +587,7 @@ KEY=$(jq -r .key "$SCRATCH/unlock.out")
 CONFIG=$(get "/api/config")
 # The page's Lightning save: the rest of the config as it is, the node with its macaroon (hex).
 post /config "$(printf "%s" "$CONFIG" | jq --arg p "$PASS" --arg mac "$MAC" --arg onion "$ONION" \
-  '{passphrase:$p, wallets:[.wallets[] | {name, descriptor, origin, source, chain}], tor_proxy, electrum_onion,
+  '{passphrase:$p, revision, wallets:[.wallets[] | {name, descriptor, origin, source, chain}], tor_proxy, electrum_onion,
     electrum_port, gap_limit, auto_lock_minutes, dust_threshold_sats, check_next_spends,
     lightning:{onion:$onion, port:8080, macaroon:$mac}}')" >/dev/null
 i=0
@@ -664,7 +664,7 @@ code=$(curl -s -o "$SCRATCH/unlock.out" -w '%{http_code}' -c "$SCRATCH/jar" -H "
 KEY=$(jq -r .key "$SCRATCH/unlock.out")
 CONFIG=$(get "/api/config")
 post /config "$(printf "%s" "$CONFIG" | jq --arg p "$PASS" --arg rune "$RUNE" --arg onion "$ONION" \
-  '{passphrase:$p, wallets:[.wallets[] | {name, descriptor, origin, source, chain}], tor_proxy, electrum_onion,
+  '{passphrase:$p, revision, wallets:[.wallets[] | {name, descriptor, origin, source, chain}], tor_proxy, electrum_onion,
     electrum_port, gap_limit, auto_lock_minutes, dust_threshold_sats, check_next_spends,
     lightning:{kind:"cln", onion:$onion, port:3010, rune:$rune}}')" >/dev/null
 i=0
@@ -736,7 +736,7 @@ code=$(curl -s -o "$SCRATCH/unlock.out" -w '%{http_code}' -c "$SCRATCH/jar" -H "
 KEY=$(jq -r .key "$SCRATCH/unlock.out")
 CONFIG=$(get "/api/config")
 post /config "$(printf "%s" "$CONFIG" | jq --arg p "$PASS" --arg rune "$RUNE" --arg onion "$ONION" \
-  '{passphrase:$p, wallets:[.wallets[] | {name, descriptor, origin, source, chain}], tor_proxy, electrum_onion,
+  '{passphrase:$p, revision, wallets:[.wallets[] | {name, descriptor, origin, source, chain}], tor_proxy, electrum_onion,
     electrum_port, gap_limit, auto_lock_minutes, dust_threshold_sats, check_next_spends,
     lightning:{kind:"cln", onion:$onion, port:3010, rune:$rune}}')" >/dev/null
 i=0
@@ -771,7 +771,7 @@ code=$(curl -s -o "$SCRATCH/unlock.out" -w '%{http_code}' -c "$SCRATCH/jar" -H "
 KEY=$(jq -r .key "$SCRATCH/unlock.out")
 CONFIG=$(get "/api/config")
 post /config "$(printf "%s" "$CONFIG" | jq --arg p "$PASS" --arg mac "$MAC" --arg onion "$ONION" \
-  '{passphrase:$p, wallets:[.wallets[] | {name, descriptor, origin, source, chain}], tor_proxy, electrum_onion,
+  '{passphrase:$p, revision, wallets:[.wallets[] | {name, descriptor, origin, source, chain}], tor_proxy, electrum_onion,
     electrum_port, gap_limit, auto_lock_minutes, dust_threshold_sats, check_next_spends,
     lightning:{kind:"lnd", onion:$onion, port:8080, macaroon:$mac}}')" >/dev/null
 i=0

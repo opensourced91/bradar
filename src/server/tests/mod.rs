@@ -458,6 +458,55 @@ async fn preview(
     .map_err(|AppError(code, m)| (code, m))
 }
 
+/// A save based on the settings in force when it starts: the revision `GET /api/config`
+/// returns now, as the page sends it. Tests of a missing or stale revision call
+/// `server::routes::config::save_config` directly.
+async fn save_config_current(
+    State(state): State<Arc<AppState>>,
+    creds: Creds,
+    Json(mut payload): Json<ConfigPayload>,
+) -> Result<StatusCode, AppError> {
+    payload.revision = session_config_revision(&state, &creds).map(|(_, revision)| revision);
+    server::routes::config::save_config(State(state), creds, Json(payload)).await
+}
+
+/// A save as the page sends it (`sectionPayload`): everything from `loaded` (with its
+/// revision), `change` on top; the wallet display fields are dropped and `lightning` is sent
+/// by its own section only.
+async fn page_save(
+    state: &Arc<AppState>,
+    creds: &Creds,
+    loaded: &Value,
+    change: Value,
+) -> Result<StatusCode, AppError> {
+    let mut body = loaded.clone();
+    let o = body.as_object_mut().unwrap();
+    o.remove("lightning");
+    for w in o["wallets"].as_array_mut().unwrap() {
+        w.as_object_mut().unwrap().retain(|k, _| {
+            [
+                "name",
+                "descriptor",
+                "origin",
+                "origin_source",
+                "source",
+                "chain",
+            ]
+            .contains(&k.as_str())
+        });
+    }
+    o.insert("passphrase".into(), json!(PASS));
+    for (k, v) in change.as_object().unwrap() {
+        o.insert(k.clone(), v.clone());
+    }
+    server::routes::config::save_config(
+        State(Arc::clone(state)),
+        creds.clone(),
+        Json(serde_json::from_value(body).unwrap()),
+    )
+    .await
+}
+
 /// The demo config with the segwit wallet removed (a save that purges), as a payload.
 fn taproot_only(node: &FakeElectrum, passphrase: &str) -> ConfigPayload {
     let cfg = demo_config(node.proxy());
@@ -472,6 +521,7 @@ fn taproot_only(node: &FakeElectrum, passphrase: &str) -> ConfigPayload {
         dust_threshold_sats: cfg.dust_threshold_sats,
         check_next_spends: cfg.check_next_spends,
         lightning: None,
+        revision: None,
     }
 }
 

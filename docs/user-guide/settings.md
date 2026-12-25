@@ -51,9 +51,10 @@ inline before anything happens.
   refuses is said in the passphrase box, and nothing is saved.
 - The vault file is replaced atomically: even a crash mid-save leaves the previous one intact.
 - Once started, a save runs to the end even if you close the tab or lose the connection;
-  reload to see the settings in force. If another save has already changed the settings this one
-  was based on, it answers *settings changed meanwhile — reload* and changes nothing; reload
-  Settings before saving again.
+  reload to see the settings in force. If the settings have changed since the page read them —
+  another save changed them (for example in another tab or window), or a save's answer was
+  lost — the save changes nothing: the page loads the current settings again and says so;
+  anything typed in the forms may be lost, and you make your change again.
 - Background sync pauses while saving, then restarts with the new settings and catches up — so
   a new wallet's history builds by itself.
 - A labels import waiting for its confirmation is dropped by a save: choose the file again.

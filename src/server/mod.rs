@@ -150,6 +150,11 @@ pub(super) struct Unlocked {
     /// This session's open event streams (≤ [`MAX_STREAMS_PER_SESSION`](events::MAX_STREAMS_PER_SESSION)).
     streams: Arc<AtomicUsize>,
     config: Arc<Config>,
+    /// The session's config revision, raised whenever `restart_engine` puts a different config
+    /// in force (a failed save puts the same `Arc` back, keeping it). `GET /api/config` returns
+    /// it and a save sends it back, so a save based on older settings is refused instead of
+    /// undoing newer ones. In memory only: never written to the vault or the database.
+    config_revision: u64,
     db: Arc<Mutex<Connection>>,
     token: String,
     /// The page key (D44): the second credential, sent in the `X-BT-Key` header. Minted with the
