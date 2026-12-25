@@ -671,6 +671,54 @@ async fn label_import_preview_reports_whether_history_is_complete() {
     lock_session(&state).await;
 }
 
+// Two lines for one item merge field by field: a later line without a label keeps the earlier
+// label, and the label is stored and exported.
+#[tokio::test]
+async fn label_import_keeps_a_label_omitted_by_a_later_line() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let dir = TempPath::dir("main_labels_duplicate_lines");
+    let (state, jar, _paths) = vault_session(&node, &dir).await;
+    let data = fake::demo_chain();
+    let seg = fake::segwit_descriptor();
+    let spend = data
+        .outpoint_paying(&fake::address(&seg, 1, 0))
+        .unwrap()
+        .txid
+        .to_string();
+    let origin = "wpkh([01020304/84'/0'/0'])";
+    let file = format!(
+        "{{\"type\":\"tx\",\"ref\":\"{spend}\",\"label\":\"Rent\"}}\n\
+         {{\"type\":\"tx\",\"ref\":\"{spend}\",\"origin\":\"{origin}\"}}\n"
+    );
+    let p = preview(&state, &jar, file.into_bytes(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        [
+            &p["new"],
+            &p["replace"],
+            &p["details"],
+            &p["unchanged"],
+            &p["ignored"]
+        ],
+        [&json!(1), &json!(0), &json!(0), &json!(0), &json!(0)],
+        "a label with an origin on the same item is one new label"
+    );
+    let token = p["token"].as_str().unwrap();
+    assert_eq!(
+        confirm_outcome(&state, &jar, token).await,
+        Ok(json!({ "imported": 1, "dropped": 0 }))
+    );
+    let (code, _headers, plain) = export(&state, &jar, PASS, "jsonl").await;
+    assert_eq!(code, StatusCode::OK);
+    let records = labels::bip329::parse(&plain).unwrap().records;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].label.as_deref(), Some("Rent"));
+    assert_eq!(records[0].origin.as_deref(), Some(origin));
+    lock_session(&state).await;
+    wait_no_clients(&node).await;
+}
+
 /// Origin changes count as import details, including records without a label, and round-trip.
 #[tokio::test]
 async fn label_import_applies_and_exports_origin_only_changes() {

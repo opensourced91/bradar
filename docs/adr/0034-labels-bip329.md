@@ -87,3 +87,13 @@ direction tricks. The cost is a schema v8 table, a single-use import token and t
 export-before-moving step. Tests use a 2^10 export work factor (`cfg!(test)`) so the suite doesn't
 spend seconds in unoptimized scrypt; optimizing scrypt in the dev profile was tried and backfired
 (age picks the vault's work factor to take ~1 s, so faster scrypt meant a larger N).
+
+## Amendments
+
+- **2026-12-25 — duplicate lines merge field by field.** When a file has more than one line for
+  the same `(type, ref)`, the fields are merged in file order instead of the last line replacing
+  the whole record: a later non-empty `label`, valid `origin` or `spendable` value replaces the
+  earlier one, and an omitted or empty field leaves the earlier value. This follows BIP329's rule
+  that an omitted `label` or `spendable` must not alter the existing value, and keeps a label from
+  one account's line when a later account line for the same item carries none (Sparrow writes a
+  line per account, labelled or not).
