@@ -127,9 +127,12 @@
        "pill: the address ceiling, amber, with the number");
     sources[0].emit("state", ceiling); await settle();
     check($("pill").className === "pill t-off" && $("pill-restart").hidden, "…amber (never red), no Restart");
-    check(!$("w-ceiling").hidden && $("w-ceiling").innerHTML.includes("(20,000)") &&
-          /remove a wallet here or lower the gap limit/.test($("w-ceiling").innerHTML.replace(/\s+/g, " ")),
-          "Settings → Wallets says the ceiling, the number and what helps");
+    const ceilingHtml = $("w-ceiling").innerHTML.replace(/\s+/g, " ");
+    check(!$("w-ceiling").hidden && ceilingHtml.includes("(20,000)") &&
+          /remove a wallet here first/.test(ceilingHtml) &&
+          /lower the gap limit in Settings → Node/.test(ceilingHtml) &&
+          /frees only the unused addresses/.test(ceilingHtml) && !/\bConnection\b/.test(ceilingHtml),
+          "Settings → Wallets says the ceiling, the number, to remove a wallet first and what lowering frees");
     BT.renderAll();
     check($("tx-list").innerHTML.includes("Pending transactions unavailable while offline."), "…pending unavailable meanwhile");
     sources[0].emit("state", liveState); await settle();
