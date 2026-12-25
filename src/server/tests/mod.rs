@@ -470,6 +470,43 @@ async fn save_config_current(
     server::routes::config::save_config(State(state), creds, Json(payload)).await
 }
 
+/// A save as the page sends it (`sectionPayload`): everything from `loaded` (with its
+/// revision), `change` on top; the wallet display fields are dropped and `lightning` is sent
+/// by its own section only.
+async fn page_save(
+    state: &Arc<AppState>,
+    creds: &Creds,
+    loaded: &Value,
+    change: Value,
+) -> Result<StatusCode, AppError> {
+    let mut body = loaded.clone();
+    let o = body.as_object_mut().unwrap();
+    o.remove("lightning");
+    for w in o["wallets"].as_array_mut().unwrap() {
+        w.as_object_mut().unwrap().retain(|k, _| {
+            [
+                "name",
+                "descriptor",
+                "origin",
+                "origin_source",
+                "source",
+                "chain",
+            ]
+            .contains(&k.as_str())
+        });
+    }
+    o.insert("passphrase".into(), json!(PASS));
+    for (k, v) in change.as_object().unwrap() {
+        o.insert(k.clone(), v.clone());
+    }
+    server::routes::config::save_config(
+        State(Arc::clone(state)),
+        creds.clone(),
+        Json(serde_json::from_value(body).unwrap()),
+    )
+    .await
+}
+
 /// The demo config with the segwit wallet removed (a save that purges), as a payload.
 fn taproot_only(node: &FakeElectrum, passphrase: &str) -> ConfigPayload {
     let cfg = demo_config(node.proxy());

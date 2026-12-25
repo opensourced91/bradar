@@ -913,41 +913,6 @@ async fn config_json(state: &Arc<AppState>, jar: &Creds) -> Value {
     serde_json::to_value(&view).unwrap()
 }
 
-/// A save as the page sends it (`sectionPayload`): everything from `loaded`, `change` on top.
-async fn page_save(
-    state: &Arc<AppState>,
-    jar: &Creds,
-    loaded: &Value,
-    change: Value,
-) -> Result<StatusCode, AppError> {
-    let mut body = loaded.clone();
-    let o = body.as_object_mut().unwrap();
-    o.remove("lightning"); // sent by its own section only
-    for w in o["wallets"].as_array_mut().unwrap() {
-        w.as_object_mut().unwrap().retain(|k, _| {
-            [
-                "name",
-                "descriptor",
-                "origin",
-                "origin_source",
-                "source",
-                "chain",
-            ]
-            .contains(&k.as_str())
-        });
-    }
-    o.insert("passphrase".into(), json!(PASS));
-    for (k, v) in change.as_object().unwrap() {
-        o.insert(k.clone(), v.clone());
-    }
-    save_config(
-        State(Arc::clone(state)),
-        jar.clone(),
-        Json(serde_json::from_value(body).unwrap()),
-    )
-    .await
-}
-
 // A save is based on the settings the page read (`GET /api/config`): tab A reads its
 // settings, tab B adds a wallet and changes other settings, then tab A saves only its
 // auto-lock from the copy it read first. It must be refused with 409 and change nothing.

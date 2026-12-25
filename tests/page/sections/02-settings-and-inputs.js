@@ -185,6 +185,7 @@
     // A stale save (409) reloads the current settings and says what happened; it is never
     // resent by itself, and making the change again with the reloaded revision succeeds.
     BT = boot({ hash: "#settings" }); await settle();
+    BT.showSection("security"); await settle();
     const newerCfg = JSON.parse(JSON.stringify(config));
     newerCfg.auto_lock_minutes = 45;
     newerCfg.revision = 7;
@@ -199,7 +200,8 @@
     eq(stalePosts.length, 1, "a stale save is sent once — never resent by itself");
     check(stalePostAt >= 0 && staleGetAt > stalePostAt, "on 409 the page loads the settings again");
     check($("s-ask").hidden && $("s-saved").textContent === "" &&
-          $("s-error").textContent.includes("Your settings changed in another tab or window — nothing was saved.") &&
+          $("s-error").textContent.includes("Your settings changed after this page read them") &&
+          $("s-error").textContent.includes("This save changed nothing") &&
           $("s-error").textContent.includes("The page now shows the current settings") &&
           $("s-error").textContent.includes("anything typed in the forms may have been lost") &&
           $("s-error").textContent.includes("Make your change again."),
@@ -218,7 +220,7 @@
     // A lost answer leaves the page on the old copy; saving another section then sends the old
     // revision and gets 409, after which the page reloads the current settings and says so.
     BT = boot({ hash: "#settings" }); await settle();
-    BT.showSection("privacy"); await settle();
+    BT.showSection("security"); await settle();
     const savedCfg = JSON.parse(JSON.stringify(config));
     savedCfg.auto_lock_minutes = 30;
     savedCfg.revision = 1;
@@ -238,16 +240,53 @@
           "a lost answer leaves the confirm open with the network error");
     eq([BT.S.cfg.server.revision, $("s-autolock").value], [0, "30"],
        "the page still holds the settings it read before the save");
+    BT.showSection("privacy"); await settle();
     $("p-dust").value = "2500";
     await saveWith("p-save", "p", "pw");
     eq(lostSent.map(b => [b.revision, b.auto_lock_minutes, b.dust_threshold_sats]),
        [[0, 30, 1000], [0, 15, 2500]], "both saves from the old copy carry its revision 0");
-    check($("p-ask").hidden && $("p-error").textContent.includes("Your settings changed in another tab or window") &&
+    check($("p-ask").hidden && $("p-error").textContent.includes("Your settings changed after this page read them") &&
           $("p-error").textContent.includes("anything typed in the forms may have been lost"),
           "the next section's save gets 409, closes the confirm and says what happened");
     eq([BT.S.cfg.server.revision, $("s-autolock").value, $("p-dust").value],
        [1, 30, 1000], "the page reloads the current settings; the unsaved typing is gone");
     check(lostSent.length === 2, "the refused save is not sent again by itself");
+
+    // A confirm opened on old settings keeps the settings it was opened on, so a reload while
+    // it is open cannot send old wallets with the newer revision and delete a wallet.
+    BT = boot({ hash: "#settings" }); await settle();
+    BT.showSection("security"); await settle();
+    const newerWallets = JSON.parse(JSON.stringify(config));
+    newerWallets.revision = 7;
+    newerWallets.wallets.push({ ...newerWallets.wallets[0], id: "zzzzzzzz", name: "Added in B", descriptor: "wpkh(other)" });
+    let down = true;
+    routes.unshift(["/api/config", () => { if (down) throw new Error("Failed to fetch"); return [200, newerWallets]; }]);
+    routes.unshift(["/config", [409, "settings changed meanwhile — reload"]]);
+    await saveWith("s-save", "s", "pw");               // 409, and the reload fails
+    BT.showSection("wallets"); await settle();
+    $("w-save").click(); await settle();               // the wallets confirm opens on the old list
+    G.location.hash = "#overview"; fire("hashchange"); await settle();
+    down = false;
+    G.location.hash = "#settings"; fire("hashchange"); await settle();   // the router reloads
+    routes.unshift(["/config", [200, ""]]); fetchLog.length = 0;
+    $("w-pass").value = "pw"; $("w-ok").click(); await settle();
+    const oldSent = fetchLog.filter(c => c.url === "/config").map(c => JSON.parse(c.body));
+    check(oldSent.length === 1 && oldSent[0].revision === 0 && oldSent[0].wallets.length === config.wallets.length,
+          "old wallets are never sent with the new revision");
+
+    // When the reload hides the form holding a section's error line (a Lightning node is now
+    // configured), the message shows at the top of Settings instead.
+    const newerLn = JSON.parse(JSON.stringify(config));
+    newerLn.revision = 1;
+    newerLn.lightning = { kind: "lnd", onion: "b".repeat(56) + ".onion", port: 8080, calls: [], missing: [], cert_pinned: false };
+    BT = boot({ hash: "#settings" }); await settle(); BT.showSection("node"); await settle();
+    $("ln-onion").value = "a".repeat(56) + ".onion"; $("ln-port").value = "8080"; $("ln-mac-hex").value = "00";
+    routes.unshift(["/api/config", [200, newerLn]]);
+    routes.unshift(["/config", [409, "settings changed meanwhile — reload"]]);
+    await saveWith("ln-save", "ln", "pw");
+    check($("ln-form").hidden && $("cfg-load-error").textContent.includes("Your settings changed after this page read them") &&
+          $("cfg-load-error").textContent.includes("nothing was saved"),
+          "when the reload hides the form, the message is visible at the top of Settings");
 
     // ---- 9. hostile wallet names everywhere ----
     const hostile = JSON.parse(JSON.stringify(portfolio));

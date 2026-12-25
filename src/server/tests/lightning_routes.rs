@@ -1836,34 +1836,6 @@ async fn switching_kinds_does_not_keep_the_other_nodes_certificate() {
     );
 }
 
-/// A save body as the page sends it: the view's fields (with its revision) and `change` on top.
-async fn page_save_with(
-    state: &Arc<AppState>,
-    creds: &Creds,
-    view: &Value,
-    change: Value,
-) -> Result<StatusCode, AppError> {
-    let mut body = view.clone();
-    let o = body.as_object_mut().unwrap();
-    o.remove("lightning");
-    for w in o["wallets"].as_array_mut().unwrap() {
-        let w = w.as_object_mut().unwrap();
-        for key in ["id", "kind", "multisig", "first_address"] {
-            w.remove(key);
-        }
-    }
-    o.insert("passphrase".into(), serde_json::json!(PASS));
-    for (k, v) in change.as_object().unwrap() {
-        o.insert(k.clone(), v.clone());
-    }
-    save_config(
-        State(Arc::clone(state)),
-        creds.clone(),
-        Json(serde_json::from_value(body).unwrap()),
-    )
-    .await
-}
-
 // A Lightning save and removal send the config revision the page read: a removal based on
 // settings before another save is refused and keeps the node; with a fresh read it removes it.
 #[tokio::test]
@@ -1883,7 +1855,7 @@ async fn a_lightning_save_and_removal_use_the_current_revision() {
         "macaroon": fake.macaroon_hex(),
     });
     assert_eq!(
-        status(page_save_with(&state, &creds, &a, serde_json::json!({ "lightning": add })).await),
+        status(page_save(&state, &creds, &a, serde_json::json!({ "lightning": add })).await),
         StatusCode::OK
     );
     assert!(stored_lightning(&paths).is_some(), "the node is stored");
@@ -1894,7 +1866,7 @@ async fn a_lightning_save_and_removal_use_the_current_revision() {
     assert!(b["lightning"].is_object());
     assert_eq!(
         status(
-            page_save_with(
+            page_save(
                 &state,
                 &creds,
                 &b,
@@ -1908,7 +1880,7 @@ async fn a_lightning_save_and_removal_use_the_current_revision() {
     // Removing the node from the old read is refused; the node stays.
     let remove = serde_json::json!({ "lightning": { "remove": true } });
     assert_eq!(
-        status(page_save_with(&state, &creds, &b, remove.clone()).await),
+        status(page_save(&state, &creds, &b, remove.clone()).await),
         StatusCode::CONFLICT
     );
     assert!(
@@ -1920,8 +1892,61 @@ async fn a_lightning_save_and_removal_use_the_current_revision() {
     let fresh = view(config_json(&state, &creds).await);
     assert_eq!(fresh["revision"].as_u64(), Some(2));
     assert_eq!(
-        status(page_save_with(&state, &creds, &fresh, remove).await),
+        status(page_save(&state, &creds, &fresh, remove).await),
         StatusCode::OK
+    );
+    assert!(stored_lightning(&paths).is_none());
+    lock_session(&state).await;
+}
+
+// A stale Lightning change is refused with 409 before validation, even when the payload
+// would fail validation against the config now in force: a port-only change after another
+// tab removed the node would otherwise answer 400 "add the macaroon" and never reload the page.
+#[tokio::test]
+async fn a_stale_lightning_change_is_refused_before_validation() {
+    let fake = FakeLnd::start(Mode::Normal).await;
+    let dir = TempPath::dir("main_ln_stale_before_validation");
+    let (state, creds, paths) = lightning_session(&fake, &dir, SSE_TIMING).await;
+    let view = |v: String| serde_json::from_str::<Value>(&v).unwrap();
+
+    // Add the node, then read the settings with it in force.
+    let a = view(config_json(&state, &creds).await);
+    let add = serde_json::json!({
+        "onion": fake::FAKE_ONION,
+        "port": testing::fake_lnd::LND_PORT,
+        "macaroon": fake.macaroon_hex(),
+    });
+    assert_eq!(
+        status(page_save(&state, &creds, &a, serde_json::json!({ "lightning": add })).await),
+        StatusCode::OK
+    );
+    let tab_a = view(config_json(&state, &creds).await);
+    assert_eq!(tab_a["revision"].as_u64(), Some(1));
+    assert!(tab_a["lightning"].is_object());
+
+    // Another tab removes the node from its fresh read.
+    let tab_b = view(config_json(&state, &creds).await);
+    assert_eq!(
+        status(
+            page_save(
+                &state,
+                &creds,
+                &tab_b,
+                serde_json::json!({ "lightning": { "remove": true } })
+            )
+            .await
+        ),
+        StatusCode::OK
+    );
+    assert!(stored_lightning(&paths).is_none());
+
+    // Tab A changes only its node's port from the old read: stale, so 409 before validation
+    // (not the 400 a missing macaroon would give against the config now in force).
+    let port_only = serde_json::json!({ "lightning": { "onion": fake::FAKE_ONION, "port": 8081 } });
+    let answer = page_save(&state, &creds, &tab_a, port_only).await;
+    assert_eq!(
+        answer.err().map(|AppError(code, text)| (code, text)),
+        Some((StatusCode::CONFLICT, SETTINGS_CHANGED.into()))
     );
     assert!(stored_lightning(&paths).is_none());
     lock_session(&state).await;

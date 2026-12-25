@@ -1,7 +1,7 @@
 //! Settings: the config editor's routes (read, save, a wallet's id) and changing the passphrase.
 
 use crate::server::blocking::{kdf_permit, off_runtime, run_blocking};
-use crate::server::gate::{Creds, session_config, session_config_revision, session_full};
+use crate::server::gate::{Creds, session_config, session_config_revision, session_full_revision};
 use crate::server::session::{
     drop_pending_import, lock_session_of, restart_engine, signed_in_failure, stop_engine,
     suspend_lightning, take_engine, touch,
@@ -346,12 +346,14 @@ pub(crate) async fn wallet_id_of(
 /// captured config — → 409, busy → 429, an unexpected failure → 500. A successful save drops a
 /// labels import waiting for its confirm.
 ///
-/// **Not cancellable.** Validation runs before the KDF slot is taken, so the session is then
-/// checked again: if it no longer owns the captured DB, the stale save answers 401; if another
-/// save replaced the captured config, or the payload's revision is missing or not the session's
-/// current revision (settings read before an earlier save, or before a lost answer), it answers
-/// 409. Either refusal happens before stopping an engine or touching the vault or DB. Once those
-/// checks pass, the whole sequence —
+/// **Not cancellable.** The payload's revision is compared with the session's before
+/// validation (a missing or stale revision answers 409 whatever the payload holds), and
+/// validation runs before the KDF slot is taken, so the session is then checked again: if it
+/// no longer owns the captured DB, the stale save answers 401; if another save replaced the
+/// captured config, or the revision is not the session's current revision (settings read
+/// before an earlier save, or before a lost answer), it answers 409. Either refusal happens
+/// before stopping an engine or touching the vault or DB. Once those checks pass, the whole
+/// sequence —
 /// engine stop → passphrase check, vault write, purge → config swap, engine restart → import
 /// dropped — runs in a task of its own ([`ConfigSave::commit`], watched by [`supervise_save`]);
 /// this handler only awaits that task's answer. If the browser disconnects, axum drops this
@@ -365,9 +367,17 @@ pub(crate) async fn save_config(
     creds: Creds,
     Json(payload): Json<ConfigPayload>,
 ) -> Result<StatusCode, AppError> {
-    let (old, db) = session_full(&state, &creds).ok_or_else(AppError::locked)?;
+    let (old, db, current_revision) =
+        session_full_revision(&state, &creds).ok_or_else(AppError::locked)?;
     touch(&state);
     let revision = payload.revision;
+    // A save from settings read before an earlier save is refused before validation too:
+    // validation merges a Lightning change with `old` (the config in force now), so a stale
+    // change could answer a misleading 400 (say, a missing macaroon after the node was
+    // removed elsewhere) instead of the 409 that makes the page reload.
+    if revision != Some(current_revision) {
+        return Err(AppError(StatusCode::CONFLICT, SETTINGS_CHANGED.into()));
+    }
     // Validation derives addresses: on the blocking pool, not a runtime worker (D44).
     let before = Arc::clone(&old);
     let (passphrase, config, forgotten) = off_runtime(move || {
@@ -381,10 +391,10 @@ pub(crate) async fn save_config(
     save_validation_paused(&state).await;
     let permit = kdf_permit(&state)?;
     // Validation yielded before the slot was taken: a Lock + new unlock may have replaced the
-    // session, another save may have changed this session's config, or the payload may name a
-    // revision that is missing or no longer in force (settings read before an earlier save).
-    // Either way, this save's captured state is stale; refuse it before it can stop an engine or
-    // touch the vault or DB.
+    // session, another save may have changed this session's config, or a save that started
+    // together with this one may have replaced it (its revision and config both moved). Either
+    // way, this save's captured state is stale; refuse it before it can stop an engine or touch
+    // the vault or DB.
     {
         let session = locked(&state.unlocked);
         let Some(u) = session.as_ref() else {
