@@ -35,7 +35,7 @@ of an error.
 | Pill | Meaning |
 |---|---|
 | <img src="../images/pill-live.png" width="179" alt="Live · block N"> | **Live · block 870,123** — connected and up to date; the number is the latest block. |
-| <img src="../images/pill-catching-up.png" width="349" alt="Catching up · walking 4,500 addresses…"> | **Catching up…**, then **Catching up · walking 3,000 addresses…** (comparing fingerprints), then **Catching up · 120 / 340 addresses** (reading what changed). Pulses. |
+| <img src="../images/pill-catching-up.png" width="349" alt="Catching up · walking 300 addresses…"> | **Catching up…**, then **Catching up · walking 3,000 addresses…** (comparing fingerprints), then **Catching up · 120 / 340 addresses** (reading what changed). Pulses. |
 | <img src="../images/pill-offline.png" width="326" alt="Offline — retrying in a few seconds"> | **Offline — retrying in 30 s · last seen block 870,120, 12 min ago** — the connection failed; the app retries by itself (*retrying now* once the countdown is over). See [Troubleshooting](#troubleshooting). |
 | **Connecting to your node…** | Opening the Tor connection. Pulses. |
 | **Sync stopped —** **Restart** | An internal error stopped background sync. **Restart** runs a rescan. Please report it. |
@@ -157,6 +157,16 @@ flowchart LR
   S3 --> S4
 ```
 
+> [!WARNING]
+> **Put an older `vault.age` back only together with the `history.db` of the same backup.** Next
+> to a newer `history.db`, unlocking deletes the history and labels of every wallet the older
+> vault doesn't list, and the Lightning history if it has no node. Labels can't be rebuilt.
+>
+> If the older vault is all you have: stop the app, move `history.db` (and any `history.db-…`
+> file) aside, start and unlock. Add the missing wallets and your Lightning node again in
+> Settings. Stop the app, delete the new `history.db` (and any `history.db-…` file), put the one
+> you moved aside back, then start and unlock.
+
 **Restore on a new machine:** start the app once (it creates the data directory), stop it, then
 replace that directory with the **whole data folder from one stopped-app backup**. `history.db`
 and every `history.db-…` sidecar must come from that same backup; never mix files from different
@@ -208,19 +218,19 @@ next start shows the Setup page.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| **Wrong passphrase — try again.** | Passphrases are case-sensitive. | Changed it recently? Use the new one. Restored an older `vault.age`? Use the passphrase of that time. |
+| **Wrong passphrase — try again.** | Passphrases are case-sensitive. | Changed it recently? Use the new one. Restored an older `vault.age`? Before you unlock, read [Backup and restore](#backup-and-restore): the older vault opens with the passphrase of that time. |
 | **Busy — another passphrase check is running (in another tab?). Try again in a moment.** (also *Busy — another setup or unlock is running…* at setup, *Busy — another passphrase check is running…* in Settings) | Another passphrase check is running — another tab, an export, a wrong guess still in its pause (each takes a second or two). | Wait a moment and retry. |
 | A descriptor is invalid, the gap limit is out of range, wallets *are the same wallet* or *share addresses* | See [what the app checks](getting-started.md#set-up-your-vault). | Fix the field named in the message. Nothing was saved. |
 | *Electrum host must be a v3 onion address: …* · *Tor proxy must be on this machine: …* | Not a 56-character `.onion`, or a proxy elsewhere. | Enter your onion address (port in its own field) and a local proxy, e.g. `127.0.0.1:9050`. |
 | **A vault already exists — unlock it instead.** | Setup was submitted while a vault exists; the app never overwrites one. | Reload to get the Unlock page. To start over, see [Backup and restore](#backup-and-restore). |
-| *The data folder already holds a history.db, but no vault.age to open it. Nothing was changed. …* (setup) | A `history.db` without its vault is still in the data directory; without that vault nobody can open it. | Put back the `vault.age` it belongs to and unlock — or move `history.db` (and any `history.db-…` file next to it) out of the data directory and run setup again. |
+| *The data folder already holds a history.db, but no vault.age to open it. Nothing was changed. …* (setup) | A `history.db` without its vault is still in the data directory; without that vault nobody can open it. | Put back the `vault.age` it belongs to and unlock — read [Backup and restore](#backup-and-restore) first if that vault is from an older backup — or move `history.db` (and any `history.db-…` file next to it) out of the data directory and run setup again. |
 | *the vault opened but the history database didn't: …* (unlock) | `history.db` doesn't belong to this `vault.age` (e.g. different backups). | Stop the app, move `history.db` away (it holds your labels — keep it), start and unlock, then import your labels export. |
 | *could not save the vault: …* (Settings) | The vault file couldn't be written, e.g. disk full. | The previous settings stay in force and nothing was deleted. Free some space and save again. |
 | **the save failed unexpectedly; unlock again to continue** (Settings) | An internal error interrupted the save; the app locked itself to be safe. | Unlock: the settings shown are the ones the vault holds. Check them and save again if needed. |
-| *This vault needs more work to open than this app allows … Nothing was changed, and the passphrase was not checked. …* (unlock) | The vault's encryption asks for far more computing than any version of this app writes — it wasn't made by this app, or is damaged. | Move `vault.age` and `history.db` aside (keep them) and set up again with your descriptors; or put back a `vault.age` from your backup. |
-| *This vault.age is in an old format that this app no longer opens. Nothing was changed. …* (unlock) | The vault was saved in a format this version doesn't read. Your files are untouched. | Stop the app, move `vault.age` and `history.db` out of the data directory (keep them as a backup), start again and set up with your descriptors — the history rebuilds from your node. |
+| *This vault needs more work to open than this app allows … Nothing was changed, and the passphrase was not checked. …* (unlock) | The vault's encryption asks for far more computing than any version of this app writes — it wasn't made by this app, or is damaged. | Move `vault.age` and `history.db` aside (keep them) and set up again with your descriptors — the history rebuilds from your node; your labels come back only from a labels export — or put back a `vault.age` from your backup, reading [Backup and restore](#backup-and-restore) first if it is older than `history.db`. |
+| *This vault.age is in an old format that this app no longer opens. Nothing was changed. …* (unlock) | The vault was saved in a format this version doesn't read. Your files are untouched. | Stop the app, move `vault.age` and `history.db` out of the data directory (keep them as a backup), start again and set up with your descriptors — the history rebuilds from your node; your labels come back only from a labels export. |
 | *could not read the vault: vault format N is newer than this app understands (it reads up to M); update the app* (unlock) | The vault was written by a newer version of the app, which this one can't read. Nothing was changed. | Run the newer version again, or put back the whole data folder from your pre-update backup ([Updating the app](getting-started.md#updating-the-app)). Don't start over without your descriptors and a labels export. |
-| *The connection settings saved in this vault aren't accepted: … Nothing was changed. …* (unlock) | The saved Electrum host isn't a v3 `.onion`, or the Tor proxy isn't on this computer ([why](getting-started.md#connection)). | As for the old format: move `vault.age` and `history.db` aside and set up again with your onion address and a local proxy. |
+| *The wallet or connection settings saved in this vault aren't accepted: … Nothing was changed. …* (unlock) | A saved descriptor isn't valid or has a key that isn't for mainnet, the Electrum or Lightning host isn't a v3 `.onion`, the Electrum port isn't from 1 to 65535, or the Tor proxy isn't on this computer ([why](getting-started.md#connection)). | As for the old format: move `vault.age` and `history.db` aside and set up again with mainnet descriptors, your onion address and a local proxy. |
 | *history.db was written by an older version of this app (schema N) that this one can't upgrade. Nothing was changed. …* (unlock) | The history file is older than this version can convert. Your files are untouched. | Stop the app, move `history.db` (and any `history.db-…` file next to it) out of the data directory, keeping it as a backup; start and unlock — the transactions rebuild by themselves — then import your labels export in **Settings → Data**. |
 | *history.db was written by a newer version of this app (schema N; this one knows up to M). Nothing was changed. …* (unlock) | You went back to an older version after a newer one had converted the data. | Run the newer version again, or put back the copy of the data folder you made before updating ([Updating the app](getting-started.md#updating-the-app)). Without that copy: stop the app, move `history.db` (and any `history.db-…` file next to it) aside, start and unlock — the transactions rebuild — then import your labels export. |
 

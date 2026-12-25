@@ -11,12 +11,12 @@
 //!
 //! **No duplicates, no gaps** whatever the live engine stores between two loads: a source never
 //! re-reads before its own cursor, and something stored meanwhile is newer than either cursor
-//! (it shows on a reload, not on *Load more*). A source that gave nothing to a page yet (all
-//! its items older) moves its position to just above the newest item it read — so a later
-//! page doesn't slip in something stored meanwhile either. One honest limit: on-chain items keep their
-//! source's order, by **height** — two blocks whose times are out of order (consensus allows
-//! it, rarely) can put a Lightning item slightly out of time between them. Never lost, never
-//! twice.
+//! (it shows on a reload, not on *Load older activity*). A source that gave nothing to a page
+//! yet (all its items older) moves its position to just above the newest item it read — so a
+//! later page doesn't slip in something stored meanwhile either. One honest limit: on-chain
+//! items keep their source's order, by **height** — two blocks whose times are out of order
+//! (consensus allows it, rarely) can put a Lightning item slightly out of time between them.
+//! Never lost, never twice.
 
 use crate::labels::LabelIndex;
 use crate::lightning::history::MAX_INDEX;

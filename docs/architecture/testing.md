@@ -111,11 +111,11 @@ the app.
   emptied addresses' rows; the gap window grows to exactly last-used + 20; a reconnect fetches
   only the changed address (and, D31, the one with mempool activity); a lying node gets exactly
   1 + 3 history fetches, then Offline with nothing stored; a burst of 500 notifications costs ≤ 2
-  fetches; more fetches than the per-minute bound → Offline; a queue overflow → exactly one full
-  re-check; Stop ends the thread within ~1 s and closes the connection; a panic → `Failed`, and a
-  Rescan restarts it; a rescan re-reads every address but fetches no tx; a rescan while offline
-  reports the error; a substituted tx or a trickling node → Offline with nothing stored; a closed
-  write gate writes nothing.
+  fetches; more changed addresses than the per-minute bound → paced, never Offline; a queue
+  overflow → exactly one full re-check; Stop ends the thread within ~1 s and closes the
+  connection; a panic → `Failed`, and a Rescan restarts it; a rescan re-reads every address and
+  fetches every transaction again; a rescan while offline reports the error; a substituted tx or
+  a trickling node → Offline with nothing stored; a closed write gate writes nothing.
 - **D30 in `chain/live.rs`:** the catch-up's progress log is exactly walking 0/100/200/300/400 then
   processing 0/6, 6/6; views are published on the watch channel and Stop closes it;
   `last_contact` is set once Live and kept (with `retry_at` and the tip) when Offline; `pay` → a

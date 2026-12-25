@@ -338,8 +338,8 @@ To revoke this app's access on the node itself, delete its macaroon's root key t
   next](everyday-use.md#change-found-by-its-next-spend). Your own Electrum server is asked about the addresses
   you paid — addresses it already sees in your own transactions — at most 100 an hour, over Tor,
   through the connection the app already keeps. Off: nothing is asked; the answers already
-  stored are kept and still used, and the Privacy tab says *Checking how your payments were
-  spent next is off*.
+  stored are kept and still used, until a rescan from scratch deletes them, and the Privacy tab
+  says *Checking how your payments were spent next is off*.
 - **Save privacy settings**, then your passphrase.
 - The privacy notes are worked out on this device from your own history (and, with the box
   above ticked, from your server's answers about the addresses you paid).

@@ -6,14 +6,14 @@ against this file.
 ## 1. What this project is
 
 A **private, watch-only** Bitcoin viewer in Rust. It watches its user's wallets (output
-descriptors) and LND node through the user's own Electrum server, over Tor, and shows balances,
-activity, coins and privacy findings in a browser page served on loopback only.
+descriptors) and LND or Core Lightning node through the user's own Electrum server, over Tor, and
+shows balances, activity, coins and privacy findings in a browser page served on loopback only.
 
-- **North star: trust your own node, leak nothing** (decisions D5, D13, D59). Electrum and LND are
-  the user's own infrastructure. The app must stay correct when they fail, stall, return
-  unexpected honest data, or the wallet is large. It is not designed to survive a node that lies
-  on purpose, so don't add checks that would refuse honest data, or caps that lock out a large
-  legitimate wallet (D59).
+- **North star: trust your own node, leak nothing** (decisions D5, D13, D59). Electrum and your
+  LND or Core Lightning node are the user's own infrastructure. The app must stay correct when
+  they fail, stall, return unexpected honest data, or the wallet is large. It is not designed to
+  survive a node that lies on purpose, so don't add checks that would refuse honest data, or caps
+  that lock out a large legitimate wallet (D59).
 - **Watch-only:** no private keys, no signing, no PSBT, no broadcasting. Never add any of these.
 
 ## 2. Find your way, and read little
@@ -81,12 +81,13 @@ Every change is hardened as it is written, not later:
     page calls gated routes only through `head.js::api`;
   - strict CSP, and a self-contained page with no CDN or external request (D14);
   - age/scrypt vault + SQLCipher, and owner-only file permissions;
-  - the narrowest LND macaroon (`macaroon.rs::CALLS`), GET only;
+  - the narrowest LND macaroon (`macaroon.rs::CALLS`, GET only) or Core Lightning rune
+    (`rune.rs::METHODS`, fixed read paths over POST);
   - Electrum traffic only to onion hosts through the Tor proxy (D29).
-- **Secrets stay secret:** the app never logs passphrases, the database key, macaroons, certificates,
-  or vault and export contents, and never writes them to disk unencrypted (a labels export is a
-  download the user asks for, encrypted by default). Passphrases, the database key, macaroons and
-  certificates are never sent back to the page. See
+- **Secrets stay secret:** the app never logs passphrases, the database key, macaroons, runes,
+  certificates, or vault and export contents, and never writes them to disk unencrypted (a labels
+  export is a download the user asks for, encrypted by default). Passphrases, the database key,
+  macaroons, runes and certificates are never sent back to the page. See
   [`docs/architecture/security.md`](docs/architecture/security.md) for the enforcing rows
   (Count-only logs, Zeroized secrets — best effort, Key hierarchy, Never sent back, Labels).
 - `unsafe` is forbidden (`Cargo.toml` lints). Don't weaken a security check to make a test pass.
