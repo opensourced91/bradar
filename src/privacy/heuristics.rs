@@ -595,21 +595,22 @@ pub(super) fn detect_coinjoin(tx: &TxView<'_>) -> Option<Coinjoin> {
 
 /// Does `tx` have the shape of a coinjoin rather than of a batched payment (D52)? The
 /// published coinjoin rule (the one the reviewed analysis tool documents, taken from an
-/// open-source block explorer): every condition must hold —
+/// open-source block explorer): these conditions always hold —
 /// - **no output address twice**, and none equal to an input's address (participants of a
 ///   join each bring fresh addresses; a payout may pay one customer twice);
 /// - **no `OP_RETURN` output** (a data output marks a protocol or a service, not a join) — the
 ///   store keeps no scripts, so an output with no address and a value of 0 is taken as one;
 /// - **inputs : outputs between 1:5 and 5:1** ([`COINJOIN_MAX_RATIO`]);
-/// - **the distinct input values plus the distinct output values** are at most **half** of all
-///   inputs and outputs — participants bring and take equal amounts, a payout is a list of
-///   different ones. An input of unknown value counts as a distinct value (unknown never makes
-///   a coinjoin more likely).
 ///
-/// A join of one denomination plus change (JoinMarket and similar) also qualifies when its
-/// inputs are yours **and** someone else's and its equal outputs are at least half of all
-/// outputs with at least two that aren't yours ([`equal_majority`]): ownership keeps an
-/// ordinary payment, which never spends your coin with a stranger's, out.
+/// plus **one of** these two shapes:
+/// - **distinct values**: the distinct input values plus the distinct output values are at
+///   most **half** of all inputs and outputs — participants bring and take equal amounts, a
+///   payout is a list of different ones. An input of unknown value counts as a distinct value
+///   (unknown never makes a coinjoin more likely);
+/// - **equal majority** ([`equal_majority`]): inputs of yours **and** of someone else, at least
+///   [`COINJOIN_MIN_EQUAL`] equal outputs of one value with one yours and at least two not, at
+///   least as many inputs as equal outputs, and equal outputs at least half of all outputs.
+///   Ownership keeps an ordinary payment, which never spends your coin with a stranger's, out.
 ///
 /// The ratio test runs first, and addresses are hashed in a `HashSet`, so a large payout stays
 /// linear in its inputs and outputs. Addresses the store doesn't know (`None`) never count as a
