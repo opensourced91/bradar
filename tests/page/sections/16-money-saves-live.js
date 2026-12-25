@@ -40,3 +40,10 @@
       check(gap.includes("11 more inputs · #2–#12 · not yours") && !gap.includes("amt"),
         "a fold with an unknown value shows no total");
     }
+    // A peer chooses its own alias: it is shown as text, never markup.
+    {
+      const key = "02" + "ab".repeat(32);
+      BT.S.ln.view = { channels: [{ remote_pubkey: key, peer_alias: "<a href=//x>pay</a>" }] };
+      const row = BT.lnTxRowHTML({ kind: "sent", status: "succeeded", destination: key, amount_msat: 1000, fee_msat: 0, time: 1700000000 });
+      check(row.includes("to &lt;a href=//x&gt;pay&lt;/a&gt;") && !row.includes("<a href"), "a hostile peer alias is shown as text");
+    }
