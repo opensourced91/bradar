@@ -275,8 +275,8 @@ thread.
 **Known limits.** A connect (proxy + Tor circuit) can take up to ~130 s and isn't interruptible,
 so a Stop during it detaches the thread (the write gate holds). A block replaced by another at
 the *same* height that still contains our tx leaves the status — and so the stored `block_time`
-— unchanged (seconds to minutes off; a rescan doesn't change it either, since the status is
-equal).
+— unchanged (seconds to minutes off) until a rescan from scratch, which fetches every
+transaction and block time again.
 
 The engine's bounds are in [Limits and caps](security.md#limits-and-caps).
 

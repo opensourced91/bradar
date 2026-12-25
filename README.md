@@ -92,7 +92,7 @@ The [user guide](docs/user-guide.md#start-here) walks through each step with scr
 - **Screenshots:** `tools/screenshots.sh` rebuilds every image in `docs/images/` from the real
   app against the fake node (macOS: WKWebView via `osascript`, `sips`, `jq`). It uses a fresh
   scratch folder under the repo's git-ignored `tmp/` (never `/tmp` or `$TMPDIR`) and ports
-  47610–47612 (fixed: `APP_PORT` accepts only 47610, so the images do not depend on the runner;
+  47610–47613 (fixed: `APP_PORT` accepts only 47610, so the images do not depend on the runner;
   port 3000 is refused), builds into `$CARGO_TARGET_DIR`
   if set (else `tmp/target-shots`), and stops everything and deletes the scratch folder on
   exit. Test keys only. See [Architecture → Screenshots](docs/architecture/testing.md#screenshots).

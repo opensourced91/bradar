@@ -143,7 +143,7 @@ nobody has paid yet.
 
   ![Activity with All chosen: Pending holds an invoice waiting to be paid; November 2026 holds the Lightning payments (sent in flight, received by keysend, to yourself, sent with their fees, received); September 2020 the on-chain transactions — Channel close · swept, Channel close, Channel open — each with its wallet, confirmations and amount](../images/activity-all.png)
 
-  ![Activity with channel transactions: "Channel close · swept" and "Channel close" received, "Channel open" sent, each with the peer and the capacity](../images/activity-channels.png)
+  ![Activity with On-chain chosen and channel transactions: "Channel close · swept" and "Channel close" received, "Channel open" sent, each with the peer and the capacity](../images/activity-channels.png)
 
   With a Core Lightning node the tags come from its channel lists and forward chain moves:
   ![Activity with On-chain chosen and a Core Lightning node's channel transactions: "Channel close · swept" and "Channel close" received, "Channel open" sent, each with the peer and the capacity](../images/activity-channels-cln.png)
@@ -264,10 +264,11 @@ If a spend shows no fingerprint, run **Rescan from scratch** once
 > [!NOTE]
 > **These are heuristics, worked out on this device.** They are the rules of thumb chain
 > analysis uses, applied to your own history: they can miss things, and an observer may know
-> more (an exchange knows who you are). The notes are computed when you open a transaction,
-> from your local history only — no request goes anywhere and nothing is stored. Because the
-> app knows which output really is your change, it only says *an observer could tell* when the
-> observer's guess would be right.
+> more (an exchange knows who you are). Opening a transaction sends no request. The notes use
+> your local history and the stored answers of your own server about the addresses you paid
+> ([Settings → Privacy](settings.md#settings--privacy)). Because the app knows which output
+> really is your change, it only says *an observer could tell* when the observer's guess would
+> be right.
 
 > [!TIP]
 > **The list updates by itself — without jumping.** If you loaded older activity or opened a
@@ -402,7 +403,7 @@ What someone reading the blockchain could learn about **each coin you still hold
 on this device from your whole history — the same kind of notes as a transaction's
 [Privacy notes](#privacy-notes), seen from the coin.
 
-![Coins filtered to "Linked to KYC": a 0.00 347 000 change coin marked Caution, and a 0.00 060 000 coin labelled "Meetup again #nokyc" marked Exposed and opened: on the left its whole address, Path 0/14 · receive, Origin non-KYC, Received with its date and block, Linked "Group A · linked with 1 other coin", Linked to: "exchange-a — spent together (…) with a coin it paid you"; on the right Exposed — "This address received 2 times…" with its Why? · What you can do opened, Exposed — "This coin, marked non-KYC, is linked to 1 coin known to a KYC source — an observer who knows those are yours can tie this one to you too.", and Public key: visible on the blockchain — a spend from this address has already shown it, with its Why?; under them Edit label, View transaction and Show history; below, a 0.00 001 500 coin of the Spending wallet with No notes](../images/coins-privacy.png)
+![Coins filtered to "Linked to KYC": a 0.00 347 000 change coin marked Caution, and a 0.00 060 000 coin labelled "Meetup again #nokyc" marked Exposed and opened: on the left its whole address, Path 0/14 · receive, Origin non-KYC, Received with its date and block, Linked "Group A · linked with 1 other coin", Linked to: "exchange-a and exchange-b, each — spent together (…) with a coin it paid you"; on the right Exposed — "This address received 2 times…" with its Why? · What you can do opened, Exposed — "This coin, marked non-KYC, is linked to 1 coin known to exchange-a and exchange-b — an observer who knows those are yours can tie this one to you too.", and Public key: visible on the blockchain — a spend from this address has already shown it, with its Why?; under them Edit label, View transaction and Show history; below, a 0.00 001 500 coin of the Spending wallet with No notes](../images/coins-privacy.png)
 
 **Known to a KYC source.** A coin is **known to a KYC source** when you marked it KYC (a tag,
 or its wallet's default) or when you spent it in a [deposit](#origin-kyc-or-non-kyc) to a KYC
@@ -507,9 +508,10 @@ has an origin (from a tag or its wallet's default), nor while **Hide amounts** i
   choice when your coins or labels update; if a chosen source is not linked to a coin you hold,
   it goes back to **All**. It combines with the search and the wallet filter.
 - The notes are worked out when you open Coins — and again when your coins or labels change —
-  from your local history and the pending transactions; nothing is stored and no request goes
-  anywhere. If they can't be worked out, the error shows above the table and the coins are still
-  listed. With **Hide amounts** on, amounts inside the notes are masked.
+  from your local history and the pending transactions, and the stored answers of your own
+  server about the addresses you paid ([Settings → Privacy](settings.md#settings--privacy));
+  opening Coins sends no request. If they can't be worked out, the error shows above the table
+  and the coins are still listed. With **Hide amounts** on, amounts inside the notes are masked.
 
 ---
 

@@ -95,8 +95,8 @@ part:
   from below. They are real buttons (`aria-expanded`, `aria-controls`) over items rendered with
   `hidden`; the open folds are kept in `S.fold`, so a re-render keeps them, and `toggleFold`
   re-renders the view and returns focus to the button (the gap's top row). Amounts in a fold go
-  through `amt()` like any other. Already paged lists (Activity, Lightning payments) keep *Load
-  more*.
+  through `amt()` like any other. Already paged lists (Activity, Lightning payments) keep
+  *Load older activity*.
 
 The page never decides what a wallet *is*: type labels, the multisig flag and the first receive
 address come from the server (`config::wallet_kind`, `Wallet::first_address`).
@@ -111,9 +111,9 @@ Rationale: [D25](../adr/0025-transaction-history-view.md), [D31](../adr/0031-pen
 same block). A page's `next_cursor` is `height:txid` of its last item; `before=<cursor>` returns
 the txs strictly after it — the row-value comparison `(t.height, t.txid) < (?, ?)`. With no
 cursor the bound is `(i64::MAX, '')`, above every real row. Unlike an offset, a cursor can't
-produce duplicates or gaps when the engine stores new txs between two "Load more" clicks
-(tested). The server fetches `limit + 1` rows: the extra one only says a next page exists, so the
-last page has `next_cursor: null` and no empty page follows.
+produce duplicates or gaps when the engine stores new txs between two "Load older activity"
+clicks (tested). The server fetches `limit + 1` rows: the extra one only says a next page
+exists, so the last page has `next_cursor: null` and no empty page follows.
 
 **The type filter (D32).** A tx's type comes from the classifier, not from SQL, so a page with
 `type=` reads candidates in batches of at least `FILTER_BATCH` (100) — the same page query, from
@@ -224,10 +224,10 @@ flowchart LR
 - **No duplicates, no gaps** whatever the live engine stores between two loads (tested at every
   page size, with new items stored before each page): a source never reads before its own
   cursor, and what is stored meanwhile is newer than either position — it shows on a reload
-  (the *New transactions* banner), not on *Load more*. **One honest limit:** on-chain items keep
-  their source's order, by **height**. Two blocks whose times are out of order (consensus allows
-  a block's time to be earlier than its parent's, within limits; rare) can put a Lightning item
-  slightly out of time between them — never lost, never twice (tested).
+  (the *New transactions* banner), not on *Load older activity*. **One honest limit:** on-chain
+  items keep their source's order, by **height**. Two blocks whose times are out of order
+  (consensus allows a block's time to be earlier than its parent's, within limits; rare) can put
+  a Lightning item slightly out of time between them — never lost, never twice (tested).
 - **Filters.** `type=received|sent|internal` maps to Lightning received / sent / to yourself
   (`feed::ln_filter`). A **wallet** filter lists on-chain only (Lightning is the node's, not a
   wallet's). A **label search** `q` lists on-chain only too: memos aren't labels, and searching

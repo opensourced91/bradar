@@ -623,7 +623,7 @@ cat >"$SCRATCH/plan-lightning.json" <<EOF
   {"until": "!!document.querySelector('#ln-acc-body .ln-acc-list')", "timeout": 30, "wait": 0.5},
   {"js": "\$('h-ln-acc').scrollIntoView()", "wait": 0.5},
   {"shot": "settings-lightning-import", "clip": "#ln-acc-body", "pad": 8},
-  {"js": "location.hash = '#activity'", "wait": 2},
+  {"js": "location.hash = '#activity?source=onchain'", "wait": 2},
   {"until": "document.getElementById('tx-list').textContent.includes('Channel close')", "timeout": 30, "wait": 0.5},
   {"shot": "activity-channels", "height": 900},
   {"js": "location.hash = '#coins/history/$CLOSE:0'", "wait": 1},

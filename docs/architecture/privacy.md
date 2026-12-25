@@ -419,7 +419,7 @@ the group for every pair. The
 close-in-time sweep is bounded as described below; its advice is linear in the retained pairs and
 the other advice is linear in the coins.
 
-**Frontend.** `#privacy` (between Coins and Receive) renders `privacyTabHTML()` from
+**Frontend.** `#privacy` (between Coins and Lightning) renders `privacyTabHTML()` from
 `S.privacy` and the portfolio's rows (amount, label, address — joined by `txid:vout`), in the
 order Summary → What you can do → Who knows what → the evidence (groups, fingerprint) → Your
 Lightning node (D58). **Each finding is said once**, in What you can do; the evidence cards

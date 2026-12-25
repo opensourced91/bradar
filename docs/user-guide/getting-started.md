@@ -216,9 +216,13 @@ purpose, which makes it hard to guess. Setup is all or nothing — if the histor
 be created, the vault is removed again and you can retry.
 
 > [!WARNING]
-> **The passphrase is the only key, and there is no recovery.** If you forget it, you start
-> over with a new vault and re-enter your descriptors. Your coins are never at risk — only this
-> app's data.
+> **The passphrase is the only key, and there is no recovery.** If you forget it, your labels
+> can't be read. An older backup of `vault.age` opens with the passphrase it had then: see
+> [Backup and restore](maintenance.md#backup-and-restore) before you use one. Otherwise stop the
+> app, move `vault.age` and `history.db` (and any `history.db-…` file) out of the data
+> directory, start again and set up with your descriptors. The transactions rebuild from your
+> node; labels come back only from a labels export, and an encrypted one needs the passphrase
+> you gave when you exported it. Your coins are never at risk — only this app's data.
 
 The dashboard opens with **zero balances**: the history is still empty. The app builds it in
 the background (over Tor the first time can take minutes); the [status pill](maintenance.md#the-status-pill)
