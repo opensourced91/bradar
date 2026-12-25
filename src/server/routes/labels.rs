@@ -5,7 +5,9 @@
 //! **Import is two steps.** The preview parses and checks the whole file and keeps the result
 //! in the session's memory ([`PendingImport`]: one at a time, a few minutes, single use; gone at
 //! Lock or auto-lock with the session itself, and at a config save); nothing is written until
-//! the confirm, which checks every record against your wallets again inside its write.
+//! the confirm, which checks every record against your wallets again inside its write. The
+//! preview also says whether the history is complete (the engine is Live), so the page can
+//! warn when a record ignored early may be yours once sync finishes.
 //!
 //! **Passphrase work is single-flight and throttled** like unlock: the export's vault check and
 //! the decryption of an `.age` import take the KDF slot, and a wrong passphrase holds it for a
@@ -492,6 +494,9 @@ pub struct Preview {
     replacements: Vec<Replacement>,
     /// Replacements not listed.
     more_replacements: usize,
+    /// Whether the history is complete: the live engine is Live, so every item of your wallets
+    /// is known. `false` while connecting, catching up, offline or stopped.
+    history_complete: bool,
 }
 
 /// Why an `.age` import didn't open.
@@ -583,6 +588,7 @@ pub fn plan_import(
         shortened: parsed.shortened,
         replacements: Vec::new(),
         more_replacements: 0,
+        history_complete: false,
     };
     let mut rows = Vec::new();
     for record in parsed.records {
@@ -705,6 +711,10 @@ pub async fn import_preview(
             .as_mut()
             .filter(|u| Arc::ptr_eq(&u.db, &session_db))
             .ok_or_else(AppError::locked)?;
+        preview.history_complete = session
+            .engine
+            .as_ref()
+            .is_some_and(|engine| engine.view().phase == "live");
         session.pending_import = Some(PendingImport {
             token: token.clone(),
             created: Instant::now(),

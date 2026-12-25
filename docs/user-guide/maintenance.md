@@ -173,8 +173,9 @@ and every `history.db-…` sidecar must come from that same backup; never mix fi
 moments. Start and unlock.
 
 **Rebuild without a history backup:** put `vault.age` alone into an otherwise empty data
-directory, then start and unlock. An empty `history.db` is created and rebuilt by itself; then
-**import your labels export**.
+directory, then start and unlock. An empty `history.db` is created and rebuilt by itself; once
+the app is live, **import your labels export**. If you import it earlier, some labels may be
+ignored until the app is live — import the file again then.
 
 **Start over:** export your labels if you want to keep them, stop the app, then delete (or move)
 `vault.age`, `history.db` and any `history.db-…` file next to it from the data directory. The
@@ -231,8 +232,8 @@ next start shows the Setup page.
 | *This vault.age is in an old format that this app no longer opens. Nothing was changed. …* (unlock) | The vault was saved in a format this version doesn't read. Your files are untouched. | Stop the app, move `vault.age` and `history.db` out of the data directory (keep them as a backup), start again and set up with your descriptors — the history rebuilds from your node; your labels come back only from a labels export. |
 | *could not read the vault: vault format N is newer than this app understands (it reads up to M); update the app* (unlock) | The vault was written by a newer version of the app, which this one can't read. Nothing was changed. | Run the newer version again, or put back the whole data folder from your pre-update backup ([Updating the app](getting-started.md#updating-the-app)). Don't start over without your descriptors and a labels export. |
 | *The wallet or connection settings saved in this vault aren't accepted: … Nothing was changed. …* (unlock) | A saved descriptor isn't valid or has a key that isn't for mainnet, the Electrum or Lightning host isn't a v3 `.onion`, the Electrum port isn't from 1 to 65535, or the Tor proxy isn't on this computer ([why](getting-started.md#connection)). | As for the old format: move `vault.age` and `history.db` aside and set up again with mainnet descriptors, your onion address and a local proxy. |
-| *history.db was written by an older version of this app (schema N) that this one can't upgrade. Nothing was changed. …* (unlock) | The history file is older than this version can convert. Your files are untouched. | Stop the app, move `history.db` (and any `history.db-…` file next to it) out of the data directory, keeping it as a backup; start and unlock — the transactions rebuild by themselves — then import your labels export in **Settings → Data**. |
-| *history.db was written by a newer version of this app (schema N; this one knows up to M). Nothing was changed. …* (unlock) | You went back to an older version after a newer one had converted the data. | Run the newer version again, or put back the copy of the data folder you made before updating ([Updating the app](getting-started.md#updating-the-app)). Without that copy: stop the app, move `history.db` (and any `history.db-…` file next to it) aside, start and unlock — the transactions rebuild — then import your labels export. |
+| *history.db was written by an older version of this app (schema N) that this one can't upgrade. Nothing was changed. …* (unlock) | The history file is older than this version can convert. Your files are untouched. | Stop the app, move `history.db` (and any `history.db-…` file next to it) out of the data directory, keeping it as a backup; start and unlock — the transactions rebuild by themselves — then import your labels export in **Settings → Data** once the app is live. |
+| *history.db was written by a newer version of this app (schema N; this one knows up to M). Nothing was changed. …* (unlock) | You went back to an older version after a newer one had converted the data. | Run the newer version again, or put back the copy of the data folder you made before updating ([Updating the app](getting-started.md#updating-the-app)). Without that copy: stop the app, move `history.db` (and any `history.db-…` file next to it) aside, start and unlock — the transactions rebuild — then import your labels export once the app is live. |
 
 ### Sync and the status pill
 
@@ -249,7 +250,7 @@ next start shows the Setup page.
 | Sent back to the Unlock page | The app was restarted or locked — by you in another tab, a new unlock elsewhere, or auto-lock (terminal: `locked after inactivity`). | Unlock again. |
 | *Couldn't read local history: …* | The local database couldn't be read. | Lock, restart, unlock. If it persists, rebuild the history (last row). |
 | `history: ownership check failed (retried at next unlock): …` | The unlock-time housekeeping ([removing a wallet](settings.md#settings--wallets)) failed; nothing was deleted. | It retries at every unlock. If it keeps failing, rebuild the history (last row). |
-| **To rebuild the history** | — | Export your labels if you can, stop the app, move `history.db` and any `history.db-…` file next to it out of the data directory, start and unlock (the transactions rebuild by themselves), then import the labels export. |
+| **To rebuild the history** | — | Export your labels if you can, stop the app, move `history.db` and any `history.db-…` file next to it out of the data directory, start and unlock (the transactions rebuild by themselves), then import the labels export once the app is live. |
 
 <details>
 <summary><b>What the pill's reason can say</b></summary>

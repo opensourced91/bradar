@@ -412,6 +412,9 @@ labels…** and choose the file; the app shows **what would change** before anyt
 - **shortened to 255 characters**;
 - sometimes also **origin / spendable changes** and **already the same**.
 
+When the app isn't live yet and something was ignored, the preview also says *Some labels may
+be yours: the app hasn't finished syncing, so import this file again once the app is live.*
+
 **Import N labels** writes them all at once (or nothing, if something fails); **Cancel** drops
 the preview. Each record is checked against your wallets once more when you confirm: if you
 removed a wallet in between, its labels are not written, and the toast says so — *Imported 3

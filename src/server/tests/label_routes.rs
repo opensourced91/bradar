@@ -609,6 +609,68 @@ async fn labels_export_and_import_round_trip() {
     lock_session(&state).await;
 }
 
+// Importing before the history is complete still works, but the preview says so: walking,
+// processing, offline and live each report whether the history is complete.
+#[tokio::test]
+async fn label_import_preview_reports_whether_history_is_complete() {
+    let descriptor = format!("wpkh({}/0/*)", fake::TEST_XPUB);
+    let mut chain = fake::FakeChain::new(140);
+    let funded = chain.fund(&fake::address(&descriptor, 0, 0), 50_000, 100);
+    let txid = funded.txid.to_string();
+    chain.trickle(Duration::from_millis(1));
+    let node = FakeElectrum::start(chain).unwrap();
+    let path = TempPath::db("labels_import_history_live");
+    let config = Config {
+        tor_proxy: node.proxy(),
+        gap_limit: 1,
+        ..Config::for_tests(vec![Wallet::new("Single", descriptor)])
+    };
+    let (state, jar) = unlocked(config, &path);
+    let file = format!("{{\"type\":\"tx\",\"ref\":\"{txid}\",\"label\":\"Rent\"}}\n").into_bytes();
+    wait_view(&state, "walking", |v| {
+        v.phase == "catching_up"
+            && matches!(v.progress, Some(chain::live::Progress::Walking { .. }))
+    })
+    .await;
+    let p = preview(&state, &jar, file.clone(), None).await.unwrap();
+    assert_eq!(
+        p["history_complete"],
+        json!(false),
+        "walking is not complete"
+    );
+    wait_view(&state, "processing", |v| {
+        v.phase == "catching_up"
+            && matches!(v.progress, Some(chain::live::Progress::Processing { .. }))
+    })
+    .await;
+    let p = preview(&state, &jar, file.clone(), None).await.unwrap();
+    assert_eq!(
+        p["history_complete"],
+        json!(false),
+        "processing is not complete"
+    );
+    wait_view(&state, "live", |v| v.phase == "live").await;
+    let p = preview(&state, &jar, file, None).await.unwrap();
+    assert_eq!(
+        [&p["history_complete"], &p["new"], &p["ignored"],],
+        [&json!(true), &json!(1), &json!(0)],
+        "live: complete, and the label is for a known transaction"
+    );
+    lock_session(&state).await;
+
+    let path = TempPath::db("labels_import_history_offline");
+    let (state, jar) = unlocked(demo_config("127.0.0.1:9".into()), &path);
+    wait_view(&state, "offline", |v| v.phase == "offline").await;
+    let file = format!("{{\"type\":\"tx\",\"ref\":\"{txid}\",\"label\":\"Rent\"}}\n").into_bytes();
+    let p = preview(&state, &jar, file, None).await.unwrap();
+    assert_eq!(
+        p["history_complete"],
+        json!(false),
+        "offline is not complete"
+    );
+    lock_session(&state).await;
+}
+
 /// Origin changes count as import details, including records without a label, and round-trip.
 #[tokio::test]
 async fn label_import_applies_and_exports_origin_only_changes() {
