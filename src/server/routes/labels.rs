@@ -6,8 +6,8 @@
 //! in the session's memory ([`PendingImport`]: one at a time, a few minutes, single use; gone at
 //! Lock or auto-lock with the session itself, and at a config save); nothing is written until
 //! the confirm, which checks every record against your wallets again inside its write. The
-//! preview also says whether the history is complete (the engine is Live), so the page can
-//! warn when a record ignored early may be yours once sync finishes.
+//! preview also says whether the history was complete when the comparison began (the engine was
+//! already Live), so the page can warn when a record ignored early may be yours once sync finishes.
 //!
 //! **Passphrase work is single-flight and throttled** like unlock: the export's vault check and
 //! the decryption of an `.age` import take the KDF slot, and a wrong passphrase holds it for a
@@ -486,7 +486,8 @@ pub struct Preview {
     details: usize,
     /// Records that change nothing (label, origin and spendable already match).
     unchanged: usize,
-    /// Records not provably yours, of an unknown type, with a bad reference, or empty.
+    /// Records not provably yours, of an unknown type, with a bad reference, empty, or a record
+    /// with only an `origin` for an item with nothing stored.
     ignored: usize,
     /// Labels cut to 255 characters.
     shortened: usize,
@@ -494,8 +495,10 @@ pub struct Preview {
     replacements: Vec<Replacement>,
     /// Replacements not listed.
     more_replacements: usize,
-    /// Whether the history is complete: the live engine is Live, so every item of your wallets
-    /// is known. `false` while connecting, catching up, offline or stopped.
+    /// Whether the history was complete when the file comparison began: true only if the live
+    /// engine was already Live. Read once before `pending_txs` and the comparison; a sync that
+    /// finishes during the comparison leaves this `false` (one harmless extra sentence, never a
+    /// missed one). `false` while connecting, catching up, offline or stopped.
     history_complete: bool,
 }
 
@@ -650,6 +653,41 @@ pub async fn import_preview(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Preview>, AppError> {
+    #[cfg(test)]
+    let result = import_preview_inner(State(state), creds, headers, body, None).await;
+    #[cfg(not(test))]
+    let result = import_preview_inner(State(state), creds, headers, body).await;
+    result
+}
+
+/// Barrier-controlled pause between the import's file comparison and its answer, so a test can
+/// let the live engine finish before the answer is built.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct ImportPause {
+    pub(crate) reached: std::sync::Barrier,
+    pub(crate) resume: std::sync::Barrier,
+}
+
+/// [`import_preview`] with a test pause after the file comparison; see [`ImportPause`].
+#[cfg(test)]
+pub(crate) async fn import_preview_paused(
+    State(state): State<Arc<AppState>>,
+    creds: Creds,
+    headers: HeaderMap,
+    body: Bytes,
+    pause: Arc<ImportPause>,
+) -> Result<Json<Preview>, AppError> {
+    import_preview_inner(State(state), creds, headers, body, Some(pause)).await
+}
+
+async fn import_preview_inner(
+    State(state): State<Arc<AppState>>,
+    creds: Creds,
+    headers: HeaderMap,
+    body: Bytes,
+    #[cfg(test)] pause: Option<Arc<ImportPause>>,
+) -> Result<Json<Preview>, AppError> {
     let (config, db) = session_full(&state, &creds).ok_or_else(AppError::locked)?;
     touch(&state);
     if body.len() > MAX_IMPORT_BYTES {
@@ -694,6 +732,12 @@ pub async fn import_preview(
     } else {
         Zeroizing::new(body.to_vec())
     };
+    // Read before `pending_txs` and the comparison, and keep it: becoming Live while the file
+    // is compared must not turn an ignored record's answer into "history was complete".
+    let history_complete = locked(&state.unlocked)
+        .as_ref()
+        .and_then(|u| u.engine.as_ref())
+        .is_some_and(|engine| engine.view().phase == "live");
     let pending = pending_txs(&state);
     // A second handle on the same DB: the closure takes `db` (and borrows it for its lock
     // guard); this one stays here to check the session is still the same one afterwards.
@@ -707,6 +751,11 @@ pub async fn import_preview(
         plan_import(&conn, &owned, parsed).map_err(AppError::internal)
     })
     .await??;
+    #[cfg(test)]
+    if let Some(pause) = &pause {
+        pause.reached.wait();
+        pause.resume.wait();
+    }
     let token = new_token();
     {
         let mut guard = locked(&state.unlocked);
@@ -715,10 +764,7 @@ pub async fn import_preview(
             .as_mut()
             .filter(|u| Arc::ptr_eq(&u.db, &session_db))
             .ok_or_else(AppError::locked)?;
-        preview.history_complete = session
-            .engine
-            .as_ref()
-            .is_some_and(|engine| engine.view().phase == "live");
+        preview.history_complete = history_complete;
         session.pending_import = Some(PendingImport {
             token: token.clone(),
             created: Instant::now(),

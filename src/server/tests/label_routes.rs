@@ -671,6 +671,67 @@ async fn label_import_preview_reports_whether_history_is_complete() {
     lock_session(&state).await;
 }
 
+// The file is compared while the engine is still catching up; the engine becomes live before
+// the answer is built. The ignored own label must still report incomplete history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn label_import_preview_compared_before_live_is_not_complete() {
+    let descriptor = format!("wpkh({}/0/*)", fake::TEST_XPUB);
+    let mut chain = fake::FakeChain::new(140);
+    let funded = chain.fund(&fake::address(&descriptor, 0, 0), 50_000, 100);
+    let txid = funded.txid.to_string();
+    chain.trickle(Duration::from_millis(1));
+    let node = FakeElectrum::start(chain).unwrap();
+    let path = TempPath::db("labels_import_live_race");
+    let config = Config {
+        tor_proxy: node.proxy(),
+        gap_limit: 1,
+        ..Config::for_tests(vec![Wallet::new("Single", descriptor)])
+    };
+    let (state, jar) = unlocked(config, &path);
+    let file = format!("{{\"type\":\"tx\",\"ref\":\"{txid}\",\"label\":\"Rent\"}}\n").into_bytes();
+    wait_view(&state, "walking", |v| {
+        matches!(v.progress, Some(chain::live::Progress::Walking { .. }))
+    })
+    .await;
+    let pause = Arc::new(server::routes::labels::ImportPause {
+        reached: std::sync::Barrier::new(2),
+        resume: std::sync::Barrier::new(2),
+    });
+    let request = {
+        let (state, jar, pause) = (Arc::clone(&state), jar.clone(), Arc::clone(&pause));
+        tokio::spawn(async move {
+            server::routes::labels::import_preview_paused(
+                State(state),
+                jar,
+                axum::http::HeaderMap::new(),
+                file.into(),
+                pause,
+            )
+            .await
+        })
+    };
+    let reached = {
+        let pause = Arc::clone(&pause);
+        tokio::task::spawn_blocking(move || pause.reached.wait())
+    };
+    reached.await.unwrap();
+    wait_view(&state, "live", |v| v.phase == "live").await;
+    let resume = {
+        let pause = Arc::clone(&pause);
+        tokio::task::spawn_blocking(move || pause.resume.wait())
+    };
+    resume.await.unwrap();
+    let Json(p) = request.await.unwrap().ok().unwrap();
+    let p = serde_json::to_value(&p).unwrap();
+    assert_eq!(p["ignored"], json!(1), "your own label was ignored");
+    assert_eq!(
+        p["history_complete"],
+        json!(false),
+        "it was ignored before Live"
+    );
+    lock_session(&state).await;
+}
+
 // Two lines for one item merge field by field: a later line without a label keeps the earlier
 // label, and the label is stored and exported.
 #[tokio::test]
