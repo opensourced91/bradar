@@ -58,3 +58,9 @@
       check(p.length === 8 && p[3] === p[1] && p[4] === p[2] && p[5] > p[3] && p[7] === p[5],
         `the chart is a step line (${line})`);
     }
+    // A new block, or leaving Live, reloads the balances; an unchanged state does not.
+    {
+      const live = { store_version: 1, phase: "live", tip: 100, pending: {}, pending_version: 1 };
+      eq([BT.planReload(live, { ...live, tip: 101 }).portfolio, BT.planReload(live, { ...live, phase: "offline" }).portfolio,
+          BT.planReload(live, live).portfolio], [true, true, false], "a new block or leaving Live reloads the balances");
+    }
