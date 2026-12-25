@@ -208,7 +208,7 @@ With no vault yet, the browser shows **Set up your vault**.
 | **Tor proxy (on this machine)** | `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>`. Pre-filled with Tor's default `127.0.0.1:9050` (Tor Browser uses `127.0.0.1:9150`). |
 | **Electrum port** | The port behind your onion address, from `1` to `65535`. Pre-filled with `50001`. |
 | **Electrum onion address** | A **v3** onion: 56 letters and digits + `.onion`. No `http://`, no port. Case doesn't matter. |
-| **Gap limit** | How many **consecutive unused** addresses the app looks past before it stops. Default **20**, range **1–1000**. Raise it only if your wallet left long runs of unused addresses. |
+| **Gap limit** | How many **consecutive unused** addresses the app looks past before it stops. Default **20**, range **1–1000**. Raise it only if your wallet left long runs of unused addresses. An address the app has found stays watched, even if you lower the limit. |
 | **Vault passphrase** | **At least 12 characters.** A long phrase of several words is ideal. |
 
 Click **Create vault & unlock**. It takes a second or two: checking a passphrase is slow on

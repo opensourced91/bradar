@@ -69,6 +69,7 @@ sequenceDiagram
     E->>N: batched blockchain.scripthash.subscribe
     N-->>E: one status per address (null = unused)
   end
+  E->>N: batched subscribe, gap window from the highest probed or recorded used index
   E->>N: batched get_history, changed addresses only
   E->>E: each history must hash to its status (3 retries)
   E->>Y: record_addresses, then apply_histories
@@ -101,7 +102,15 @@ each window, then `Processing { done, total }` per chunk; leaving `CatchingUp` c
 2. For each wallet and chain: the shared gap walk (`gap_walk::walk`) with the **subscribe
    probe** — one batched `blockchain.scripthash.subscribe` per window of 100 addresses, which
    both subscribes and returns each status (`null` = unused). Every probed address is now
-   watched (`scripthash → wallet id, chain, index`), unused ones in the window included.
+   watched (`scripthash → wallet id, chain, index`), unused ones in the window included. The
+   chain's cursor starts at the higher of the walk's probed used indices and the highest index
+   the store recorded for that wallet and chain, and `Worker::extend` fills its gap window
+   **before** processing and the pending seed: `gap_limit` unused addresses follow that cursor,
+   subscribing the unused addresses in between too (Receive hands out the lowest unused one).
+   An address found in an earlier session therefore stays watched across reconnects, unlocks,
+   rescans and lower gap limits even when its status is unchanged; a recorded address emptied
+   by a reorg loses its address row when processed, so later catch-ups no longer start their
+   window from it. The gap limit's meaning for discovery (the walk) is unchanged.
 3. Process only the addresses that need it (`needs_processing`, pure): the node's status
    differs from the stored one; or the stored one is `NULL` (never processed); or the address is
    recorded but its status is now `null` (its txs vanished).
@@ -139,7 +148,9 @@ per address.
 5. **Gap-window extension**: for each chain, subscribe further addresses until `gap_limit`
    unused ones follow the last used one (window end `last_used + gap + 1`, in steps of ≤ 100,
    through `advance_index` so `MAX_ADDRESS_INDEX` is an error). Newly subscribed addresses that
-   are already used are processed in the same way (loop).
+   are already used are processed in the same way (loop). The catch-up extends once before its
+   first chunk and the pending seed (above); this loop keeps the window full as chunks move used
+   addresses.
 
 ### The live loop
 
@@ -424,7 +435,8 @@ Every "which addresses of this chain are used?" question goes through ONE functi
 The probe is a generic `FnMut(&[A]) -> Result<Vec<AddressUse<T>>, _>`, so it can hold a
 connection or a DB borrow (the engine's also checks its commands per window), and both the
 address type `A` and the payload type are the caller's — the engine walks `(index, Address)`
-pairs so its probe knows each address's index.
+pairs so its probe knows each address's index. The live engine's watch extends past the walk's
+gap from the highest used index (probed or recorded): see **Catch-up** above.
 
 ---
 
