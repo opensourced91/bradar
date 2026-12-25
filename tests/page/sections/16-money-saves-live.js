@@ -22,6 +22,12 @@
         const rest = KEPT.filter(k => !(k in values));
         eq(rest.map(k => body[k]), rest.map(k => asSaved[k]), `saving ${section} keeps every other setting as the server has it`);
       }
+      // The node's ticked wallets are added after the ones in force, which stay as they are.
+      const added = { name: "Node", descriptor: "wpkh(node)", origin: null, origin_source: null, source: "node", chain: null };
+      const ticked = BT.accountsPreset(server, { proposal: { accounts: [{ wallets: [{ name: "Node", descriptor: "wpkh(node)", source: "node" }] }] } }, new Set([0]));
+      const acc = BT.sectionPayload(server, "lnacc", ticked, "pw");
+      eq(KEPT.map(k => acc[k]), KEPT.map(k => k === "wallets" ? [...asSaved.wallets, added] : asSaved[k]),
+        "saving the node's ticked wallets keeps every other wallet and setting as the server has it");
     }
     // A pending payment is among the five recent rows, also with five stored ones.
     {
