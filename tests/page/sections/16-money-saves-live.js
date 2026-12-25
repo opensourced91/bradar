@@ -47,3 +47,14 @@
       const row = BT.lnTxRowHTML({ kind: "sent", status: "succeeded", destination: key, amount_msat: 1000, fee_msat: 0, time: 1700000000 });
       check(row.includes("to &lt;a href=//x&gt;pay&lt;/a&gt;") && !row.includes("<a href"), "a hostile peer alias is shown as text");
     }
+    // The chart's line: flat until the payment, then straight down or up at its time.
+    {
+      const T = 1700000000;
+      BT = boot({ hash: "#overview" }); await settle();
+      routes.unshift(["/api/history", [200, [[T, 100], [T + 86400 * 90, 50]]]]);
+      BT.onState(fx("live")); BT.onState({ ...fx("live"), store_version: fx("live").store_version + 1 }); await settle();
+      const line = /class="chart-line" d="([^"]*)"/.exec($("chart").innerHTML)?.[1] ?? "";
+      const p = line.replace(/[ML]/g, " ").trim().split(/\s+/).map(Number);
+      check(p.length === 8 && p[3] === p[1] && p[4] === p[2] && p[5] > p[3] && p[7] === p[5],
+        `the chart is a step line (${line})`);
+    }
