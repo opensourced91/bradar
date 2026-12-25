@@ -185,7 +185,7 @@ goes Offline and backs off.
 | `ROUND_SATS` | 10 000 sats | `privacy/heuristics.rs` | A "round" payment amount (0.0001 BTC multiples), D39. |
 | `WHIRLPOOL_POOLS` | 100 000 · 1 000 000 · 5 000 000 · 50 000 000 sats | `privacy/heuristics.rs` | Whirlpool's pool denominations (5 inputs × 5 outputs), D39. |
 | `WABISABI_MIN_COINS` | 50 (+ ≥ 5 values repeated ≥ 3 ×) | `privacy/heuristics.rs` | A WabiSabi round's minimum size, D39. |
-| `COINJOIN_MIN_EQUAL` | 3 | `privacy/heuristics.rs` | Equal outputs (with as many inputs, one yours and at least two not, and at least half of all outputs) for a generic coinjoin, D39. |
+| `COINJOIN_MIN_EQUAL` | 3 | `privacy/heuristics.rs` | Equal outputs (with as many inputs and one of the outputs yours) for a generic coinjoin, D39. |
 | `MAX_CLOSE_IN_TIME_COMPARISONS` / `MAX_CLOSE_IN_TIME_PAIRS` | 12 000 000 comparisons / 32 000 unordered pairs per privacy report | `privacy/groups.rs` | Bounds the six-block sweep and its output (at most two directed views per pair). The large-history measurement's honest fixture needs 11 796 375 comparisons and 31 125 pairs, so it is complete; a larger same-window history gets the rest of its report plus `close_in_time_truncated: true`. |
 | `PEEL_CHAIN_MIN` | 3 payments | `privacy/coins.rs` | The shortest peel chain worth a coin note (Caution), D40. |
 | `MAX_STEPS` | 50 steps | `privacy/provenance.rs` | The longest main line a coin's history shows; older steps are left out and the page says so, D42. |
