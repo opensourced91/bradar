@@ -570,7 +570,7 @@ pub(super) fn detect_coinjoin(tx: &TxView<'_>) -> Option<Coinjoin> {
             mixed: counts.into_iter().filter(|(_, n)| *n >= 2).collect(),
         });
     }
-    if !join_shaped(tx) {
+    if !join_shaped(tx, &counts) {
         return None;
     }
     let owned_values: Vec<u64> = tx
@@ -606,10 +606,15 @@ pub(super) fn detect_coinjoin(tx: &TxView<'_>) -> Option<Coinjoin> {
 ///   different ones. An input of unknown value counts as a distinct value (unknown never makes
 ///   a coinjoin more likely).
 ///
+/// A join of one denomination plus change (JoinMarket and similar) also qualifies when its
+/// inputs are yours **and** someone else's and its equal outputs are at least half of all
+/// outputs with at least two that aren't yours ([`equal_majority`]): ownership keeps an
+/// ordinary payment, which never spends your coin with a stranger's, out.
+///
 /// Addresses the store doesn't know (`None`) never count as a repeat. The rule's other condition,
 /// at least 5 inputs and 5 outputs, is left out: [`COINJOIN_MIN_EQUAL`] already admits smaller
 /// joins, and Whirlpool and WabiSabi have their own rules above.
-fn join_shaped(tx: &TxView<'_>) -> bool {
+fn join_shaped(tx: &TxView<'_>, counts: &HashMap<u64, u32>) -> bool {
     let (n_in, n_out) = (tx.inputs.len(), tx.outputs.len());
     let mut addresses: Vec<&str> = Vec::new();
     for o in &tx.outputs {
@@ -632,7 +637,39 @@ fn join_shaped(tx: &TxView<'_>) -> bool {
         tx.outputs.iter().filter_map(|o| o.value).collect();
     let distinct = known_in.len() + unknown_in + distinct_out.len();
     // `distinct ≤ (n_in + n_out) / 2`, in integers.
-    ratio_ok && distinct.saturating_mul(2) <= n_in + n_out
+    let distinct_ok = distinct.saturating_mul(2) <= n_in + n_out;
+    ratio_ok && (distinct_ok || equal_majority(tx, counts))
+}
+
+/// A join of one denomination plus change: inputs of yours **and** of someone else, at least
+/// [`COINJOIN_MIN_EQUAL`] equal outputs of one value of which one is yours and at least two are
+/// not, at least as many inputs as equal outputs, and equal outputs at least half of all
+/// outputs. Owned outputs are counted once per value, so the check is linear in the
+/// transaction's size.
+fn equal_majority(tx: &TxView<'_>, counts: &HashMap<u64, u32>) -> bool {
+    let mine = tx.inputs.iter().any(|i| i.owned.is_some());
+    let other = tx.inputs.iter().any(|i| i.owned.is_none());
+    if !mine || !other {
+        return false;
+    }
+    let mut owned: HashMap<u64, u32> = HashMap::new();
+    for value in tx
+        .outputs
+        .iter()
+        .filter(|o| o.owned.is_some())
+        .filter_map(|o| o.value)
+    {
+        *owned.entry(value).or_insert(0) += 1;
+    }
+    counts.iter().any(|(&value, &n)| {
+        let Some(&mine) = owned.get(&value) else {
+            return false;
+        };
+        n >= COINJOIN_MIN_EQUAL
+            && n.saturating_sub(mine) >= 2
+            && usize::try_from(n)
+                .is_ok_and(|n| n <= tx.inputs.len() && n.saturating_mul(2) >= tx.outputs.len())
+    })
 }
 
 /// **Coinjoin.** In a tx with a coinjoin shape ([`detect_coinjoin`]): each value of your

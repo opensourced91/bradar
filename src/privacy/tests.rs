@@ -977,10 +977,11 @@ fn the_generic_rule_counts_distinct_values_against_half_of_all_coins() {
     assert!(is_generic(&generic_join(4, 4, 4)));
     // 4 equal + 5 distinct: 1 + 6 = 7 > 13 / 2.
     assert!(!is_generic(&generic_join(4, 4, 5)));
-    // An input of unknown value counts as one more distinct value.
+    // The distinct-values rule fails (1 + 1 + 5 = 7 > 6), but inputs of yours and of someone
+    // else with equal outputs that are half of all outputs still make it a join.
     let mut unknown = generic_join(4, 4, 4);
     unknown.ins[3].value = None;
-    assert!(!is_generic(&unknown), "1 + 1 + 5 = 7 > 6");
+    assert!(is_generic(&unknown));
 }
 
 // ---------- exchange-type payout (D52) ----------
@@ -1762,6 +1763,230 @@ fn shape(ins: &[(i64, bool)], outs: &[(i64, bool)]) -> Tx {
 }
 
 #[test]
+fn coinjoin_shapes_and_lookalikes() {
+    // `n` participants, `per` inputs each, equal outputs + `changes` changes + `fee` outputs.
+    let round = |n: usize, per: usize, d: i64, changes: usize, fee: usize| {
+        let ins: Vec<_> = (0..n * per)
+            .map(|k| (d + 13_331 + 7_919 * k as i64, k < per))
+            .collect();
+        let mut outs: Vec<_> = (0..n).map(|k| (d, k == 0)).collect();
+        outs.extend((0..changes).map(|k| (101_003 + 5_407 * k as i64, k == 0)));
+        outs.extend((0..fee).map(|k| (33_333 + k as i64, false)));
+        shape(&ins, &outs)
+    };
+    let mut wasabi11 = round(40, 1, 10_000_000, 39, 1);
+    for k in 0..15 {
+        wasabi11 = wasabi11.output(20_000_000, Some(format!("l2-{k}")), EXT);
+    }
+    for k in 0..6 {
+        wasabi11 = wasabi11.output(40_000_000, Some(format!("l3-{k}")), EXT);
+    }
+    let whirl = |n: usize, premix: usize| {
+        let ins: Vec<_> = (0..n)
+            .map(|k| {
+                (
+                    1_000_000 + if k < premix { 1_000 + k as i64 } else { 0 },
+                    k == 0,
+                )
+            })
+            .collect();
+        let outs: Vec<_> = (0..n).map(|k| (1_000_000, k == 1)).collect();
+        shape(&ins, &outs)
+    };
+    let wasabi2 = |n: usize| {
+        let ins: Vec<_> = (0..n).map(|k| (200_000 + 977 * k as i64, k < 3)).collect();
+        let mut outs: Vec<_> = (0..n)
+            .map(|k| {
+                (
+                    [5_000, 10_000, 20_000, 50_000, 65_536, 100_000, 131_072][k % 7],
+                    k == 4,
+                )
+            })
+            .collect();
+        outs.extend((0..5).map(|k| (7_001 + k, k == 0)));
+        shape(&ins, &outs)
+    };
+    let mut not_input_owner = round(5, 1, 1_000_000, 4, 0);
+    not_input_owner.ins[0].owner = None;
+    not_input_owner.ins[0].path = None;
+    let generic = Some(CoinjoinKind::Generic);
+    let joins: Vec<(&str, Tx, Option<CoinjoinKind>)> = vec![
+        (
+            "JoinMarket 3 parties, 1 input each, taker sweep",
+            round(3, 1, 1_000_000, 2, 0),
+            generic,
+        ),
+        (
+            "JoinMarket 5 parties, 1 input each",
+            round(5, 1, 1_000_000, 5, 0),
+            generic,
+        ),
+        (
+            "JoinMarket 5 parties, 2 inputs each, sweep",
+            round(5, 2, 1_000_000, 4, 0),
+            generic,
+        ),
+        (
+            "JoinMarket 10 parties, 2 inputs each",
+            round(10, 2, 1_000_000, 10, 0),
+            generic,
+        ),
+        (
+            "JoinMarket, only the receiving account watched",
+            not_input_owner,
+            None,
+        ),
+        (
+            "Wasabi 1.0, 60 parties",
+            round(60, 1, 10_000_000, 59, 1),
+            generic,
+        ),
+        ("Wasabi 1.1, 40 parties, 3 levels", wasabi11, None),
+        (
+            "Wasabi 2, 150 inputs",
+            wasabi2(150),
+            Some(CoinjoinKind::Wabisabi),
+        ),
+        ("Wasabi 2 small coordinator, 30 inputs", wasabi2(30), None),
+        ("Whirlpool 5x5", whirl(5, 2), Some(CoinjoinKind::Whirlpool)),
+        ("Whirlpool 8x8", whirl(8, 4), generic),
+    ];
+    let batch = |ins: usize, eq: usize, rest: usize, ins_mine: bool| {
+        let i: Vec<_> = (0..ins)
+            .map(|k| (3_000_000 + 7_717 * k as i64, ins_mine))
+            .collect();
+        let mut o: Vec<_> = (0..eq).map(|k| (500_000, k == 0)).collect();
+        o.extend((0..rest).map(|k| (210_011 + 3_301 * k as i64, ins_mine && k == 0)));
+        shape(&i, &o)
+    };
+    let looks: Vec<(&str, Tx, Option<CoinjoinKind>)> = vec![
+        (
+            "exchange batch 1 in, 10 equal of 30",
+            batch(1, 10, 20, false),
+            None,
+        ),
+        (
+            "exchange batch 4 in, 4 equal of 20",
+            batch(4, 4, 16, false),
+            None,
+        ),
+        (
+            "exchange batch 5 in, 4 equal of 7",
+            batch(5, 4, 3, false),
+            None,
+        ),
+        (
+            "exchange batch 12 in, 10 equal of 11",
+            batch(12, 10, 1, false),
+            None,
+        ),
+        (
+            // An exchange payout from several inputs of one value is still accepted.
+            "exchange batch 6 equal in, 4 equal of 5",
+            shape(
+                &[(1_000_000, false); 6],
+                &[
+                    (500_000, true),
+                    (500_000, false),
+                    (500_000, false),
+                    (500_000, false),
+                    (3_990_000, false),
+                ],
+            ),
+            generic,
+        ),
+        (
+            "own split 3 in (one value) -> 3 equal + change",
+            shape(
+                &[(1_000_000, true); 3],
+                &[
+                    (900_000, true),
+                    (900_000, true),
+                    (900_000, true),
+                    (299_000, true),
+                ],
+            ),
+            None,
+        ),
+        (
+            "own split 4 in (different) -> 4 equal + change",
+            batch(4, 4, 1, true),
+            None,
+        ),
+        (
+            "own 5 in -> 5 x 1,000,000",
+            shape(&[(1_000_200, true); 5], &[(1_000_000, true); 5]),
+            None,
+        ),
+        (
+            "pay 2 friends, same amount to own cold wallet, 3 in",
+            batch(3, 3, 1, true),
+            None,
+        ),
+        (
+            "own consolidation 6 in -> 1",
+            shape(&[(100_000, true); 6], &[(599_000, true)]),
+            None,
+        ),
+        (
+            "PayJoin 2 in 2 out, you pay",
+            shape(
+                &[(900_000, true), (400_000, false)],
+                &[(700_000, false), (599_000, true)],
+            ),
+            None,
+        ),
+        (
+            "split, one input from an unwatched own wallet",
+            shape(
+                &[(1_000_000, true), (1_100_000, true), (1_200_000, false)],
+                &[
+                    (900_000, true),
+                    (900_000, true),
+                    (900_000, true),
+                    (599_000, true),
+                ],
+            ),
+            None,
+        ),
+        (
+            // A PayJoin that pays three equal amounts (one to yourself) fits the rule.
+            "PayJoin batch: 3 in, 3 equal, 1 yours",
+            shape(
+                &[(1_000_000, true), (1_100_000, true), (1_200_000, false)],
+                &[
+                    (900_000, true),
+                    (900_000, false),
+                    (900_000, false),
+                    (599_000, true),
+                ],
+            ),
+            generic,
+        ),
+    ];
+    assert_eq!((joins.len(), looks.len()), (11, 13));
+    let actual = |tx: &Tx| detect_coinjoin(&tx.view()).map(|c| c.kind);
+    let missed = joins
+        .iter()
+        .filter(|(_, tx, _)| actual(tx).is_none())
+        .count();
+    let false_joins = looks
+        .iter()
+        .filter(|(_, tx, _)| actual(tx).is_some())
+        .count();
+    let want_joins: Vec<_> = joins.iter().map(|(_, _, kind)| *kind).collect();
+    let got_joins: Vec<_> = joins.iter().map(|(_, tx, _)| actual(tx)).collect();
+    let want_looks: Vec<_> = looks.iter().map(|(_, _, kind)| *kind).collect();
+    let got_looks: Vec<_> = looks.iter().map(|(_, tx, _)| actual(tx)).collect();
+    assert!(
+        missed == 3 && false_joins == 2,
+        "joins: {missed} of 11 unrecognised {got_joins:?} (known limits: only the receiving account watched, Wasabi 1.1 with several levels, small WabiSabi rounds); look-alikes: {false_joins} of 13 accepted {got_looks:?} (known limits: an exchange payout from several inputs of one value, and a PayJoin that pays three equal amounts)"
+    );
+    assert_eq!(got_joins, want_joins, "joins");
+    assert_eq!(got_looks, want_looks, "look-alikes");
+}
+
+#[test]
 fn an_own_split_shows_the_kyc_merge_not_a_coinjoin() {
     use crate::labels::{Origin, OriginFrom};
     let tx = shape(
@@ -1815,4 +2040,48 @@ fn an_own_split_to_a_kyc_source_is_a_deposit_not_a_coinjoin() {
     let view = tx.view();
     assert!(detect_coinjoin(&view).is_none());
     assert!(is_deposit("tx", &view, Some(Origin::Kyc), &HashSet::new()));
+}
+
+#[test]
+fn a_five_party_join_shows_the_mixed_coin_and_its_toxic_change() {
+    let tx = shape(
+        &[
+            (1_200_000, true),
+            (830_000, false),
+            (2_410_000, false),
+            (655_000, false),
+            (910_000, false),
+        ],
+        &[
+            (500_000, true),
+            (500_000, false),
+            (500_000, false),
+            (500_000, false),
+            (500_000, false),
+            (699_000, true),
+            (330_500, false),
+            (1_910_700, false),
+            (155_300, false),
+        ],
+    );
+    let found = analyze(&tx.view(), &no_index(), &settings());
+    assert!(
+        found.iter().any(|f| f.kind
+            == FindingKind::CoinjoinMixed {
+                coinjoin: CoinjoinKind::Generic,
+                equal_outputs: 5,
+            }
+            && f.outputs == [0]
+            && f.level == Level::Note),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|f| f.kind
+            == FindingKind::ToxicChange {
+                coinjoin: CoinjoinKind::Generic,
+            }
+            && f.outputs == [5]
+            && f.level == Level::Caution),
+        "{found:?}"
+    );
 }

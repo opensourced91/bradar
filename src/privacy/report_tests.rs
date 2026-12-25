@@ -713,6 +713,38 @@ fn two_groups_spent_within_six_blocks_are_close_in_time() {
 }
 
 #[test]
+fn a_five_party_join_is_not_a_close_in_time_spend() {
+    let a: Vec<String> = (1..=9).map(|n| addr('w', n)).collect();
+    let fx = funding(1, 1_200_000, &a[0]);
+    let fy = funding(2, 100_000, &a[3]);
+    let mut join = tx(4).spend(&fx, 0);
+    for value in [830_000, 2_410_000, 655_000, 910_000] {
+        join = join.foreign(Some(value));
+    }
+    join = join.out(500_000, Some(a[1].clone()), MINE);
+    for k in 0..4 {
+        join = join.out(500_000, Some(addr('w', 0xb0 + k)), EXT);
+    }
+    join = join
+        .out(699_000, Some(a[2].clone()), MY_CHANGE)
+        .out(330_000, Some(addr('w', 0xb4)), EXT)
+        .out(1_910_000, Some(addr('w', 0xb5)), EXT)
+        .out(150_000, Some(addr('w', 0xb6)), EXT);
+    let py = pay_from(6, &fy, 0, &a[4], MY_CHANGE);
+    let rows = [fx, fy, join, py];
+    let r = report_of(&rows, &LabelIndex::default());
+    assert!(
+        r.groups.iter().all(|g| g.close_in_time.is_empty()),
+        "a coinjoin is never a close-in-time spend"
+    );
+    assert!(
+        !r.advice
+            .iter()
+            .any(|a| matches!(a.kind, AdviceKind::CloseInTime { .. }))
+    );
+}
+
+#[test]
 fn an_own_split_is_a_close_in_time_spend() {
     let a: Vec<String> = (1..=12).map(|n| addr('w', n)).collect();
     let (f1, f2, f3, f4) = (

@@ -374,6 +374,43 @@ fn coinjoins_skip_merged_inputs_keep_mixed_outputs_apart_and_link_toxic_change()
 }
 
 #[test]
+fn a_five_party_join_with_distinct_input_values_links_its_toxic_change() {
+    let a: Vec<String> = (1..=9).map(|n| addr('w', n)).collect();
+    // One coin of yours and four of others, all different values; five 500,000 outputs (one
+    // yours) and four distinct changes (one yours).
+    let fund = funding(1, 1_200_000, &a[0]);
+    let mut join = tx(2).spend(&fund, 0);
+    for value in [830_000, 2_410_000, 655_000, 910_000] {
+        join = join.foreign(Some(value));
+    }
+    join = join.out(500_000, Some(a[1].clone()), MINE);
+    for k in 0..4 {
+        join = join.out(500_000, Some(addr('w', 0xb0 + k)), EXT);
+    }
+    join = join
+        .out(699_000, Some(a[2].clone()), MY_CHANGE)
+        .out(330_500, Some(addr('w', 0xb4)), EXT)
+        .out(1_910_700, Some(addr('w', 0xb5)), EXT)
+        .out(155_300, Some(addr('w', 0xb6)), EXT);
+    let rows = [fund, join];
+    let g = graph_of(&rows);
+    assert_eq!(
+        g.group(&a[0]),
+        g.group(&a[2]),
+        "the toxic change stays linked to the coin you put in"
+    );
+    let path = g
+        .path(g.node(&a[0]).unwrap(), g.node(&a[2]).unwrap())
+        .expect("a path between input and toxic change");
+    assert_eq!(path[0].kind, LinkKind::ToxicChange);
+    assert_ne!(
+        g.group(&a[0]),
+        g.group(&a[1]),
+        "the mixed output is linked to nothing"
+    );
+}
+
+#[test]
 fn an_own_split_links_its_inputs_as_spent_together_not_as_a_coinjoin() {
     let a: Vec<String> = (1..=7).map(|n| addr('w', n)).collect();
     let (f1, f2, f3) = (
