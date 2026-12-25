@@ -984,6 +984,17 @@ fn the_generic_rule_counts_distinct_values_against_half_of_all_coins() {
     assert!(is_generic(&unknown));
 }
 
+#[test]
+fn an_input_of_unknown_value_counts_as_one_more_distinct_value() {
+    // No input of yours, so only the distinct-values shape can accept it.
+    let mut join = generic_join(4, 4, 4);
+    join.ins[0].owner = None;
+    join.ins[0].path = None;
+    assert!(is_generic(&join), "1 + 5 = 6, half of 12");
+    join.ins[3].value = None;
+    assert!(!is_generic(&join), "1 + 1 + 5 = 7 > 6");
+}
+
 // ---------- exchange-type payout (D52) ----------
 
 /// A payment to you (no input of yours) with `outputs` outputs: yours first, the others to
