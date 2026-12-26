@@ -601,3 +601,13 @@ data; Core Lightning's unknown Taproot type leaves the Taproot count out rather 
 zero. Chain-move facts are pruned only once the stream is caught up, so a follow-up sweep split
 across pages or calls and out-of-order heights stays linked. These add no new credential
 permission and no schema change.
+
+**2026-12-26 — a Core Lightning payment in flight and an unknown failed amount.**
+For choice 5, while no part of a group has succeeded, the head's `amount_msat` is the checked
+sum of the **pending** parts (`in_flight`), never retried failed attempts; once any part is
+complete it keeps the rule over the complete parts. A group with no pending part — an all-failed
+group waiting for its seal or a failed head — has no amount the node gives: the Activity feed
+sends `amount_msat: null` and the page leaves the amount blank, never 0. A real 0 (a pending
+part of 0 msat) stays a known 0. The stored `ln_payments.amount_msat` stays `NOT NULL` and holds
+0 only as the placeholder the list maps to `None` from the head's status, group id and
+pending-part presence; there is no schema change and no new node request.

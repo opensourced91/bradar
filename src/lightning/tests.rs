@@ -801,11 +801,11 @@ async fn a_reused_highest_invoice_index_is_discovered() {
     )
     .unwrap();
     assert!(history_page.rows.iter().any(|movement| {
-        movement.amount_msat == replacement.amount_msat && movement.memo == replacement.memo
+        movement.amount_msat == Some(replacement.amount_msat) && movement.memo == replacement.memo
     }));
     assert!(synced.latest.iter().any(|movement| {
         movement.kind == "received"
-            && movement.amount_msat == replacement.amount_msat
+            && movement.amount_msat == Some(replacement.amount_msat)
             && movement.memo == replacement.memo
     }));
 

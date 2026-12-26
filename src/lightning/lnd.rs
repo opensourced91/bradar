@@ -945,8 +945,10 @@ impl LightningNode for Lnd {
         Ok(ChannelBalance {
             local: raw.local_balance.sat,
             remote: raw.remote_balance.sat,
-            unsettled_local: raw.unsettled_local_balance.sat,
-            unsettled_remote: raw.unsettled_remote_balance.sat,
+            // LND adds incoming HTLCs to its `unsettled_local_balance` and outgoing ones to
+            // `unsettled_remote_balance`; the app's fields are named by direction (out, in).
+            unsettled_local: raw.unsettled_remote_balance.sat,
+            unsettled_remote: raw.unsettled_local_balance.sat,
             pending_open_local: raw.pending_open_local_balance.sat,
             pending_open_remote: raw.pending_open_remote_balance.sat,
         })
