@@ -57,7 +57,7 @@ doesn't see colours: ↙ received, ↗ sent, ⇄ to yourself or between your wal
   Lightning amount, and an opening channel's money may still be in the on-chain amount until its
   funding transaction confirms.
 
-  ![The total balance with, under it, the on-chain amount and the Lightning amount](../images/overview-total-lightning.png)
+  ![The total balance with, under it, the on-chain amount, the Lightning amount and a line naming the money in opening and closing channels](../images/overview-total-lightning.png)
 
 - **Pending** — when transactions touching your wallets wait to be mined: how many, how much
   is **Incoming** and **Outgoing**, and a link to them in Activity.
@@ -77,10 +77,10 @@ doesn't see colours: ↙ received, ↗ sent, ⇄ to yourself or between your wal
 
   ![The Lightning card on Overview: the node's name, "Connected · block N", can send and can receive amounts with a bar, and the number of channels](../images/overview-lightning.png)
 - **Recent activity** — the first five rows of [Activity](#activity): your transactions and,
-  with a Lightning node, your Lightning payments, pending ones first. Dates carry their year,
-  and a Lightning payment still on its way says **In flight** before its date. Click a
-  transaction to open it in Activity, a Lightning payment for Activity's Lightning payments;
-  **View all activity** opens the full list.
+  with a Lightning node, your Lightning payments, pending ones first. Confirmed transactions and
+  Lightning payments carry their year in their dates, and a Lightning payment still on its way
+  says **In flight** before its date. Click a transaction to open it in Activity, a Lightning
+  payment for Activity's Lightning payments; **View all activity** opens the full list.
 
 **What you can do**
 
@@ -95,12 +95,12 @@ doesn't see colours: ↙ received, ↗ sent, ⇄ to yourself or between your wal
 
 > [!NOTE]
 > **When the app can't reach your node**, everything stays visible. Under the total a line says
-> how fresh it is: *as of block N · last contact X ago* once it has been Live, or *from the
-> history stored here · not checked with your node yet* when it is offline from the start. While
-> it is reading your histories, it says *still reading your history · this total can still
-> change*. The pending box says *Pending transactions unavailable while offline.*
+> how fresh it is: *as of block N · last contact X ago* once your node has given a block since
+> the unlock, or *from the history stored here · not checked with your node yet* when it hasn't.
+> While it is reading your histories, the line says *still reading your history · this total can
+> still change*. The pending box says *Pending transactions unavailable while offline.*
 >
-> ![The Overview while offline: the pill reads "Offline — retrying in a few seconds", the balance is still shown, and the pending box says "Pending transactions unavailable while offline."](../images/overview-offline.png)
+> ![The Overview while offline: the pill reads "Offline — retrying in a few seconds", the total shows the on-chain amount with "Lightning not included: its balance isn't known" and the stored-history line, the chart is "On-chain balance over time", and the pending box says "Pending transactions unavailable while offline."](../images/overview-offline.png)
 
 <a id="wallet-types"></a>
 

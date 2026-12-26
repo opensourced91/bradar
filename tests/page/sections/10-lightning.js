@@ -337,28 +337,29 @@
       const whenText = new Date(knownTip * 1000).toLocaleString("en-US",
         { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
       const states = [
-        ["connecting", { ...lnNoBal, state: "connecting" }, "Lightning not included: its balance isn't known"],
-        ["offline since unlock", { ...lnNoBal, state: "offline", error: "x" }, "Lightning not included: its balance isn't known"],
-        ["macaroon refused", { ...lnNoBal, state: "refused", error: "x" }, "Lightning not included: its balance isn't known"],
-        ["macaroon without the balance call", { ...lnFx, balance: null }, "Lightning not included: its balance isn't known"],
-        ["offline after an answer", { ...lnFx, state: "offline", last_contact: knownTip, error: "x" },
-          `Lightning ${asBtc(lnLocal)} BTC as of ${whenText}`],
-        ["connected", lnFx, `Lightning ${asBtc(lnLocal)} BTC`],
+        { name: "connecting", ln: { ...lnNoBal, state: "connecting" }, want: "Lightning not included: its balance isn't known" },
+        { name: "offline since unlock", ln: { ...lnNoBal, state: "offline", error: "x" }, want: "Lightning not included: its balance isn't known" },
+        { name: "macaroon refused", ln: { ...lnNoBal, state: "refused", error: "x" }, want: "Lightning not included: its balance isn't known" },
+        { name: "macaroon without the balance call", ln: { ...lnFx, balance: null }, want: "Lightning not included: its balance isn't known" },
+        { name: "offline after an answer", ln: { ...lnFx, state: "offline", last_contact: knownTip, error: "x" },
+          want: `Lightning ${asBtc(lnLocal)} BTC as of ${whenText}`, dated: true },
+        { name: "refused after an answer", ln: { ...lnFx, state: "refused", last_contact: knownTip, error: "x" },
+          want: `Lightning ${asBtc(lnLocal)} BTC as of ${whenText}`, dated: true },
+        { name: "connected", ln: lnFx, want: `Lightning ${asBtc(lnLocal)} BTC` },
       ];
-      for (const [name, ln, want] of states) {
+      for (const { name, ln, want, dated = false } of states) {
         BT = boot({ hash: "#overview", ln }); await settle();
         sources[0].emit("state", liveState); await settle();
         const split = $("hero-split");
         check(!split.hidden && split.textContent.includes(want), `the total's split — ${name}`);
         if (name === "macaroon without the balance call")
           check($("ln-card").textContent.includes("Connected"), "no balance call: the card still says Connected");
-        if (name === "offline after an answer" || name === "connected")
-          eq(split.textContent.includes(" as of "), name === "offline after an answer", `the Lightning balance's date — ${name}`);
+        eq(split.textContent.includes(" as of "), dated, `the Lightning balance's date — ${name}`);
         $("hide-toggle").click(); await settle();
         const masked = $("hero-split").textContent;
         check(!masked.includes(asBtc(onchain)) && !masked.includes(asBtc(lnLocal)) && masked.includes("amount hidden") &&
               (want.includes("not included") ? masked.includes("Lightning not included")
-                : masked.includes(" as of ") === (name === "offline after an answer")),
+                : masked.includes(" as of ") === dated),
           `the total's split, amounts hidden — ${name}`);
         $("hide-toggle").click(); await settle();
       }
@@ -391,10 +392,7 @@
 
       BT = boot({ hash: "#overview" }); await settle();
       sources[0].emit("state", liveState); await settle();
-      const noNodeHeading = $("h-chart").textContent ||
-        /<h2 id="h-chart">([^<]*)<\/h2>/.exec(readFile(`${root}/src/web/index.html`))[1];
-      const noNodeMoving = /id="hero-moving"/.test(readFile(`${root}/src/web/index.html`)) ? $("hero-moving") : null;
-      check($("hero-split").hidden && (!noNodeMoving || noNodeMoving.hidden) && noNodeHeading === "Balance over time" &&
+      check($("hero-split").hidden && $("hero-moving").hidden && $("h-chart").textContent === "Balance over time" &&
         $("wallet-cards").innerHTML.includes("of total") && !$("wallet-cards").innerHTML.includes("of on-chain"),
         "no Lightning node: no Lightning lines, plain chart title and shares of total");
     }
@@ -408,14 +406,15 @@
       sources[0].emit("state", liveState); await settle();
       const whenDay = new Date(feed[0].time * 1000).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
       const recentText = $("recent").textContent;
-      check(recentText.includes("In flight") && recentText.includes(whenDay) && /\b20\d\d\b/.test(recentText),
-        "Recent: a Lightning payment in flight says so, and its date has a year");
+      const tags = recentText.match(/In flight/g) || [];
+      check(tags.length === 1 && recentText.includes(whenDay) && /\b20\d\d\b/.test(recentText),
+        "Recent: one Lightning payment in flight says so, and its date has a year");
       const row = BT.lnTxRowHTML(feed[3]);
       check(row.includes("+ fee 15.410 sats"), `a Lightning fee is on top of the amount (${row})`);
       check(!BT.lnTxRowHTML(feed[1]).includes("ln-fee"), "a received Lightning payment has no fee");
       $("hide-toggle").click(); await settle();
       const hidRecent = $("recent").textContent;
-      check(hidRecent.includes("In flight") && hidRecent.includes(whenDay) && !/\d\.\d\d \d{3}/.test(hidRecent) &&
+      check((hidRecent.match(/In flight/g) || []).length === 1 && hidRecent.includes(whenDay) && !/\d\.\d\d \d{3}/.test(hidRecent) &&
         hidRecent.includes("amount hidden"), "Hide amounts: In flight and its date stay, the amount is masked");
       const hidFee = BT.lnTxRowHTML(feed[3]);
       check(hidFee.includes("+ fee") && hidFee.includes("amount hidden") && !hidFee.includes("15.410"),

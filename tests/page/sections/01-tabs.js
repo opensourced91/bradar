@@ -109,14 +109,12 @@
           "callout: nothing (never 'offline') while connecting or catching up");
 
     // The total's age and the chart's text, without a Lightning node: offline since unlock, while
-    // histories are read, walking addresses, and offline after Live; with amounts shown and hidden.
+    // histories are read, walking addresses, a catch-up with nothing new, and offline after a
+    // block; with amounts shown and hidden.
     {
       const chartLabel = () => tagsIn($("chart").innerHTML, (n, a) => n === "svg")[0].attrs["aria-label"];
-      const heading = () => $("h-chart").textContent ||
-        /<h2 id="h-chart">([^<]*)<\/h2>/.exec(readFile(`${root}/src/web/index.html`))[1];
-      eq(heading(), "Balance over time", "no Lightning node: the chart's heading");
-      const movingEl = /id="hero-moving"/.test(readFile(`${root}/src/web/index.html`)) ? $("hero-moving") : null;
-      check(cards.includes("of total") && !cards.includes("of on-chain") && $("hero-split").hidden && (!movingEl || movingEl.hidden),
+      eq($("h-chart").textContent, "Balance over time", "no Lightning node: the chart's heading");
+      check(cards.includes("of total") && !cards.includes("of on-chain") && $("hero-split").hidden && $("hero-moving").hidden,
         "no Lightning node: the shares are of total, no Lightning lines");
       const label = chartLabel();
       check(label.startsWith("Balance over time: ") && label.includes(`${asBtc(50000)} BTC`) &&
@@ -124,11 +122,12 @@
         "the chart's aria-label spells out its title and its first, highest and current balances");
       const states = [
         ["walking addresses", { ...liveState, phase: "catching_up", tip: null, progress: { stage: "walking", checked: 400 } }, ""],
+        ["catch-up with nothing new", { ...liveState, phase: "catching_up", tip: 870120, progress: { stage: "processing", done: 0, total: 0 } }, ""],
         ["histories being read", { ...liveState, phase: "catching_up", tip: 870120, progress: { stage: "processing", done: 120, total: 340 } },
           "still reading your history · this total can still change"],
         ["offline since unlock", { ...liveState, phase: "offline", tip: null, retry_at: 1, error: "could not reach the tor proxy" },
           "from the history stored here · not checked with your node yet"],
-        ["offline after Live", { ...liveState, phase: "offline", tip: 140, last_contact: 1_800_000_000, retry_at: 1, error: "x" },
+        ["offline after a block", { ...liveState, phase: "offline", tip: 140, last_contact: 1_800_000_000, retry_at: 1, error: "x" },
           "as of block 140 · last contact"],
       ];
       for (const [name, st, want] of states) {

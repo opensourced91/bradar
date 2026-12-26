@@ -567,8 +567,10 @@ any same-origin GET.
 | Labels | each coin's shown label (`coin_inherited`, D34) | the same |
 
 The page loads it at open (D17) and again whenever an event says the phase, tip, pending amounts
-or the store changed. Under the total its age is the block and last contact once it has been
-Live, or that it comes from the stored history while not yet checked with the node.
+or the store changed. Under the total `asOfText` gives its age: while histories are read,
+*still reading your history · this total can still change*; offline or stopped, *as of block N ·
+last contact X ago* once the node has given a block since the unlock, else *from the history
+stored here · not checked with your node yet*.
 Each request reads the stored UTXOs, the label index and the pending overlay while holding the DB
 lock, taking the live-state lock second (the engine's commit order). It releases both locks before
 the pure portfolio fold, so a request sees a confirmation wholly in the stored rows or wholly

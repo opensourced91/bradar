@@ -196,8 +196,8 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
   `toggleFold` — the long lists, D58; `sourceListHTML` — source names in a sentence, folded when
   long; `msatText`; `satsAmt` — Lightning outside Activity), `router.js`
   (`parseHash`, `route`, `showTab`, `activityHref`), `overview.js` (`totalSplitHTML`,
-  `totalMovingHTML`, `chartText` — the total's parts and age, moving channel money, the chart's
-  text), `activity.js` (`FINDINGS`, `ioListHTML`,
+  `totalMovingHTML`, `chartTitle`, `chartText` — the total's parts and age, moving channel money,
+  the chart's title and text), `activity.js` (`FINDINGS`, `ioListHTML`,
   `lnTxRowHTML`, `waitingRowHTML`, `setTxSource` — the feed's Lightning rows, D58), `coins.js` (`coinRows`, `coinDetailHTML`,
   `keyMark` — the key-visibility marker, D66, `coinSourcesHTML`, `loadPrivacy`, `parseSource`, `showCoinsFor`), `privacy-tab.js` (`privacyTabHTML`, `ADVICE`, `adviceIndex`, `shareText`, `whoKnowsHTML`, `whoRowHTML`, `whoDatesText`), `coin-history.js`
   (`historyHTML`, `treeHTML`, `forkColumns`, `setZoom` / `fitZoom` — the tree and its zoom, D58), `receive.js`, `labels.js`, `lightning.js` (`lightningHTML`, `lnPaymentsLineHTML`), `settings.js`

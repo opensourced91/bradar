@@ -47,6 +47,8 @@
     if (v?.pending?.total_limbo) parts.push(`${satsAmt(v.pending.total_limbo)} on their way back`);
     return parts.length ? `<span>Not in the Lightning amount: ${parts.join(" · ")}</span>` : "";
   }
+  // The chart's title (pure): with a Lightning node it holds on-chain history only.
+  const chartTitle = () => lnConnected() ? "On-chain balance over time" : "Balance over time";
 
   function renderOverview() {
     const p = S.p;
@@ -62,7 +64,7 @@
     const moving = $("hero-moving");
     moving.innerHTML = p && node ? totalMovingHTML(S.ln.view) : "";
     moving.hidden = !moving.innerHTML;
-    $("h-chart").textContent = node ? "On-chain balance over time" : "Balance over time";
+    $("h-chart").textContent = chartTitle();
     const lnBox = $("ln-overview");
     const lnShown = node;
     lnBox.hidden = !lnShown;
@@ -191,7 +193,7 @@
   // The chart in words for screen readers (pure): its title, and where it starts, its highest
   // point and where it is now. Amounts are masked when hidden, worded as such.
   function chartText(pts) {
-    const title = lnConnected() ? "On-chain balance over time" : "Balance over time";
+    const title = chartTitle();
     const amount = v => S.hide ? "amount hidden" : `${amtText(v)} ${unitLabel()}`;
     const top = pts.reduce((a, b) => (b[1] > a[1] ? b : a));
     const first = pts[0], last = pts[pts.length - 1];
