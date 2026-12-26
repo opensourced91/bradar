@@ -328,3 +328,73 @@
     const before3 = feedReads();
     sources[0].emit("lightning", 101); await settle();
     eq(feedReads(), before3 + 1, "a changed skipped-amount note: read again");
+
+    // The total says what it holds, what is missing and how old it is; the chart and shares
+    // say on-chain with a node; opening and closing money is named. Shown and hidden.
+    {
+      const lnNoBal = { ...lnFx, balance: null, node: null, channels: null, pending: null };
+      const knownTip = 1_795_000_000;
+      const whenText = new Date(knownTip * 1000).toLocaleString("en-US",
+        { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+      const states = [
+        ["connecting", { ...lnNoBal, state: "connecting" }, "Lightning not included: its balance isn't known"],
+        ["offline since unlock", { ...lnNoBal, state: "offline", error: "x" }, "Lightning not included: its balance isn't known"],
+        ["macaroon refused", { ...lnNoBal, state: "refused", error: "x" }, "Lightning not included: its balance isn't known"],
+        ["macaroon without the balance call", { ...lnFx, balance: null }, "Lightning not included: its balance isn't known"],
+        ["offline after an answer", { ...lnFx, state: "offline", last_contact: knownTip, error: "x" },
+          `Lightning ${asBtc(lnLocal)} BTC as of ${whenText}`],
+        ["connected", lnFx, `Lightning ${asBtc(lnLocal)} BTC`],
+      ];
+      for (const [name, ln, want] of states) {
+        BT = boot({ hash: "#overview", ln }); await settle();
+        sources[0].emit("state", liveState); await settle();
+        const split = $("hero-split");
+        check(!split.hidden && split.textContent.includes(want), `the total's split — ${name}`);
+        if (name === "macaroon without the balance call")
+          check($("ln-card").textContent.includes("Connected"), "no balance call: the card still says Connected");
+        if (name === "offline after an answer" || name === "connected")
+          eq(split.textContent.includes(" as of "), name === "offline after an answer", `the Lightning balance's date — ${name}`);
+        $("hide-toggle").click(); await settle();
+        const masked = $("hero-split").textContent;
+        check(!masked.includes(asBtc(onchain)) && !masked.includes(asBtc(lnLocal)) && masked.includes("amount hidden") &&
+              (want.includes("not included") ? masked.includes("Lightning not included")
+                : masked.includes(" as of ") === (name === "offline after an answer")),
+          `the total's split, amounts hidden — ${name}`);
+        $("hide-toggle").click(); await settle();
+      }
+
+      BT = boot({ hash: "#overview", ln: lnFx }); await settle();
+      sources[0].emit("state", liveState); await settle();
+      const totalHTML = $("total").innerHTML;
+      check(totalHTML.includes(asBtc(onchain + lnLocal)) && !totalHTML.includes(asBtc(onchain + lnLocal + 740000 + 120000)),
+        "the total is on-chain plus the Lightning balance; opening and closing money is not counted");
+      const moving = $("hero-moving");
+      check(!moving.hidden && moving.textContent === "Not in the Lightning amount: 740,000 sats opening · 120,000 sats on their way back",
+        "opening and closing money is named under the total, not called missing");
+      check($("h-chart").textContent === "On-chain balance over time" && $("wallet-cards").innerHTML.includes("of on-chain") &&
+        !$("wallet-cards").innerHTML.includes("of total"), "with a Lightning node: the chart and shares say on-chain");
+      const label = () => tagsIn($("chart").innerHTML, (n, a) => n === "svg")[0].attrs["aria-label"];
+      check(label().startsWith("On-chain balance over time: ") && label().includes(`${asBtc(97500)} BTC`) &&
+        label().includes("highest") && label().includes("since"), "the chart's aria-label says its title and figures");
+      $("hide-toggle").click(); await settle();
+      check(!$("hero-moving").textContent.includes("740,000") && !$("hero-moving").textContent.includes("120,000") &&
+        $("hero-moving").textContent.includes("amount hidden") && $("hero-moving").textContent.includes("opening") &&
+        $("hero-moving").textContent.includes("on their way back"),
+        "Hide amounts: the opening and closing amounts are masked, the words stay");
+      const hiddenLabel = label();
+      check(hiddenLabel.startsWith("On-chain balance over time: ") && hiddenLabel.includes("amount hidden") &&
+        !/\d\.\d\d \d{3}/.test(hiddenLabel) && !hiddenLabel.includes(" BTC") && !hiddenLabel.includes("sats"),
+        "Hide amounts: the chart's aria-label masks the amounts");
+      check(!$("wallet-cards").innerHTML.includes("of on-chain") && !$("wallet-cards").innerHTML.includes("%"),
+        "Hide amounts: the shares are gone");
+      $("hide-toggle").click(); await settle();
+
+      BT = boot({ hash: "#overview" }); await settle();
+      sources[0].emit("state", liveState); await settle();
+      const noNodeHeading = $("h-chart").textContent ||
+        /<h2 id="h-chart">([^<]*)<\/h2>/.exec(readFile(`${root}/src/web/index.html`))[1];
+      const noNodeMoving = /id="hero-moving"/.test(readFile(`${root}/src/web/index.html`)) ? $("hero-moving") : null;
+      check($("hero-split").hidden && (!noNodeMoving || noNodeMoving.hidden) && noNodeHeading === "Balance over time" &&
+        $("wallet-cards").innerHTML.includes("of total") && !$("wallet-cards").innerHTML.includes("of on-chain"),
+        "no Lightning node: no Lightning lines, plain chart title and shares of total");
+    }

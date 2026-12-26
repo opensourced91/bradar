@@ -195,12 +195,15 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
   `head.js` (opens the IIFE: `api`, state), `format.js` (`amt`, masks, `foldMore` / `foldRuns` /
   `toggleFold` — the long lists, D58; `sourceListHTML` — source names in a sentence, folded when
   long; `msatText`; `satsAmt` — Lightning outside Activity), `router.js`
-  (`parseHash`, `route`, `showTab`, `activityHref`), `overview.js`, `activity.js` (`FINDINGS`, `ioListHTML`,
+  (`parseHash`, `route`, `showTab`, `activityHref`), `overview.js` (`totalSplitHTML`,
+  `totalMovingHTML`, `chartText` — the total's parts and age, moving channel money, the chart's
+  text), `activity.js` (`FINDINGS`, `ioListHTML`,
   `lnTxRowHTML`, `waitingRowHTML`, `setTxSource` — the feed's Lightning rows, D58), `coins.js` (`coinRows`, `coinDetailHTML`,
   `keyMark` — the key-visibility marker, D66, `coinSourcesHTML`, `loadPrivacy`, `parseSource`, `showCoinsFor`), `privacy-tab.js` (`privacyTabHTML`, `ADVICE`, `adviceIndex`, `shareText`, `whoKnowsHTML`, `whoRowHTML`, `whoDatesText`), `coin-history.js`
   (`historyHTML`, `treeHTML`, `forkColumns`, `setZoom` / `fitZoom` — the tree and its zoom, D58), `receive.js`, `labels.js`, `lightning.js` (`lightningHTML`, `lnPaymentsLineHTML`), `settings.js`
   (`sectionPayload`, `SECTION_IDS`, `openAsk` — the passphrase asked on Save), `live.js`
-  (`connectEvents`, `planReload`, `pillModel`), `wire.js` (the event wiring, `window.BT`; closes the IIFE).
+  (`connectEvents`, `planReload`, `pillModel`, `asOfText`), `wire.js` (the event wiring,
+  `window.BT`; closes the IIFE).
 
 ## `tests/` and `tools/`
 

@@ -544,8 +544,10 @@ any same-origin GET.
   the D29 message — with the last error as the `title`, a tone (the dot's
   colour) and a pulse that `prefers-reduced-motion` turns off; an `aria-live="polite"` region;
   the offline countdown and "ago" are re-rendered every second in 10-second steps (so the live
-  region isn't chatty). `asOfText` adds "as of block N · last contact X ago" under the total
-  while offline or stopped.
+  region isn't chatty). `asOfText` puts the total's age under it: while histories are being
+  read, *still reading your history · this total can still change*; offline or stopped,
+  *as of block N · last contact X ago* when a block is known, else *from the history stored here ·
+  not checked with your node yet*; nothing otherwise.
 - All server text reaches the DOM through `textContent`, `title` or `esc()`.
 - Unlock and Lock use `fetch`, not a plain form post: under `Referrer-Policy: no-referrer` a
   navigational form POST carries `Origin: null`, which the Origin guard (correctly) refuses.
@@ -565,7 +567,8 @@ any same-origin GET.
 | Labels | each coin's shown label (`coin_inherited`, D34) | the same |
 
 The page loads it at open (D17) and again whenever an event says the phase, tip, pending amounts
-or the store changed. While not Live the page labels it "as of block N · last contact X ago".
+or the store changed. Under the total its age is the block and last contact once it has been
+Live, or that it comes from the stored history while not yet checked with the node.
 Each request reads the stored UTXOs, the label index and the pending overlay while holding the DB
 lock, taking the live-state lock second (the engine's commit order). It releases both locks before
 the pure portfolio fold, so a request sees a confirmation wholly in the stored rows or wholly

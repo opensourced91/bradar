@@ -84,7 +84,8 @@ part:
   grouped sats, a fee always in sats (`feeText`), received green and sent in the normal text
   colour — never red, which is kept for errors (`app.css`).
 - **Hide amounts has two masks only**: `MASK` for anything that is or reveals an amount (fee
-  rates and chart ticks included), `LABEL_MASK_TEXT` for labels (`format.js`).
+  rates, chart ticks and the chart's screen-reader text included), `LABEL_MASK_TEXT` for labels
+  (`format.js`).
 - **Every server string goes through `esc()` or `textContent`**, and every event is wired with
   `addEventListener` in `wire.js` (the CSP allows no inline code; `head.js`).
 - **A list that can grow folds through one helper** (D58, `format.js`): `foldMore` shows the
