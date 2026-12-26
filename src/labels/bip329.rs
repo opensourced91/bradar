@@ -219,7 +219,8 @@ pub struct ExportRecord<'a> {
     /// the `origin`; absent when a multisig's keys take different steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keypath: Option<String>,
-    /// `addr`: confirmed heights with activity on the address.
+    /// `addr`: settled heights (≥ 6 confirmations) with activity on the address; absent when
+    /// the tip is unknown (an empty list means "unused").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heights: Option<Vec<u32>>,
 }

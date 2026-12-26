@@ -756,3 +756,45 @@ fn export_keypath_follows_each_descriptors_own_steps() {
         "different steps: no keypath ({descriptor})"
     );
 }
+
+/// An `addr` record's `heights` holds only settled heights (as `settled_height`), and the field
+/// is absent when the tip is unknown (an empty list means "unused").
+#[test]
+fn export_omits_unsettled_heights_and_unknown_tip() {
+    let path = TempPath::db("labels_heights");
+    let seg = fake::segwit_descriptor();
+    let (mut conn, seg_id, _) = db(&path);
+    save(
+        &mut conn,
+        LabelType::Addr,
+        &addr(&seg, 0, 0),
+        "Salary",
+        Some(&seg_id),
+    )
+    .unwrap();
+    let record = |tip| {
+        let bytes = export(&conn, &config(), tip).unwrap();
+        let line = std::str::from_utf8(&bytes).unwrap().lines().next().unwrap();
+        serde_json::from_str::<serde_json::Value>(line).unwrap()
+    };
+    // Tip at the block of tx 3 (height 130): height 100 is settled, 130 is not (needs 135).
+    assert_eq!(
+        record(Some(130))["heights"],
+        serde_json::json!([100]),
+        "only settled heights"
+    );
+    assert!(
+        record(None).get("heights").is_none(),
+        "no tip: no heights field at all"
+    );
+    assert_eq!(
+        record(Some(100))["heights"],
+        serde_json::json!([]),
+        "known tip, none settled: empty list"
+    );
+    assert_eq!(
+        record(Some(135))["heights"],
+        serde_json::json!([100, 130]),
+        "six confirmations: both settled"
+    );
+}
