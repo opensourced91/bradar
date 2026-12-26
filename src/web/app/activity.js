@@ -127,14 +127,14 @@
   }
 
   // A Lightning payment in the Activity row grid (D58, pure): its icon, kind, memo or the node
-  // it went to, *In flight*, the amount in the current unit with its fee (in sats) under it.
-  // No detail to open: a plain row.
+  // it went to, *In flight*, the amount in the current unit with its fee (in sats, with a `+`
+  // because it is on top of the amount) under it. No detail to open: a plain row.
   function lnTxRowHTML(r) {
     const d = lnDir(r);
     const status = r.status === "in_flight" ? `<span class="tag pend">In flight</span>` : "";
     // The fee is known once a payment succeeded (in flight it may still change; failed: none).
     const fee = r.kind !== "received" && r.status === "succeeded" && known(r.fee_msat)
-      ? `<span class="ln-fee">${lnFee(r.fee_msat)}</span>` : "";
+      ? `<span class="ln-fee">+ ${lnFee(r.fee_msat)}</span>` : "";
     return `
       <li class="tx ln-tx${d === "failed" ? " ln-failed" : ""}">
         <div class="tx-row">

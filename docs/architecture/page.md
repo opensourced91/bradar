@@ -84,7 +84,8 @@ part:
   grouped sats, a fee always in sats (`feeText`), received green and sent in the normal text
   colour — never red, which is kept for errors (`app.css`).
 - **Hide amounts has two masks only**: `MASK` for anything that is or reveals an amount (fee
-  rates and chart ticks included), `LABEL_MASK_TEXT` for labels (`format.js`).
+  rates, chart ticks and the chart's screen-reader text included), `LABEL_MASK_TEXT` for labels
+  (`format.js`).
 - **Every server string goes through `esc()` or `textContent`**, and every event is wired with
   `addEventListener` in `wire.js` (the CSP allows no inline code; `head.js`).
 - **A list that can grow folds through one helper** (D58, `format.js`): `foldMore` shows the
@@ -241,10 +242,12 @@ flowchart LR
 node; in the hash as `#activity?source=lightning`, plain `#activity` = All) is `S.tx.source`.
 A Lightning row (`lnTxRowHTML`) uses the transaction row grid without a detail to open; its
 amount follows the BTC/sats switch (`msatText`: BigInt, the leftover msat as three more decimals)
-while its fee stays in sats. The Pending group lists the unpaid invoices with their expiry
-(`waitingRowHTML`); *N failed Lightning payments · show* sends `failed=1`. Overview's *Recent
-activity* is the feed's first five; a change of `/api/lightning`'s history counts or latest
-movements reloads the feed like a store change does.
+while its fee stays in sats, marked with a `+` because it is on top of the amount. The Pending
+group lists the unpaid invoices with their expiry (`waitingRowHTML`); *N failed Lightning
+payments · show* sends `failed=1`. Overview's *Recent activity* is the feed's first five; its
+Lightning rows are dated by day with their year, and a payment in flight says *In flight* before
+the date; a change of `/api/lightning`'s history counts or latest movements reloads the feed like
+a store change does.
 
 **Fee rate (D26).** The server returns facts — `fee`, `vsize` (and in the detail `tx_fee`); the
 page computes `fee / vsize` and prints it with one decimal (`12.4 sat/vB`). In a row the rate

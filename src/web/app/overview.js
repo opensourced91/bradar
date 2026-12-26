@@ -30,6 +30,26 @@
       `<span class="callout-note">Unconfirmed until mined — view in Activity</span></a>` };
   }
 
+  // The total's two parts (pure): Lightning's says when its balance isn't known, so it isn't in
+  // the total, and how old it is once the node stops answering.
+  function totalSplitHTML(p, v) {
+    const ln = lnLocal(v);
+    const old = known(ln) && ["offline", "refused"].includes(v?.state) && known(v?.last_contact)
+      ? ` <span class="pending">as of ${esc(fmtDayTime(v.last_contact))}</span>` : "";
+    const part = known(ln) ? `Lightning ${amt(ln)}${old}` : "Lightning not included: its balance isn't known";
+    return `<span>On-chain ${amt(p.total_confirmed)}</span><span class="sep" aria-hidden="true">·</span><span>${part}</span>`;
+  }
+  // What opening and closing channels hold (pure): not in the Lightning part above. An opening
+  // channel's coins may still be in the on-chain part, until its funding transaction confirms.
+  function totalMovingHTML(v) {
+    const parts = [];
+    if (v?.balance?.pending_open_local) parts.push(`${satsAmt(v.balance.pending_open_local)} opening`);
+    if (v?.pending?.total_limbo) parts.push(`${satsAmt(v.pending.total_limbo)} on their way back`);
+    return parts.length ? `<span>Not in the Lightning amount: ${parts.join(" · ")}</span>` : "";
+  }
+  // The chart's title (pure): with a Lightning node it holds on-chain history only.
+  const chartTitle = () => lnConnected() ? "On-chain balance over time" : "Balance over time";
+
   function renderOverview() {
     const p = S.p;
     // The unified balance (D45): on-chain plus what you hold in Lightning channels, when known.
@@ -37,12 +57,16 @@
     $("total").innerHTML = p
       ? `${amt(Number(p.total_confirmed) + (ln ?? 0), { unit: false })}<span class="unit-big">${unitLabel()}</span>`
       : `<span class="muted">Loading…</span>`;
+    const node = lnConnected();
     const split = $("hero-split");
-    split.hidden = !(p && known(ln));
-    split.innerHTML = p && known(ln)
-      ? `<span>On-chain ${amt(p.total_confirmed)}</span><span class="sep" aria-hidden="true">·</span><span>Lightning ${amt(ln)}</span>` : "";
+    split.innerHTML = p && node ? totalSplitHTML(p, S.ln.view) : "";
+    split.hidden = !split.innerHTML;
+    const moving = $("hero-moving");
+    moving.innerHTML = p && node ? totalMovingHTML(S.ln.view) : "";
+    moving.hidden = !moving.innerHTML;
+    $("h-chart").textContent = chartTitle();
     const lnBox = $("ln-overview");
-    const lnShown = !!S.ln.view && S.ln.view.state !== "not_configured";
+    const lnShown = node;
     lnBox.hidden = !lnShown;
     $("ln-card").innerHTML = lnShown ? lightningCardHTML(S.ln.view, nowSec()) : "";
     const callout = pendingCallout(S.recent, livePhase());
@@ -55,13 +79,15 @@
   }
 
   // One compact card per wallet (pure), a link to Coins filtered to that wallet: the whole name,
-  // the type on its own line under it, the balance with its share of the total, "N coins ·
-  // pending …" on one line, a thin share bar. Hidden amounts mask the balance, the share and
-  // the bar alike. A share is exact at the ends: one that would print as 0% reads <0.1%, and one
-  // below the whole that would print as 100% reads >99% (the bar keeps its width).
+  // the type on its own line under it, the balance with its share of the total (with a Lightning
+  // node, of the on-chain total), "N coins · pending …" on one line, a thin share bar. Hidden
+  // amounts mask the balance, the share and the bar alike. A share is exact at the ends: one that
+  // would print as 0% reads <0.1%, and one below the whole that would print as 100% reads >99%
+  // (the bar keeps its width).
   function walletCardsHTML(p) {
     if (!p.wallets.length) return `<p class="msg">No wallets configured.</p>`;
     const total = Number(p.total_confirmed) || 0;
+    const scope = lnConnected() ? "on-chain" : "total";
     return p.wallets.map(w => {
       const coins = p.utxos.filter(u => u.wallet === w.wallet).length;
       const share = total > 0 ? (Number(w.confirmed) / total) * 100 : 0;
@@ -70,7 +96,7 @@
         : share < 100 && share.toFixed(0) === "100" ? ">99"
         : share.toFixed(share >= 10 ? 0 : 1);
       const shareText = S.hide ? "" :
-        `<span class="wshare">${pct}%<span class="sr"> of total</span></span>`;
+        `<span class="wshare">${pct}%<span class="sr"> of ${scope}</span></span>`;
       const bar = S.hide ? "" :
         `<svg class="share" viewBox="0 0 100 2" preserveAspectRatio="none" aria-hidden="true" focusable="false">` +
         `<rect class="share-bg" width="100" height="2" rx="1"/><rect class="share-fg" width="${share.toFixed(2)}" height="2" rx="1"/></svg>`;
@@ -106,9 +132,10 @@
       // A Lightning payment (D58: the merged feed): its row opens Activity's Lightning rows.
       if (t.source === "lightning") {
         const d = lnDir(t);
+        const flight = t.status === "in_flight" ? `<span class="pending">In flight</span> · ` : "";
         return `<li><a class="tx-row" href="#activity?source=lightning">
           <span class="tx-ico ${d === "failed" ? "self" : d}">${ICONS[d === "failed" ? "out" : d]}</span>
-          <span class="tx-main"><span class="tx-type">${lnKindText(t)}</span><span class="tx-sub">${lnSubText(t, S.ln.view)}</span></span>
+          <span class="tx-main"><span class="tx-type">${lnKindText(t)}</span><span class="tx-sub">${flight}${lnSubText(t, S.ln.view, fmtDay)}</span></span>
           <span class="tx-wallets">Lightning</span>
           <span class="tx-amt ${d}">${lnAmt(t.amount_msat, d)}</span></a></li>`;
       }
@@ -163,6 +190,16 @@
     return out;
   }
 
+  // The chart in words for screen readers (pure): its title, and where it starts, its highest
+  // point and where it is now. Amounts are masked when hidden, worded as such.
+  function chartText(pts) {
+    const title = chartTitle();
+    const amount = v => S.hide ? "amount hidden" : `${amtText(v)} ${unitLabel()}`;
+    const top = pts.reduce((a, b) => (b[1] > a[1] ? b : a));
+    const first = pts[0], last = pts[pts.length - 1];
+    return `${title}: ${amount(first[1])} on ${fmtDay(first[0])}; highest ${amount(top[1])} on ${fmtDay(top[0])}; ${amount(last[1])} since ${fmtDay(last[0])}`;
+  }
+
   function renderChart(data) {
     const box = $("chart");
     const pts = (Array.isArray(data) ? data : [])
@@ -201,7 +238,7 @@
     d += ` L ${X(xMax).toFixed(1)} ${Y(vs[n - 1]).toFixed(1)}`;
     const area = `${d} L ${X(xMax).toFixed(1)} ${Y(0).toFixed(1)} L ${X(xMin).toFixed(1)} ${Y(0).toFixed(1)} Z`;
     box.innerHTML =
-      `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Balance over time" preserveAspectRatio="xMidYMid meet">
+      `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(chartText(pts))}" preserveAspectRatio="xMidYMid meet">
         <g class="chart-grid">${grid}</g>
         <path class="chart-area" d="${area}"/>
         <path class="chart-line" d="${d}"/>

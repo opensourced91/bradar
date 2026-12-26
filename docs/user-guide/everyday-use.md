@@ -47,18 +47,28 @@ doesn't see colours: ↙ received, ↗ sent, ⇄ to yourself or between your wal
 
 - **Total balance** — the **confirmed** total of all your wallets. With a
   [Lightning node connected](settings.md#connect-your-lightning-node), it adds what you hold in your
-  channels (what you can send), and a line under it splits the two:
+  channels (what you can send), and a line under it splits the two — `On-chain … · Lightning …`.
+  When the node's balance isn't known (connecting, offline, a refused macaroon or rune, or a
+  credential without the balance call), the line says `Lightning not included: its balance isn't
+  known` and the total is your on-chain balance alone. A Lightning balance from an earlier answer
+  carries the date of that answer (`as of …`) while the node is offline or refused. Money in a
+  channel that is opening or closing is named on a line of its own under the total (`Not in the
+  Lightning amount: 740,000 sats opening · 120,000 sats on their way back`): it isn't in the
+  Lightning amount, and an opening channel's money may still be in the on-chain amount until its
+  funding transaction confirms.
 
-  ![The total balance with, under it, the on-chain amount and the Lightning amount](../images/overview-total-lightning.png)
+  ![The total balance with, under it, the on-chain amount, the Lightning amount and a line naming the money in opening and closing channels](../images/overview-total-lightning.png)
 
 - **Pending** — when transactions touching your wallets wait to be mined: how many, how much
   is **Incoming** and **Outgoing**, and a link to them in Activity.
-- **Balance over time** — a step chart of your confirmed history. Hover to read a date and
-  balance. Dates carry their year when the chart spans more than one year.
+- **Balance over time** — a step chart of your confirmed on-chain history, titled **On-chain
+  balance over time** with a [Lightning node](lightning.md#lightning) connected. Hover to read a
+  date and balance. Dates carry their year when the chart spans more than one year. Screen readers
+  hear its first, highest and current balances, masked by *Hide amounts*.
 - **Wallets** — one card per wallet (up to four per row): its whole name with its
-  [type](#wallet-types) under it, confirmed balance, **share of the total**, *N coins*, and
-  *pending +…* or *pending −…* while a payment to or from it waits to be mined. Click a card for
-  [Coins](#coins) showing that wallet's coins only.
+  [type](#wallet-types) under it, confirmed balance, **share of the total** (with a Lightning
+  node, of your on-chain total), *N coins*, and *pending +…* or *pending −…* while a payment to
+  or from it waits to be mined. Click a card for [Coins](#coins) showing that wallet's coins only.
 - **Lightning** — with a node connected, a card: its name, its state (*Connected · block N*,
   *Offline — retrying in …*, …), what you **can send** and **can receive** (in sats), and how many
   channels. Click it, or **View Lightning**, for the
@@ -67,9 +77,10 @@ doesn't see colours: ↙ received, ↗ sent, ⇄ to yourself or between your wal
 
   ![The Lightning card on Overview: the node's name, "Connected · block N", can send and can receive amounts with a bar, and the number of channels](../images/overview-lightning.png)
 - **Recent activity** — the first five rows of [Activity](#activity): your transactions and,
-  with a Lightning node, your Lightning payments, pending ones first. Click a transaction to
-  open it in Activity, a Lightning payment for Activity's Lightning payments; **View all
-  activity** opens the full list.
+  with a Lightning node, your Lightning payments, pending ones first. Confirmed transactions and
+  Lightning payments carry their year in their dates, and a Lightning payment still on its way
+  says **In flight** before its date. Click a transaction to open it in Activity, a Lightning
+  payment for Activity's Lightning payments; **View all activity** opens the full list.
 
 **What you can do**
 
@@ -78,16 +89,18 @@ doesn't see colours: ↙ received, ↗ sent, ⇄ to yourself or between your wal
   ![The Overview with Hide amounts on: every amount, the pending amounts, the chart scale and the wallet balances are replaced by dots](../images/overview-hidden.png)
 
   Every amount becomes `•••• ••• •••` — balances, fees, fee rates (`•••• ••• ••• sat/vB`) and
-  the chart's scale and tooltip; the wallet shares and bars disappear; [labels](#labels) become
-  `••••` and their editors close. Screen readers hear *amount hidden* / *label hidden*.
-  Transactions, addresses, dates and types stay visible.
+  the chart's scale, tooltip and text for screen readers; the wallet shares and bars disappear;
+  [labels](#labels) become `••••` and their editors close. Screen readers hear *amount hidden* /
+  *label hidden*. Transactions, addresses, dates and types stay visible.
 
 > [!NOTE]
 > **When the app can't reach your node**, everything stays visible. Under the total a line says
-> how fresh it is — *as of block N · last contact X ago* — and the pending box says *Pending
-> transactions unavailable while offline.*
+> how fresh it is: *as of block N · last contact X ago* once your node has given a block since
+> the unlock, or *from the history stored here · not checked with your node yet* when it hasn't.
+> While it is reading your histories, the line says *still reading your history · this total can
+> still change*. The pending box says *Pending transactions unavailable while offline.*
 >
-> ![The Overview while offline: the pill reads "Offline — retrying in a few seconds", the balance is still shown, and the pending box says "Pending transactions unavailable while offline."](../images/overview-offline.png)
+> ![The Overview while offline: the pill reads "Offline — retrying in a few seconds", the total shows the on-chain amount with "Lightning not included: its balance isn't known" and the stored-history line, the chart is "On-chain balance over time", and the pending box says "Pending transactions unavailable while offline."](../images/overview-offline.png)
 
 <a id="wallet-types"></a>
 

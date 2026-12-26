@@ -108,6 +108,47 @@
     check([null, "connecting", "catching_up"].every(ph => BT.pendingCallout({ loaded: true, available: false, pending: [] }, ph) === null),
           "callout: nothing (never 'offline') while connecting or catching up");
 
+    // The total's age and the chart's text, without a Lightning node: offline since unlock, while
+    // histories are read, walking addresses, a catch-up with nothing new, and offline after a
+    // block; with amounts shown and hidden.
+    {
+      const chartLabel = () => tagsIn($("chart").innerHTML, (n, a) => n === "svg")[0].attrs["aria-label"];
+      eq($("h-chart").textContent, "Balance over time", "no Lightning node: the chart's heading");
+      check(cards.includes("of total") && !cards.includes("of on-chain") && $("hero-split").hidden && $("hero-moving").hidden,
+        "no Lightning node: the shares are of total, no Lightning lines");
+      const label = chartLabel();
+      check(label.startsWith("Balance over time: ") && label.includes(`${asBtc(50000)} BTC`) &&
+            label.includes(`${asBtc(97500)} BTC`) && label.includes(`${asBtc(47500)} BTC`) && label.includes("highest"),
+        "the chart's aria-label spells out its title and its first, highest and current balances");
+      const states = [
+        ["walking addresses", { ...liveState, phase: "catching_up", tip: null, progress: { stage: "walking", checked: 400 } }, ""],
+        ["catch-up with nothing new", { ...liveState, phase: "catching_up", tip: 870120, progress: { stage: "processing", done: 0, total: 0 } }, ""],
+        ["histories being read", { ...liveState, phase: "catching_up", tip: 870120, progress: { stage: "processing", done: 120, total: 340 } },
+          "still reading your history · this total can still change"],
+        ["offline since unlock", { ...liveState, phase: "offline", tip: null, retry_at: 1, error: "could not reach the tor proxy" },
+          "from the history stored here · not checked with your node yet"],
+        ["offline after a block", { ...liveState, phase: "offline", tip: 140, last_contact: 1_800_000_000, retry_at: 1, error: "x" },
+          "as of block 140 · last contact"],
+      ];
+      for (const [name, st, want] of states) {
+        sources[0].emit("state", st); await settle();
+        const asof = $("asof");
+        check(want ? !asof.hidden && asof.textContent.includes(want) : asof.hidden, `total's age — ${name}`);
+        $("hide-toggle").click(); await settle();
+        check($("total").innerHTML.includes("amount hidden") && !$("total").innerHTML.includes(asBtc(portfolio.total_confirmed)) &&
+              (want ? $("asof").textContent.includes(want) : $("asof").hidden),
+          `total's age — ${name}, amounts hidden`);
+        $("hide-toggle").click(); await settle();
+      }
+      $("hide-toggle").click(); await settle();
+      const masked = chartLabel();
+      check(masked.startsWith("Balance over time: ") && masked.includes("amount hidden") &&
+            !/\d\.\d\d \d{3}/.test(masked) && !masked.includes(" BTC"),
+        "Hide amounts: the chart's aria-label masks the amounts");
+      $("hide-toggle").click(); await settle();
+      sources[0].emit("state", liveState); await settle();
+    }
+
     // ---- 3. activity: filters (server-side), groups, rows, details ----
     G.location.hash = "#activity"; fire("hashchange"); await settle();
     const list = $("tx-list").innerHTML;

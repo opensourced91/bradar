@@ -35,10 +35,15 @@
     }
   }
 
-  // "as of block N · last contact X ago" while the page shows stored data the node can't
-  // confirm right now; "" otherwise.
+  // The total's age under it (pure): while histories are being read the total can still change;
+  // offline or stopped, "as of block N · last contact X ago" when a block is known, else that it
+  // comes from the history stored here and hasn't been checked with the node yet; "" otherwise.
   function asOfText(v, now) {
-    if (!v || !disconnected(v.phase) || !known(v.tip)) return "";
+    if (v?.phase === "catching_up" && v.progress?.stage === "processing" && v.progress.total) {
+      return "still reading your history · this total can still change";
+    }
+    if (!v || !disconnected(v.phase)) return "";
+    if (!known(v.tip)) return "from the history stored here · not checked with your node yet";
     const ago = known(v.last_contact) ? ` · last contact ${fmtAgo(now - v.last_contact)}` : "";
     return `as of block ${fmtNum(v.tip)}${ago}`;
   }
