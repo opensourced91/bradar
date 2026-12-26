@@ -609,6 +609,177 @@ async fn labels_export_and_import_round_trip() {
     lock_session(&state).await;
 }
 
+// Importing before the history is complete still works, but the preview says so: walking,
+// processing, offline and live each report whether the history is complete.
+#[tokio::test]
+async fn label_import_preview_reports_whether_history_is_complete() {
+    let descriptor = format!("wpkh({}/0/*)", fake::TEST_XPUB);
+    let mut chain = fake::FakeChain::new(140);
+    let funded = chain.fund(&fake::address(&descriptor, 0, 0), 50_000, 100);
+    let txid = funded.txid.to_string();
+    chain.trickle(Duration::from_millis(1));
+    let node = FakeElectrum::start(chain).unwrap();
+    let path = TempPath::db("labels_import_history_live");
+    let config = Config {
+        tor_proxy: node.proxy(),
+        gap_limit: 1,
+        ..Config::for_tests(vec![Wallet::new("Single", descriptor)])
+    };
+    let (state, jar) = unlocked(config, &path);
+    let file = format!("{{\"type\":\"tx\",\"ref\":\"{txid}\",\"label\":\"Rent\"}}\n").into_bytes();
+    wait_view(&state, "walking", |v| {
+        v.phase == "catching_up"
+            && matches!(v.progress, Some(chain::live::Progress::Walking { .. }))
+    })
+    .await;
+    let p = preview(&state, &jar, file.clone(), None).await.unwrap();
+    assert_eq!(
+        p["history_complete"],
+        json!(false),
+        "walking is not complete"
+    );
+    wait_view(&state, "processing", |v| {
+        v.phase == "catching_up"
+            && matches!(v.progress, Some(chain::live::Progress::Processing { .. }))
+    })
+    .await;
+    let p = preview(&state, &jar, file.clone(), None).await.unwrap();
+    assert_eq!(
+        p["history_complete"],
+        json!(false),
+        "processing is not complete"
+    );
+    wait_view(&state, "live", |v| v.phase == "live").await;
+    let p = preview(&state, &jar, file, None).await.unwrap();
+    assert_eq!(
+        [&p["history_complete"], &p["new"], &p["ignored"],],
+        [&json!(true), &json!(1), &json!(0)],
+        "live: complete, and the label is for a known transaction"
+    );
+    lock_session(&state).await;
+
+    let path = TempPath::db("labels_import_history_offline");
+    let (state, jar) = unlocked(demo_config("127.0.0.1:9".into()), &path);
+    wait_view(&state, "offline", |v| v.phase == "offline").await;
+    let file = format!("{{\"type\":\"tx\",\"ref\":\"{txid}\",\"label\":\"Rent\"}}\n").into_bytes();
+    let p = preview(&state, &jar, file, None).await.unwrap();
+    assert_eq!(
+        p["history_complete"],
+        json!(false),
+        "offline is not complete"
+    );
+    lock_session(&state).await;
+}
+
+// The file is compared while the engine is still catching up; the engine becomes live before
+// the answer is built. The ignored own label must still report incomplete history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn label_import_preview_compared_before_live_is_not_complete() {
+    let descriptor = format!("wpkh({}/0/*)", fake::TEST_XPUB);
+    let mut chain = fake::FakeChain::new(140);
+    let funded = chain.fund(&fake::address(&descriptor, 0, 0), 50_000, 100);
+    let txid = funded.txid.to_string();
+    chain.trickle(Duration::from_millis(1));
+    let node = FakeElectrum::start(chain).unwrap();
+    let path = TempPath::db("labels_import_live_race");
+    let config = Config {
+        tor_proxy: node.proxy(),
+        gap_limit: 1,
+        ..Config::for_tests(vec![Wallet::new("Single", descriptor)])
+    };
+    let (state, jar) = unlocked(config, &path);
+    let file = format!("{{\"type\":\"tx\",\"ref\":\"{txid}\",\"label\":\"Rent\"}}\n").into_bytes();
+    wait_view(&state, "walking", |v| {
+        matches!(v.progress, Some(chain::live::Progress::Walking { .. }))
+    })
+    .await;
+    let pause = Arc::new(server::routes::labels::ImportPause {
+        reached: std::sync::Barrier::new(2),
+        resume: std::sync::Barrier::new(2),
+    });
+    let request = {
+        let (state, jar, pause) = (Arc::clone(&state), jar.clone(), Arc::clone(&pause));
+        tokio::spawn(async move {
+            server::routes::labels::import_preview_paused(
+                State(state),
+                jar,
+                axum::http::HeaderMap::new(),
+                file.into(),
+                pause,
+            )
+            .await
+        })
+    };
+    let reached = {
+        let pause = Arc::clone(&pause);
+        tokio::task::spawn_blocking(move || pause.reached.wait())
+    };
+    reached.await.unwrap();
+    wait_view(&state, "live", |v| v.phase == "live").await;
+    let resume = {
+        let pause = Arc::clone(&pause);
+        tokio::task::spawn_blocking(move || pause.resume.wait())
+    };
+    resume.await.unwrap();
+    let Json(p) = request.await.unwrap().ok().unwrap();
+    let p = serde_json::to_value(&p).unwrap();
+    assert_eq!(p["ignored"], json!(1), "your own label was ignored");
+    assert_eq!(
+        p["history_complete"],
+        json!(false),
+        "it was ignored before Live"
+    );
+    lock_session(&state).await;
+}
+
+// Two lines for one item merge field by field: a later line without a label keeps the earlier
+// label, and the label is stored and exported.
+#[tokio::test]
+async fn label_import_keeps_a_label_omitted_by_a_later_line() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let dir = TempPath::dir("main_labels_duplicate_lines");
+    let (state, jar, _paths) = vault_session(&node, &dir).await;
+    let data = fake::demo_chain();
+    let seg = fake::segwit_descriptor();
+    let spend = data
+        .outpoint_paying(&fake::address(&seg, 1, 0))
+        .unwrap()
+        .txid
+        .to_string();
+    let origin = "wpkh([01020304/84'/0'/0'])";
+    let file = format!(
+        "{{\"type\":\"tx\",\"ref\":\"{spend}\",\"label\":\"Rent\"}}\n\
+         {{\"type\":\"tx\",\"ref\":\"{spend}\",\"origin\":\"{origin}\"}}\n"
+    );
+    let p = preview(&state, &jar, file.into_bytes(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        [
+            &p["new"],
+            &p["replace"],
+            &p["details"],
+            &p["unchanged"],
+            &p["ignored"]
+        ],
+        [&json!(1), &json!(0), &json!(0), &json!(0), &json!(0)],
+        "a label with an origin on the same item is one new label"
+    );
+    let token = p["token"].as_str().unwrap();
+    assert_eq!(
+        confirm_outcome(&state, &jar, token).await,
+        Ok(json!({ "imported": 1, "dropped": 0 }))
+    );
+    let (code, _headers, plain) = export(&state, &jar, PASS, "jsonl").await;
+    assert_eq!(code, StatusCode::OK);
+    let records = labels::bip329::parse(&plain).unwrap().records;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].label.as_deref(), Some("Rent"));
+    assert_eq!(records[0].origin.as_deref(), Some(origin));
+    lock_session(&state).await;
+    wait_no_clients(&node).await;
+}
+
 /// Origin changes count as import details, including records without a label, and round-trip.
 #[tokio::test]
 async fn label_import_applies_and_exports_origin_only_changes() {
@@ -664,6 +835,211 @@ async fn label_import_applies_and_exports_origin_only_changes() {
         assert_eq!(record.label.as_deref(), Some(label));
         assert_eq!(record.origin.as_deref(), Some(origin));
     }
+    lock_session(&state).await;
+}
+
+// An origin-only line for an item with no stored row is ignored; an origin change on a stored
+// label is written, and an empty row left by an earlier import is not touched.
+#[tokio::test]
+async fn label_import_ignores_origin_only_records_without_a_stored_item() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let dir = TempPath::dir("main_labels_origin_unknown");
+    let (state, jar, _paths) = vault_session(&node, &dir).await;
+    let data = fake::demo_chain();
+    let seg = fake::segwit_descriptor();
+    let spend = data
+        .outpoint_paying(&fake::address(&seg, 1, 0))
+        .unwrap()
+        .txid
+        .to_string();
+    let unlabelled = data
+        .outpoint_paying(&fake::address(&seg, 0, 1))
+        .unwrap()
+        .txid
+        .to_string();
+    let old_empty = data
+        .outpoint_paying(&fake::address(&seg, 0, 0))
+        .unwrap()
+        .txid
+        .to_string();
+    put_label(&state, &jar, "tx", &spend, "Rent").await.unwrap();
+    let old_origin = "wpkh([09090909/84'/0'/0'])";
+    let db = Arc::clone(&locked(&state.unlocked).as_ref().unwrap().db);
+    locked(&db)
+        .execute(
+            "INSERT INTO labels (type, ref, label, origin, spendable, wallet_id) \
+             VALUES ('tx', ?1, NULL, ?2, NULL, NULL)",
+            rusqlite::params![old_empty, old_origin],
+        )
+        .unwrap();
+    let known_origin = "wpkh([01020304/84'/0'/0'])";
+    let unknown_origin = "wpkh([05060708/84'/0'/0'])";
+    let file = format!(
+        "{{\"type\":\"tx\",\"ref\":\"{spend}\",\"origin\":\"{known_origin}\"}}\n\
+         {{\"type\":\"tx\",\"ref\":\"{unlabelled}\",\"origin\":\"{unknown_origin}\"}}\n"
+    );
+    let p = preview(&state, &jar, file.into_bytes(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        [
+            &p["new"],
+            &p["replace"],
+            &p["details"],
+            &p["unchanged"],
+            &p["ignored"]
+        ],
+        [&json!(0), &json!(0), &json!(1), &json!(0), &json!(1)],
+        "origin change on a stored label is a detail; on an unstored item it is ignored"
+    );
+    let token = p["token"].as_str().unwrap();
+    assert_eq!(
+        confirm_outcome(&state, &jar, token).await,
+        Ok(json!({ "imported": 1, "dropped": 0 }))
+    );
+    {
+        let conn = locked(&db);
+        let known = labels::store::get(&conn, labels::LabelType::Tx, &spend)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (known.label.as_deref(), known.origin.as_deref()),
+            (Some("Rent"), Some(known_origin)),
+            "the stored label stays and its origin is updated"
+        );
+        assert!(
+            labels::store::get(&conn, labels::LabelType::Tx, &unlabelled)
+                .unwrap()
+                .is_none(),
+            "nothing is stored for the origin-only item"
+        );
+        let old = labels::store::get(&conn, labels::LabelType::Tx, &old_empty)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (old.label.as_deref(), old.origin.as_deref()),
+            (None, Some(old_origin)),
+            "an empty row from an earlier import is untouched"
+        );
+    }
+    lock_session(&state).await;
+    wait_no_clients(&node).await;
+}
+
+// A Sparrow-shaped file: 1,000 transactions × (tx, output, input) = 3,000 lines, 50 of them
+// labelled and the rest origin-only. The preview offers 50, confirm stores 50, and export holds
+// 50 lines.
+#[tokio::test]
+async fn label_import_offers_and_stores_only_labelled_sparrow_lines() {
+    use std::fmt::Write as _;
+    let path = TempPath::db("labels_import_sparrow_shape");
+    let (state, jar) = unlocked(demo_config("127.0.0.1:9".into()), &path);
+    let seg = fake::segwit_descriptor();
+    let wallet_id = wallet::config::wallet_id(&seg).unwrap();
+    let address = fake::address(&seg, 0, 0).to_string();
+    let db = Arc::clone(&locked(&state.unlocked).as_ref().unwrap().db);
+    {
+        let mut conn = locked(&db);
+        let sql = conn.transaction().unwrap();
+        sql.execute(
+            "INSERT INTO addresses (address, wallet_id, chain, addr_index) VALUES (?1, ?2, 0, 0)",
+            rusqlite::params![address, wallet_id],
+        )
+        .unwrap();
+        for i in 0..1_000u32 {
+            let txid = format!("{i:064x}");
+            let parent = format!("{:064x}", 1_000 + i);
+            sql.execute(
+                "INSERT INTO txs (txid, height, block_time, fee, vsize, version, locktime) \
+                 VALUES (?1, 100, 1600000000, 1000, 141, 2, 0)",
+                rusqlite::params![txid],
+            )
+            .unwrap();
+            sql.execute(
+                "INSERT INTO outputs (txid, vout, value, address) VALUES (?1, 0, 1000, ?2)",
+                rusqlite::params![txid, address],
+            )
+            .unwrap();
+            sql.execute(
+                "INSERT INTO inputs (txid, vin, prev_txid, prev_vout, value, address) \
+                 VALUES (?1, 0, ?2, 0, 1000, ?3)",
+                rusqlite::params![txid, parent, address],
+            )
+            .unwrap();
+        }
+        sql.commit().unwrap();
+    }
+    let origin = "wpkh([01020304/84'/0'/0'])";
+    let mut file = String::new();
+    for i in 0..1_000u32 {
+        let txid = format!("{i:064x}");
+        if i < 50 {
+            writeln!(
+                file,
+                "{{\"type\":\"tx\",\"ref\":\"{txid}\",\"label\":\"Label {i}\",\"origin\":\"{origin}\"}}"
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                file,
+                "{{\"type\":\"tx\",\"ref\":\"{txid}\",\"origin\":\"{origin}\"}}"
+            )
+            .unwrap();
+        }
+        writeln!(
+            file,
+            "{{\"type\":\"output\",\"ref\":\"{txid}:0\",\"origin\":\"{origin}\"}}"
+        )
+        .unwrap();
+        writeln!(
+            file,
+            "{{\"type\":\"input\",\"ref\":\"{txid}:0\",\"origin\":\"{origin}\"}}"
+        )
+        .unwrap();
+    }
+    let p = preview(&state, &jar, file.into_bytes(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        [
+            &p["new"],
+            &p["replace"],
+            &p["details"],
+            &p["unchanged"],
+            &p["ignored"],
+            &p["shortened"]
+        ],
+        [
+            &json!(50),
+            &json!(0),
+            &json!(0),
+            &json!(0),
+            &json!(2_950),
+            &json!(0)
+        ],
+        "50 labels are offered and 2,950 origin-only lines are ignored"
+    );
+    let token = p["token"].as_str().unwrap();
+    assert_eq!(
+        confirm_outcome(&state, &jar, token).await,
+        Ok(json!({ "imported": 50, "dropped": 0 }))
+    );
+    let Json(c) = server::routes::labels::counts(State(Arc::clone(&state)), jar.clone())
+        .await
+        .ok()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&c).unwrap(),
+        json!({ "total": 50, "transactions": 50, "coins": 0, "addresses": 0 })
+    );
+    let config = Arc::clone(&locked(&state.unlocked).as_ref().unwrap().config);
+    let bytes = labels::store::export(&locked(&db), &config, None).unwrap();
+    let lines = bytes
+        .split(|&b| b == b'\n')
+        .filter(|line| !line.is_empty())
+        .count();
+    assert_eq!(lines, 50, "the export holds only the 50 labelled rows");
+    drop(config);
     lock_session(&state).await;
 }
 

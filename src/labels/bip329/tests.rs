@@ -108,6 +108,41 @@ fn caps_lines_sanitizes_labels_and_keeps_the_last_duplicate() {
     );
 }
 
+#[test]
+fn duplicate_lines_merge_field_by_field() {
+    let out0 = format!("{TXID}:0");
+    let out1 = format!("{TXID}:1");
+    let file = format!(
+        "{{\"type\":\"output\",\"ref\":\"{out0}\",\"label\":\"Rent\"}}\n\
+         {{\"type\":\"output\",\"ref\":\"{out0}\",\"spendable\":false}}\n\
+         {{\"type\":\"output\",\"ref\":\"{out1}\",\"spendable\":false}}\n\
+         {{\"type\":\"output\",\"ref\":\"{out1}\",\"label\":\"Change\"}}\n\
+         {{\"type\":\"tx\",\"ref\":\"{TXID}\",\"label\":\"First\",\"origin\":\"wpkh([01020304])\"}}\n\
+         {{\"type\":\"tx\",\"ref\":\"{TXID}\",\"label\":\"Second\"}}\n"
+    );
+    let p = parse(file.as_bytes()).unwrap();
+    assert_eq!(p.records.len(), 3);
+    let find = |reference: &str| p.records.iter().find(|r| r.reference == reference).unwrap();
+    let first = find(&out0);
+    assert_eq!(
+        (first.label.as_deref(), first.spendable),
+        (Some("Rent"), Some(false)),
+        "label then spendable keeps both"
+    );
+    let second = find(&out1);
+    assert_eq!(
+        (second.label.as_deref(), second.spendable),
+        (Some("Change"), Some(false)),
+        "spendable then label keeps both"
+    );
+    let tx = find(TXID);
+    assert_eq!(
+        (tx.label.as_deref(), tx.origin.as_deref()),
+        (Some("Second"), Some("wpkh([01020304])")),
+        "the later label wins, and an omitted origin stays"
+    );
+}
+
 // RUSTSEC-2026-0650: serde_json before 1.0.157 restarted its parser on the string inside a map
 // whose only key is "$serde_json::private::RawValue", with a fresh nesting limit, so a crafted
 // label file could overflow the stack — and a stack overflow aborts the whole process. An import

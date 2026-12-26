@@ -139,7 +139,7 @@
     eq([$("toast").textContent, $("lbl-pass").value, $("lbl-ask").hidden], ["Labels exported", "", true], "exported: toast, passphrase cleared, confirm closed");
     const ageBytes = [..."age-encryption.org/v1\n-> scrypt"].map(c => c.charCodeAt(0));
     check(BT.isAge(new Uint8Array(ageBytes).buffer) && !BT.isAge(new Uint8Array([123, 34]).buffer), "an .age file is told by its header");
-    const preview = { token: "t".repeat(64), new: 38, replace: 3, details: 0, unchanged: 0, ignored: 117, shortened: 1,
+    const preview = { token: "t".repeat(64), history_complete: true, new: 38, replace: 3, details: 0, unchanged: 0, ignored: 117, shortened: 1,
       replacements: [{ type: "tx", old: "Rent", new: "Rent split with flatmates — October" }, { type: "addr", old: "salary", new: HOSTILE }],
       more_replacements: 0 };
     routes.unshift(["/api/labels/import", [200, preview]]);
@@ -151,6 +151,12 @@
     check(!$("lbl-preview").hidden && P.includes(">38<") && P.includes("replace a label you have") && P.includes("ignored — not in your wallets") &&
           P.includes("shortened to 255 characters"), "the preview: new · replace · ignored · shortened");
     check(P.includes('<bdi class="old">Rent</bdi> → <bdi class="new">Rent split with flatmates — October</bdi>') && P.includes(">transaction<"), "the replacements, old → new");
+    check(!P.includes("Some labels may be yours"), "no early-import sentence when the history is complete");
+    const early = BT.previewHTML({ ...preview, history_complete: false });
+    check(early.includes("Some labels may be yours: the app hasn't finished syncing, so import this file again once the app is live."),
+          "an early import says some ignored labels may be yours and to import again when live");
+    check(!BT.previewHTML({ ...preview, history_complete: false, ignored: 0 }).includes("Some labels may be yours"),
+          "no early-import sentence when nothing was ignored");
     // D44: Hide amounts hides the preview's labels too — both sides, re-rendered at once.
     $("hide-toggle").click(); await settle();
     const PH1 = $("lbl-preview").innerHTML;
