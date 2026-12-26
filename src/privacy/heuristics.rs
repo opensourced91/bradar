@@ -8,7 +8,7 @@ use super::{
     Settings, TxView, WalletScript,
 };
 use crate::labels::Origin;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A "round" amount: a multiple of 10,000 sats (0.0001 BTC). People and invoices pay round
 /// amounts; change, being what's left over, almost never is.
@@ -528,6 +528,8 @@ fn value_counts(outputs: &[Coin<'_>]) -> HashMap<u64, u32> {
 }
 
 /// The coinjoin shape of `tx`, if any — checked in this order:
+/// - **never when every input is yours**: no one else took part, so a split of your own coins
+///   is not a coinjoin whatever its outputs look like (D39);
 /// - **Whirlpool**: exactly 5 inputs and 5 outputs, all of one value in [`WHIRLPOOL_POOLS`];
 /// - **WabiSabi**: at least [`WABISABI_MIN_COINS`] inputs and outputs, with at least 5 distinct
 ///   values each repeated at least 3 times; an output is mixed when its value appears twice or
@@ -537,6 +539,10 @@ fn value_counts(outputs: &[Coin<'_>]) -> HashMap<u64, u32> {
 ///   of a payout ([`join_shaped`], D52). Of several such values, the one with the most outputs
 ///   (then the larger value).
 pub(super) fn detect_coinjoin(tx: &TxView<'_>) -> Option<Coinjoin> {
+    // Every input yours: no one else took part, whatever the shape.
+    if tx.inputs.iter().all(|i| i.owned.is_some()) {
+        return None;
+    }
     let counts = value_counts(&tx.outputs);
     let (n_in, n_out) = (tx.inputs.len(), tx.outputs.len());
     if n_in == WHIRLPOOL_SIZE
@@ -564,7 +570,7 @@ pub(super) fn detect_coinjoin(tx: &TxView<'_>) -> Option<Coinjoin> {
             mixed: counts.into_iter().filter(|(_, n)| *n >= 2).collect(),
         });
     }
-    if !join_shaped(tx) {
+    if !join_shaped(tx, &counts) {
         return None;
     }
     let owned_values: Vec<u64> = tx
@@ -589,44 +595,88 @@ pub(super) fn detect_coinjoin(tx: &TxView<'_>) -> Option<Coinjoin> {
 
 /// Does `tx` have the shape of a coinjoin rather than of a batched payment (D52)? The
 /// published coinjoin rule (the one the reviewed analysis tool documents, taken from an
-/// open-source block explorer): every condition must hold —
+/// open-source block explorer): these conditions always hold —
 /// - **no output address twice**, and none equal to an input's address (participants of a
 ///   join each bring fresh addresses; a payout may pay one customer twice);
 /// - **no `OP_RETURN` output** (a data output marks a protocol or a service, not a join) — the
 ///   store keeps no scripts, so an output with no address and a value of 0 is taken as one;
 /// - **inputs : outputs between 1:5 and 5:1** ([`COINJOIN_MAX_RATIO`]);
-/// - the **distinct input values plus the distinct output values** are at most **half** of all
-///   inputs and outputs — participants bring and take equal amounts, a payout is a list of
-///   different ones. An input of unknown value counts as a distinct value (unknown never makes
-///   a coinjoin more likely).
 ///
-/// Addresses the store doesn't know (`None`) never count as a repeat. The rule's other condition,
-/// at least 5 inputs and 5 outputs, is left out: [`COINJOIN_MIN_EQUAL`] already admits smaller
-/// joins, and Whirlpool and WabiSabi have their own rules above.
-fn join_shaped(tx: &TxView<'_>) -> bool {
+/// plus **one of** these two shapes:
+/// - **distinct values**: the distinct input values plus the distinct output values are at
+///   most **half** of all inputs and outputs — participants bring and take equal amounts, a
+///   payout is a list of different ones. An input of unknown value counts as a distinct value
+///   (unknown never makes a coinjoin more likely);
+/// - **equal majority** ([`equal_majority`]): inputs of yours **and** of someone else, at least
+///   [`COINJOIN_MIN_EQUAL`] equal outputs of one value with one yours and at least two not, at
+///   least as many inputs as equal outputs, and equal outputs at least half of all outputs.
+///   Ownership keeps an ordinary payment, which never spends your coin with a stranger's, out.
+///
+/// The ratio test runs first, and addresses are hashed in a `HashSet`, so a large payout stays
+/// linear in its inputs and outputs. Addresses the store doesn't know (`None`) never count as a
+/// repeat. The rule's other condition, at least 5 inputs and 5 outputs, is left out:
+/// [`COINJOIN_MIN_EQUAL`] already admits smaller joins, and Whirlpool and WabiSabi have their
+/// own rules above.
+fn join_shaped(tx: &TxView<'_>, counts: &HashMap<u64, u32>) -> bool {
+    ratio_ok(tx) && (distinct_values_ok(tx) || equal_majority(tx, counts)) && fresh_addresses(tx)
+}
+
+/// Inputs to outputs between 1:5 and 5:1 ([`COINJOIN_MAX_RATIO`]).
+fn ratio_ok(tx: &TxView<'_>) -> bool {
     let (n_in, n_out) = (tx.inputs.len(), tx.outputs.len());
-    let mut addresses: Vec<&str> = Vec::new();
-    for o in &tx.outputs {
-        if let Some(a) = o.address {
-            if addresses.contains(&a) || tx.inputs.iter().any(|i| i.address == Some(a)) {
-                return false; // an address twice
-            }
-            addresses.push(a);
-        } else if o.value == Some(0) {
-            return false; // OP_RETURN
-        }
-    }
-    let ratio_ok = n_in.saturating_mul(COINJOIN_MAX_RATIO) >= n_out
-        && n_out.saturating_mul(COINJOIN_MAX_RATIO) >= n_in;
-    // `HashSet` of the known values; each unknown input value is one more distinct value.
-    let known_in: std::collections::HashSet<u64> =
-        tx.inputs.iter().filter_map(|i| i.value).collect();
+    n_in.saturating_mul(COINJOIN_MAX_RATIO) >= n_out
+        && n_out.saturating_mul(COINJOIN_MAX_RATIO) >= n_in
+}
+
+/// The distinct input values plus the distinct output values are at most half of all inputs
+/// and outputs; an input of unknown value counts as one more distinct value.
+fn distinct_values_ok(tx: &TxView<'_>) -> bool {
+    let known_in: HashSet<u64> = tx.inputs.iter().filter_map(|i| i.value).collect();
     let unknown_in = tx.inputs.iter().filter(|i| i.value.is_none()).count();
-    let distinct_out: std::collections::HashSet<u64> =
-        tx.outputs.iter().filter_map(|o| o.value).collect();
+    let distinct_out: HashSet<u64> = tx.outputs.iter().filter_map(|o| o.value).collect();
     let distinct = known_in.len() + unknown_in + distinct_out.len();
-    // `distinct ≤ (n_in + n_out) / 2`, in integers.
-    ratio_ok && distinct.saturating_mul(2) <= n_in + n_out
+    distinct.saturating_mul(2) <= tx.inputs.len() + tx.outputs.len()
+}
+
+/// A join of one denomination plus change: inputs of yours **and** of someone else, at least
+/// [`COINJOIN_MIN_EQUAL`] equal outputs of one value of which one is yours and at least two are
+/// not, at least as many inputs as equal outputs, and equal outputs at least half of all
+/// outputs. Owned outputs are counted once per value, so the check is linear in the
+/// transaction's size.
+fn equal_majority(tx: &TxView<'_>, counts: &HashMap<u64, u32>) -> bool {
+    let mine = tx.inputs.iter().any(|i| i.owned.is_some());
+    let other = tx.inputs.iter().any(|i| i.owned.is_none());
+    if !mine || !other {
+        return false;
+    }
+    let mut owned: HashMap<u64, u32> = HashMap::new();
+    for value in tx
+        .outputs
+        .iter()
+        .filter(|o| o.owned.is_some())
+        .filter_map(|o| o.value)
+    {
+        *owned.entry(value).or_insert(0) += 1;
+    }
+    counts.iter().any(|(&value, &n)| {
+        let Some(&mine) = owned.get(&value) else {
+            return false;
+        };
+        n >= COINJOIN_MIN_EQUAL
+            && n.saturating_sub(mine) >= 2
+            && usize::try_from(n)
+                .is_ok_and(|n| n <= tx.inputs.len() && n.saturating_mul(2) >= tx.outputs.len())
+    })
+}
+
+/// No output address twice, none equal to an input's, and no `OP_RETURN` output. Addresses the
+/// store doesn't know (`None`) never count as a repeat.
+fn fresh_addresses(tx: &TxView<'_>) -> bool {
+    let mut seen: HashSet<&str> = tx.inputs.iter().filter_map(|i| i.address).collect();
+    tx.outputs.iter().all(|o| match o.address {
+        Some(a) => seen.insert(a),
+        None => o.value != Some(0),
+    })
 }
 
 /// **Coinjoin.** In a tx with a coinjoin shape ([`detect_coinjoin`]): each value of your

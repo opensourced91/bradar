@@ -104,3 +104,22 @@ oldest-coins-first is one pass with a `BTreeSet`. No existing test vector change
 exchange batch case that the old rule called a coinjoin now has its payout noted, and D40's
 end-to-end chain breaks at the mempool change, as the stricter rule intends. The new findings,
 filters and sentences were checked in the page harness and captured from the fake chain.
+
+## Amendments
+
+- **2026-12-25 — A coinjoin needs other people's inputs; the rule is D39's (see its same-date
+  amendment).**
+- **2026-12-25 — A join of one denomination plus change is recognised by ownership.** The
+  generic branch also accepts a transaction with inputs of yours and of someone else, at least
+  three equal outputs of one value of which one is yours and at least two are not, at least as
+  many inputs as equal outputs, equal outputs at least half of all outputs, and D52's address,
+  `OP_RETURN` and ratio conditions; D52's distinct-values shape stays accepted. Ownership keeps
+  an ordinary payment — which never spends your coin with a stranger's — out, while without it
+  ordinary exchange payouts are called coinjoins. The price: a PayJoin that pays three equal
+  amounts (one to yourself) fits the rule. Limits: Wasabi 1.1 with several levels, small
+  WabiSabi rounds, a join of which you watch only the receiving wallet, and an exchange payout
+  from several inputs of one value are not distinguished.
+- **2026-12-25 — The generic branch runs the cheap tests first.** The 1:5 to 5:1 ratio is
+  checked before the value shapes and the address test; addresses are hashed in a `HashSet`,
+  so a large payout stays linear in its inputs and outputs instead of comparing every address
+  with every other.

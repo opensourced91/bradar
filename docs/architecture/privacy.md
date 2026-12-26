@@ -56,7 +56,7 @@ flowchart LR
 | `sources_together` `{sources}` | Caution | Owned inputs directly known before this spend to two or more named KYC sources (not counting a source that learns a coin only from this deposit), and at least one of those sources does not know every input that has a named source (`HistoryIndex::coin_sources`, D67 §5). Not for a coinjoin; unnamed sources do not count. |
 | `non_kyc_deposit` `{sources, non_kyc}` | Exposed | The tx is a deposit (D67 §2: a KYC-tagged spend of yours with an output that isn't yours, not a coinjoin or channel opening), its label names at least one KYC source (`sources`), and at least one owned input has non-KYC origin (wallet defaults included; `non_kyc` how many). |
 | `dust` `{value}` | Caution | An owned output below `dust_threshold_sats` in a non-coinbase tx with no owned input. One per coin. |
-| `coinjoin_mixed` `{coinjoin, equal_outputs}` | Note | A coinjoin shape (Whirlpool: 5 × 5 at 100,000 / 1,000,000 / 5,000,000 / 50,000,000 sats; WabiSabi: ≥ 50 inputs and outputs, ≥ 5 values repeated ≥ 3 times; generic: ≥ 3 equal outputs, as many inputs, one of them yours) and an owned output among the mixed values. One per value. |
+| `coinjoin_mixed` `{coinjoin, equal_outputs}` | Note | A coinjoin shape — never when every input is yours — and an owned output among the mixed values. Shapes: Whirlpool: 5 × 5 at 100,000 / 1,000,000 / 5,000,000 / 50,000,000 sats; WabiSabi: ≥ 50 inputs and outputs, ≥ 5 values repeated ≥ 3 times; generic: ≥ 3 equal outputs, as many inputs, one of the outputs yours, with D52's address, `OP_RETURN` and ratio conditions, and either the distinct-values shape or inputs of yours and someone else's with at least two equal outputs not yours and equal outputs at least half of all outputs. One per value. |
 | `toxic_change` `{coinjoin}` | Caution | Owned outputs of a coinjoin that aren't mixed. |
 | `script_fingerprint` `{script}` | Note | Owned inputs from a multisig or `sh(wpkh)` wallet (from its descriptor). One per script kind. |
 | `wallet_fingerprint` `{traits}` | Note | A spend of yours (owned input, not a coinbase or coinjoin) whose v9 details are stored: its traits, unknown ones left out (D43, [Wallet fingerprint](#wallet-fingerprint-privacyfingerprintrs-d43)). |
@@ -602,7 +602,7 @@ new request, no schema change. Each sits where the data it needs already is:
 | Rule | Where | Reads | Output |
 |---|---|---|---|
 | Exchange-type payout | `heuristics::exchange_payout` (in `HEURISTICS`) | one `TxView` | `FindingKind::ExchangePayout {payees, types}`, Note, at your outputs; coins inherit it (`coins::about_the_coin`) |
-| Stricter generic coinjoin | `heuristics::join_shaped`, called by `detect_coinjoin`'s generic branch | one `TxView` | fewer `Generic` coinjoins |
+| Generic coinjoin rule | `heuristics::{detect_coinjoin, join_shaped, equal_majority}` | one `TxView` | JoinMarket-like rounds recognised; own splits are never coinjoins; fewer false `Generic` coinjoins |
 | Whole-number fee rate | `fingerprint::whole_fee_rate`, `traits` | `TxMeta.fee`, `TxMeta.vsize` | traits `whole_fee_rate` / `fee_rate`; profile `whole_fee_rate`, `same_fee_rate` |
 | Stricter peel chains | `graph::build`, `peel_lengths` (`Built`, `LockKind`, `Peel`) | `TxMeta`, input sequences, `HistoryTx.fee/vsize` | `peel_chain` length; `PeelChain.whole_fee_rates` |
 | Close in time | `groups::{close_in_time, sweep}` (end of `groups::build`) | confirmed spends' heights, the graph | one-direction `ClosePair`; emitted `Group.close_in_time`; advice `CloseInTime` |
@@ -612,10 +612,14 @@ new request, no schema change. Each sits where the data it needs already is:
   when `20·|fee − n·vsize| ≤ vsize` and `n ≥ 1` (`checked_*`: no overflow, no float). `TxMeta`
   carries `fee` and `vsize` (the stored tx fee, or the pending one's; the detail fills them from
   `tx_fee` and `vsize`); a zero or missing size → unknown.
-- **`join_shaped`** — all of: no output address twice, none equal to an input's (unknown
-  addresses never count); no output with no address **and** value 0 (the store's stand-in for
-  `OP_RETURN`); `n_in·5 ≥ n_out` and `n_out·5 ≥ n_in`; `2·(distinct input values + unknown input
-  values + distinct output values) ≤ n_in + n_out`.
+- **`join_shaped`** — for the generic branch, after `detect_coinjoin` rejects a transaction
+  whose every input is yours (D39): the ratio `n_in·5 ≥ n_out` and `n_out·5 ≥ n_in` runs first;
+  addresses are hashed in a `HashSet` (no output address twice, none equal to an input's;
+  unknown addresses never count); no output with no address **and** value 0 (the store's
+  stand-in for `OP_RETURN`); and either `2·(distinct input values + unknown input values +
+  distinct output values) ≤ n_in + n_out` or `equal_majority`: inputs of yours **and** of
+  someone else, at least three equal outputs of one value with one yours and at least two not,
+  at least as many inputs as equal outputs, and equal outputs at least half of all outputs.
 - **Peel links.** `peel_lengths` keeps, per payment with identifiable change, a `Built` (version
   as `TxVersion`, locktime as `LockKind` zero / height / time, `SequenceStyle` over every
   input) and whether its own rate is whole. A parent counts only if `Built::same_as` — every

@@ -517,6 +517,50 @@ fn a_coinjoin_gains_privacy_for_its_mixed_coin_and_points_at_the_change_you_hold
 }
 
 #[test]
+fn a_five_party_join_is_a_coinjoin_step_for_the_mixed_coin_and_its_change() {
+    let fund = funding(8, 1_200_000, &addr('w', 6));
+    let mut join = tx(9).spend(&fund, 0);
+    for value in [830_000, 2_410_000, 655_000, 910_000] {
+        join = join.foreign(Some(value));
+    }
+    join = join.out(500_000, Some(addr('w', 7)), MINE);
+    for k in 0..4 {
+        join = join.out(500_000, Some(addr('w', 0xc0 + k)), EXT);
+    }
+    join = join.out(699_000, Some(addr('w', 8)), MY_CHANGE);
+    for (value, tag) in [(330_500, 0xd0), (1_910_700, 0xd1), (155_300, 0xd2)] {
+        join = join.out(value, Some(addr('w', tag)), EXT);
+    }
+    let rows = [fund, join];
+    let h = history_of(&rows, &rows[1].at(0));
+    let s0 = &h.steps[0];
+    assert_eq!(
+        s0.kind,
+        StepKind::Coinjoin {
+            coinjoin: CoinjoinKind::Generic,
+            equal_outputs: 5
+        }
+    );
+    assert_eq!(s0.gained, Some(GainKind::Mixed));
+    assert_eq!(s0.held_change, [rows[1].at(5)], "you still hold the change");
+
+    // The change's own history: no gain; its toxic-change note.
+    let h = history_of(&rows, &rows[1].at(5));
+    assert_eq!(
+        h.steps[0].kind,
+        StepKind::Coinjoin {
+            coinjoin: CoinjoinKind::Generic,
+            equal_outputs: 5
+        }
+    );
+    assert_eq!(h.steps[0].gained, None);
+    assert!(matches!(
+        added(&h.steps[0])[..],
+        [FindingKind::ToxicChange { .. }]
+    ));
+}
+
+#[test]
 fn a_whirlpool_step_names_its_kind_and_pool() {
     let fund = funding(1, 1_000_500, &addr('w', 1));
     let mut mix = tx(2).spend(&fund, 0);

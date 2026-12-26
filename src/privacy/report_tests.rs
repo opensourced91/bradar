@@ -713,6 +713,72 @@ fn two_groups_spent_within_six_blocks_are_close_in_time() {
 }
 
 #[test]
+fn a_five_party_join_is_not_a_close_in_time_spend() {
+    let a: Vec<String> = (1..=9).map(|n| addr('w', n)).collect();
+    let fx = funding(1, 1_200_000, &a[0]);
+    let fy = funding(2, 100_000, &a[3]);
+    let mut join = tx(4).spend(&fx, 0);
+    for value in [830_000, 2_410_000, 655_000, 910_000] {
+        join = join.foreign(Some(value));
+    }
+    join = join.out(500_000, Some(a[1].clone()), MINE);
+    for k in 0..4 {
+        join = join.out(500_000, Some(addr('w', 0xb0 + k)), EXT);
+    }
+    join = join
+        .out(699_000, Some(a[2].clone()), MY_CHANGE)
+        .out(330_000, Some(addr('w', 0xb4)), EXT)
+        .out(1_910_000, Some(addr('w', 0xb5)), EXT)
+        .out(150_000, Some(addr('w', 0xb6)), EXT);
+    let py = pay_from(6, &fy, 0, &a[4], MY_CHANGE);
+    let rows = [fx, fy, join, py];
+    let r = report_of(&rows, &LabelIndex::default());
+    assert!(
+        r.groups.iter().all(|g| g.close_in_time.is_empty()),
+        "a coinjoin is never a close-in-time spend"
+    );
+    assert!(
+        !r.advice
+            .iter()
+            .any(|a| matches!(a.kind, AdviceKind::CloseInTime { .. }))
+    );
+}
+
+#[test]
+fn an_own_split_is_a_close_in_time_spend() {
+    let a: Vec<String> = (1..=12).map(|n| addr('w', n)).collect();
+    let (f1, f2, f3, f4) = (
+        funding(1, 1_000_000, &a[0]),
+        funding(2, 1_000_000, &a[1]),
+        funding(3, 1_000_000, &a[2]),
+        funding(4, 100_000, &a[3]),
+    );
+    let split = tx(5)
+        .spend(&f1, 0)
+        .spend(&f2, 0)
+        .spend(&f3, 0)
+        .out(900_000, Some(a[5].clone()), MINE)
+        .out(900_000, Some(a[6].clone()), MINE)
+        .out(900_000, Some(addr('w', 0xaa)), EXT)
+        .out(299_000, Some(a[8].clone()), MY_CHANGE);
+    let py = pay_from(7, &f4, 0, &a[9], MY_CHANGE);
+    let rows = [f1, f2, f3, f4, split, py];
+    let r = report_of(&rows, &LabelIndex::default());
+    let pair = r
+        .groups
+        .iter()
+        .flat_map(|g| &g.close_in_time)
+        .next()
+        .expect("the split and the payment are two blocks apart");
+    assert_eq!(pair.blocks, 2);
+    assert!(
+        r.advice
+            .iter()
+            .any(|a| matches!(a.kind, AdviceKind::CloseInTime { .. }))
+    );
+}
+
+#[test]
 fn close_in_time_advice_lists_each_groups_closest_pairs_first() {
     // The extra funding coin holds each group's display order independently of its spend height.
     // Group 0 is 6 blocks from group 1 but only 1 block from group 2.
