@@ -160,8 +160,8 @@
     for (const s of SECTIONS) {
       $(`sub-${s}`).addEventListener("click", () => showSection(s));
     }
-    $("lbl-fmt-age").addEventListener("change", () => { S.labels.fmt = "age"; closeAsk("lbl"); renderLabelsSection(); });
-    $("lbl-fmt-plain").addEventListener("change", () => { S.labels.fmt = "jsonl"; closeAsk("lbl"); renderLabelsSection(); });
+    $("lbl-fmt-age").addEventListener("change", () => { S.labels.fmt = "age"; S.labels.exportWarn = ""; closeAsk("lbl"); renderLabelsSection(); });
+    $("lbl-fmt-plain").addEventListener("change", () => { S.labels.fmt = "jsonl"; S.labels.exportWarn = ""; closeAsk("lbl"); renderLabelsSection(); });
     $("lbl-export").addEventListener("click", exportLabels);
     $("lbl-choose").addEventListener("click", () => $("lbl-file").click());
     $("lbl-file").addEventListener("change", chooseImport);

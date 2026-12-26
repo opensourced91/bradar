@@ -124,7 +124,7 @@
     check(dataHTML.indexOf('id="h-labels"') < dataHTML.indexOf('id="lbl-export"') && dataHTML.indexOf('id="lbl-export"') < dataHTML.indexOf('id="lbl-choose"') &&
           dataHTML.indexOf('id="lbl-choose"') < dataHTML.indexOf('id="rescan-ask"'), "…holding the labels (export, import) and Rescan from scratch");
     eq($("lbl-stats").textContent, "142 labels on this device · 96 transactions · 31 coins · 15 addresses", "the counts line");
-    check($("lbl-plain-warn").hidden && $("lbl-export").textContent === "Export labels…", "encrypted export by default, no warning");
+    check($("lbl-plain-warn").hidden && $("lbl-export").textContent === "Export labels…" && $("lbl-export-warn").hidden, "encrypted export by default, no warning");
     check(dataHTML.includes("names of your sources") && dataHTML.indexOf("names of your sources") < dataHTML.indexOf('id="lbl-export"'),
           "the plain-text export warning says the file contains the names of your sources");
     $("lbl-fmt-plain").dispatch("change"); await settle();
@@ -137,6 +137,14 @@
     $("lbl-pass").value = "correct horse battery staple"; $("lbl-ok").click(); await settle();
     eq(JSON.parse(fetchLog.find(c => c.url === "/api/labels/export").body), { passphrase: "correct horse battery staple", format: "jsonl" }, "export posts the format");
     eq([$("toast").textContent, $("lbl-pass").value, $("lbl-ask").hidden], ["Labels exported", "", true], "exported: toast, passphrase cleared, confirm closed");
+    check($("lbl-export-warn").hidden, "a within-limit export shows no over-limit warning");
+    routes.unshift(["/api/labels/export", [200, "{}", { "x-labels-export-warning": "1" }]]);
+    $("lbl-export").click(); await settle();
+    $("lbl-pass").value = "correct horse battery staple"; $("lbl-ok").click(); await settle();
+    check(!$("lbl-export-warn").hidden && $("lbl-export-warn").textContent.includes("64 MB") &&
+          $("lbl-export-warn").textContent.includes("500,000 lines") &&
+          $("lbl-export-warn").textContent.includes("split it into smaller files") &&
+          $("toast").textContent === "Labels exported", "an export over the import limit still downloads, with a warning saying what to do");
     const ageBytes = [..."age-encryption.org/v1\n-> scrypt"].map(c => c.charCodeAt(0));
     check(BT.isAge(new Uint8Array(ageBytes).buffer) && !BT.isAge(new Uint8Array([123, 34]).buffer), "an .age file is told by its header");
     const preview = { token: "t".repeat(64), history_complete: true, new: 38, replace: 3, details: 0, unchanged: 0, ignored: 117, shortened: 1,
@@ -145,6 +153,12 @@
     routes.unshift(["/api/labels/import", [200, preview]]);
     routes.unshift(["/api/labels/import/confirm", [200, { imported: 41 }]]);
     const plainFile = new Uint8Array([...'{"type":"tx"}'].map(c => c.charCodeAt(0))).buffer;
+    const importCalls = () => fetchLog.filter(c => c.url === "/api/labels/import").length;
+    const importsBefore = importCalls();
+    $("lbl-file").files = [{ name: "too-big.jsonl", size: 64 * 1024 * 1024 + 1, arrayBuffer: async () => plainFile }];
+    $("lbl-file").dispatch("change"); await settle();
+    check($("lbl-import-error").textContent === "This file is larger than 64 MB." && importCalls() === importsBefore,
+          "the page refuses an import over 64 MB before reading it");
     $("lbl-file").files = [{ name: "sparrow-labels.jsonl", size: 13, arrayBuffer: async () => plainFile }];
     $("lbl-file").dispatch("change"); await settle();
     const P = $("lbl-preview").innerHTML;

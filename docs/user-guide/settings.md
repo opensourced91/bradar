@@ -397,6 +397,9 @@ passphrase:
 | **Plain text (BIP329)** | `bradar-labels-YYYY-MM-DD.jsonl` | Importing into another wallet. |
 
 The date is today's in UTC. The app writes nothing to disk: the download is the only copy.
+An export over the import limits (64 MB or 500,000 lines) still downloads in full, with a
+warning on the page: keep it, and to import it back with this app, decrypt it if it is
+encrypted and split it into files under the limits.
 
 > [!WARNING]
 > **Anyone who gets a plain-text export can read it.** It lists your transactions, addresses and
@@ -440,8 +443,10 @@ here, or not for your wallets.*
   kept and written back too, though not shown. When a file has several lines for the same item,
   they are merged field by field: a later label, origin or spendable value replaces an earlier
   one, while an omitted field leaves the earlier value.
-- Limits: **10 MB** and **100,000 lines** per file. A line that isn't valid BIP329 JSON stops
+- Limits: **64 MB** and **500,000 lines** per file. A line that isn't valid BIP329 JSON stops
   the import with its number (*line 12: not valid JSON*); nothing is imported.
+- An export that exceeds those limits still downloads in full, with a warning telling you to
+  split it into smaller files (after decrypting it, if it is encrypted) to import it back.
 - An encrypted file set to more decryption work than an `age -p` file (2¹⁸) is refused —
   re-encrypt it with `age -p`, or import it as plain text.
 

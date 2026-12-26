@@ -183,6 +183,8 @@
     $("lbl-name-age").textContent = exportName("age", todayUTC());
     $("lbl-name-plain").textContent = exportName("jsonl", todayUTC());
     $("lbl-export").textContent = plain ? "Export plain-text labels…" : "Export labels…";
+    $("lbl-export-warn").textContent = L.exportWarn;
+    $("lbl-export-warn").hidden = !L.exportWarn;
     $("lbl-fname").textContent = L.fileName;
     $("lbl-age-box").hidden = !(L.file && L.age && !L.preview);
     renderPreview();
@@ -190,10 +192,14 @@
   // Export… asks for the passphrase (the same inline confirm as every save, D58), then posts.
   function exportLabels() {
     showError("lbl-export-error", "");
+    S.labels.exportWarn = "";
+    renderLabelsSection();
     const fmt = S.labels.fmt;
     const what = fmt === "age" ? "encrypted with your passphrase" : "as plain text (BIP329) — anyone who gets the file can read it";
     openAsk("lbl", "data", `Export your labels ${what}.`, pass => postExport(fmt, pass), "Export");
   }
+  const EXPORT_WARNING_HEADER = "x-labels-export-warning";
+  const EXPORT_OVER_LIMIT = "This export is over the import limit (64 MB and 500,000 lines). Keep it; to import it back with this app, split it into smaller files (decrypt it first if it is encrypted).";
   // "" when exported, else the error to show in the confirm.
   async function postExport(fmt, passphrase) {
     const r = await api("/api/labels/export", {
@@ -204,7 +210,9 @@
     if (r.status === 200) {
       const disposition = r.headers?.get?.("content-disposition") || "";
       const m = /filename="([^"]+)"/.exec(disposition);
+      S.labels.exportWarn = r.headers?.get?.(EXPORT_WARNING_HEADER) ? EXPORT_OVER_LIMIT : "";
       download(await r.blob(), m ? m[1] : exportName(fmt, todayUTC()));
+      renderLabelsSection();
       toast("Labels exported");
       return "";
     }
@@ -222,7 +230,7 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  const IMPORT_MAX = 10 * 1024 * 1024;
+  const IMPORT_MAX = 64 * 1024 * 1024;
   const AGE_HEADER = "age-encryption.org/v1\n";
   // Does the file start with age's header? (pure)
   function isAge(buf) {
@@ -239,7 +247,7 @@
     const f = $("lbl-file").files && $("lbl-file").files[0];
     showError("lbl-import-error", "");
     if (!f) return;
-    if (f.size > IMPORT_MAX) { resetImport(); showError("lbl-import-error", "This file is larger than 10 MB."); return; }
+    if (f.size > IMPORT_MAX) { resetImport(); showError("lbl-import-error", "This file is larger than 64 MB."); return; }
     const buf = await f.arrayBuffer();
     Object.assign(S.labels, { file: buf, fileName: f.name, age: isAge(buf), preview: null });
     renderLabelsSection();

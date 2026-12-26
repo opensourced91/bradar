@@ -216,7 +216,7 @@ const MAX_CONNECTIONS: usize = 64;
 /// arrive immediately; ten seconds leaves ample room for a busy machine.
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long a request body may make no progress. Bodies are at most 10 MiB on loopback;
+/// How long a request body may make no progress. Bodies are at most 64 MiB on loopback;
 /// thirty seconds leaves ample room for a busy machine without holding a slot indefinitely.
 const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -405,7 +405,7 @@ pub(super) fn router(state: Arc<AppState>, loopback: Arc<Loopback>) -> Router {
         .route("/api/privacy/sources", get(coin_sources))
         .route("/api/receive", get(receive_address))
         .route("/api/receive/qr", get(receive_qr))
-        // Labels (D34): small JSON bodies, except the import (the file itself, ≤ 10 MB).
+        // Labels (D34): small JSON bodies, except the import (the file itself, ≤ 64 MB).
         .route(
             "/api/labels",
             get(server::routes::labels::counts)

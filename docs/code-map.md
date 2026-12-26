@@ -105,7 +105,7 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `mod.rs` — the pure part: `LabelType`, `sanitize`, `normalize_ref`, `LabelIndex`, `Origin`,
   `OriginTags`, `origin_tag`, `origin_tags`, `source_name`, `source_names`, `fold`.
 - `store.rs` — the `labels` table: `save`, `import`, `export`, `index`, `LabelPurge`.
-- `bip329.rs` — the file format: `parse`, `ExportRecord`, `MAX_IMPORT_LINES`.
+- `bip329.rs` — the file format: `parse`, `ExportRecord`, `MAX_IMPORT_BYTES`, `MAX_IMPORT_LINES`.
 - Tests: `labels/tests.rs`, `store/tests.rs`, `bip329/tests.rs`.
 
 ## `src/lightning/` — your Lightning node, read-only

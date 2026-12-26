@@ -70,13 +70,13 @@ fn strict_parsing_rejects_the_file_with_the_line_number() {
 
 #[test]
 fn caps_lines_sanitizes_labels_and_keeps_the_last_duplicate() {
-    let line = format!("{{\"type\":\"tx\",\"ref\":\"{TXID}\"}}\n");
-    let at_cap = line.repeat(MAX_IMPORT_LINES - 1);
+    // Blank lines still count toward the cap; this avoids 500,000 JSON parses in the test.
+    let at_cap = "\n".repeat(MAX_IMPORT_LINES - 1);
     assert!(
         parse(at_cap.as_bytes()).is_ok(),
         "the cap counts lines (a last empty one too)"
     );
-    let over = line.repeat(MAX_IMPORT_LINES);
+    let over = "\n".repeat(MAX_IMPORT_LINES);
     assert!(
         parse(over.as_bytes())
             .unwrap_err()
@@ -141,6 +141,34 @@ fn duplicate_lines_merge_field_by_field() {
         (Some("Second"), Some("wpkh([01020304])")),
         "the later label wins, and an omitted origin stays"
     );
+}
+
+// A single line filling the whole byte cap is parsed and shortened, never rejected for its
+// length; deeply nested JSON is an ordinary error, not a stack overflow.
+#[test]
+fn one_huge_line_at_the_byte_cap_is_shortened_and_deep_nesting_is_an_error() {
+    let head = format!("{{\"type\":\"tx\",\"ref\":\"{TXID}\",\"label\":\"");
+    let tail = "\"}";
+    let label_len = MAX_IMPORT_BYTES - head.len() - tail.len();
+    let mut line = String::with_capacity(MAX_IMPORT_BYTES);
+    line.push_str(&head);
+    line.extend(std::iter::repeat_n('a', label_len));
+    line.push_str(tail);
+    assert_eq!(line.len(), MAX_IMPORT_BYTES, "one line at the byte bound");
+    let p = parse(line.as_bytes()).unwrap();
+    assert_eq!(p.shortened, 1);
+    assert_eq!(
+        p.records[0].label.as_deref().unwrap().chars().count(),
+        crate::labels::MAX_LABEL_CHARS
+    );
+
+    let mut nested = String::new();
+    for _ in 0..300 {
+        nested.insert(0, '[');
+        nested.push(']');
+    }
+    let err = parse(nested.as_bytes()).unwrap_err();
+    assert!(err.0.contains("not valid JSON"), "{err}");
 }
 
 // RUSTSEC-2026-0650: serde_json before 1.0.157 restarted its parser on the string inside a map
