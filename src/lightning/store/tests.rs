@@ -776,6 +776,102 @@ fn cln_groups_parts_and_compacts_only_at_the_end_without_double_counting() {
     );
 }
 
+/// A Core Lightning payment in flight shows the sum of its pending parts, never retried
+/// failures; once the pending parts complete it keeps the completed sums as before.
+#[test]
+fn cln_in_flight_payment_amount_sums_pending_parts_not_retried_failures() {
+    let (_p, mut conn) = open("cln_pending_amount");
+    let t = 1_700_000_000;
+    let part = |i, status, amount, fee, settled| {
+        cln_part(i, status, 7, 1, amount, fee, t + i as i64, settled, None)
+    };
+    let rows = [
+        part(1, PaymentStatus::Failed, 30_000, 0, None),
+        part(2, PaymentStatus::InFlight, 10_000, 0, None),
+        part(3, PaymentStatus::InFlight, 20_000, 0, None),
+    ];
+    cln_progress(&mut conn, &rows, Mark::Newer, 100, false);
+    let page = list(&conn, NODE, &query(Filter::All, None, 10, false)).unwrap();
+    assert_eq!(page.rows.len(), 1);
+    let row = &page.rows[0];
+    assert_eq!(
+        (
+            row.status,
+            serde_json::to_value(row).unwrap()["amount_msat"].clone()
+        ),
+        ("in_flight", serde_json::json!(30_000)),
+        "the two pending parts (10,000 + 20,000), not the 30,000 failed retry"
+    );
+    // Both pending parts complete: the succeeded head sums the complete parts and fees.
+    let done = [
+        part(2, PaymentStatus::Succeeded, 10_000, 10, Some(t + 5)),
+        part(3, PaymentStatus::Succeeded, 20_000, 10, Some(t + 5)),
+    ];
+    cln_progress(&mut conn, &done, Mark::Reread, 100, true);
+    let page = list(&conn, NODE, &query(Filter::All, None, 10, false)).unwrap();
+    let row = &page.rows[0];
+    let json = serde_json::to_value(row).unwrap();
+    assert_eq!(
+        (row.status, &json["amount_msat"], &json["fee_msat"]),
+        (
+            "succeeded",
+            &serde_json::json!(30_000),
+            &serde_json::json!(20)
+        ),
+        "completed sums stay over the complete parts"
+    );
+}
+
+/// A Core Lightning group with no pending part — all failed, whether waiting for its seal or
+/// sealed — has no known amount; a pending zero is a real zero, so the page can tell them apart.
+#[test]
+fn cln_payment_without_a_pending_part_has_an_unknown_amount() {
+    let (_p, mut conn) = open("cln_unknown_amount");
+    let t = 1_700_000_000;
+    let failed = [
+        cln_part(1, PaymentStatus::Failed, 8, 1, 30_000, 0, t, None, None),
+        cln_part(2, PaymentStatus::Failed, 8, 1, 40_000, 0, t + 1, None, None),
+    ];
+    cln_progress(&mut conn, &failed, Mark::Newer, 100, false);
+    let page = list(&conn, NODE, &query(Filter::All, None, 10, true)).unwrap();
+    let row = &page.rows[0];
+    assert_eq!(row.status, "in_flight", "provisional until sealed");
+    assert!(
+        serde_json::to_value(row).unwrap()["amount_msat"].is_null(),
+        "an all-failed group waiting for its seal has no amount, never 0"
+    );
+    seal_cln_payments(&mut conn, NODE).unwrap();
+    let page = list(&conn, NODE, &query(Filter::All, None, 10, true)).unwrap();
+    let row = &page.rows[0];
+    assert_eq!(row.status, "failed");
+    assert!(
+        serde_json::to_value(row).unwrap()["amount_msat"].is_null(),
+        "a sealed failed payment has no amount, never 0"
+    );
+    // A pending part of 0 msat is a known zero, not an unknown amount.
+    let (_p2, mut conn) = open("cln_zero_pending");
+    let zero = [cln_part(
+        1,
+        PaymentStatus::InFlight,
+        9,
+        1,
+        0,
+        0,
+        t,
+        None,
+        None,
+    )];
+    cln_progress(&mut conn, &zero, Mark::Newer, 100, false);
+    let page = list(&conn, NODE, &query(Filter::All, None, 10, false)).unwrap();
+    let row = &page.rows[0];
+    assert_eq!(row.status, "in_flight");
+    assert_eq!(
+        serde_json::to_value(row).unwrap()["amount_msat"],
+        serde_json::json!(0),
+        "a pending zero stays a known zero"
+    );
+}
+
 /// The persisted cursor: an entry at or below it whose group has no stored head is ignored, and
 /// a fresh node starts from 0; a fresh group after the cursor creates one head.
 #[test]
@@ -1491,7 +1587,7 @@ fn a_deleted_unknown_invoice_is_listed_as_deleted_unknown_and_never_as_canceled(
     let row = &all.rows[0];
     assert_eq!(
         (row.kind, row.status, row.amount_msat, row.time),
-        ("invoice", "deleted_unknown", 2_000, t - 10),
+        ("invoice", "deleted_unknown", Some(2_000), t - 10),
         "the Lightning history shows it at its creation time, neutral"
     );
     assert_eq!(row.memo.as_deref(), Some("invoice 1"));

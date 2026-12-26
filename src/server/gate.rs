@@ -3,6 +3,7 @@
 
 use crate::BIND_IP;
 use crate::server::assets::SECURITY_HEADERS;
+use crate::server::session::{Moment, auto_lock_tick};
 use crate::server::{AppError, AppState, Unlocked};
 use crate::util::locked;
 use crate::wallet::config::Config;
@@ -279,6 +280,10 @@ pub(super) fn cookie_matches(state: &AppState, creds: &Creds) -> bool {
 /// import, a config) is read into memory. The handlers check again when they take the session,
 /// since it may have ended in between.
 ///
+/// First, one [`auto_lock_tick`] at the present [`Moment`] locks a session already past its
+/// idle limit, through the same Lock path as the auto-lock task — so the first request after a
+/// sleep cannot renew it.
+///
 /// Each refusal is one line on stderr (D51) — the route's pattern only, never its query or a
 /// path value (no txid, wallet or key): a page left open after Lock says it once or twice; a
 /// page that reaches a gated route without the header (an `<img src>`) shows up at once, and
@@ -289,6 +294,7 @@ pub(super) async fn require_session(
     req: Request,
     next: Next,
 ) -> Response {
+    auto_lock_tick(&state, Moment::now()).await;
     if session_config(&state, &creds).is_some() {
         next.run(req).await
     } else {

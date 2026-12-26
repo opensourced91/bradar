@@ -295,13 +295,16 @@ pub fn closed_json() -> Value {
     ]})
 }
 
-/// `GET /v1/balance/channels`.
-pub fn balance_json() -> Value {
+/// `GET /v1/balance/channels`. LND adds **incoming** HTLCs to `unsettled_local_balance` and
+/// outgoing ones to `unsettled_remote_balance` (`rpcserver.go`, `ChannelBalance`); the
+/// parameters are named by the HTLCs' direction so a test sets the amounts it means.
+pub fn balance_json(incoming_sat: u64, outgoing_sat: u64) -> Value {
     let amount = |sat: u64| json!({ "sat": sat.to_string(), "msat": (sat * 1000).to_string() });
     json!({
         "balance": "1880000", "pending_open_balance": "740000",
         "local_balance": amount(1_880_000), "remote_balance": amount(1_560_000),
-        "unsettled_local_balance": amount(0), "unsettled_remote_balance": amount(0),
+        "unsettled_local_balance": amount(incoming_sat),
+        "unsettled_remote_balance": amount(outgoing_sat),
         "pending_open_local_balance": amount(740_000), "pending_open_remote_balance": amount(0),
     })
 }
@@ -492,6 +495,10 @@ pub fn invoice_json_hints(
 pub struct Ledger {
     pub payments: Vec<Value>,
     pub invoices: Vec<Value>,
+    /// In-flight HTLCs in sats, named by their direction: incoming HTLCs go into LND's
+    /// `unsettled_local_balance` and outgoing ones into LND's `unsettled_remote_balance`.
+    pub unsettled_incoming_sat: u64,
+    pub unsettled_outgoing_sat: u64,
 }
 
 impl Ledger {
@@ -616,6 +623,8 @@ impl Ledger {
                     false,
                 ),
             ],
+            unsettled_incoming_sat: 0,
+            unsettled_outgoing_sat: 0,
         }
     }
 }
@@ -1000,7 +1009,10 @@ async fn answer(
             return Ok(lnd_error("permission denied"));
         }
         "/v1/channels/closed" => closed_json(),
-        "/v1/balance/channels" => balance_json(),
+        "/v1/balance/channels" => {
+            let ledger = lock(&log.ledger);
+            balance_json(ledger.unsettled_incoming_sat, ledger.unsettled_outgoing_sat)
+        }
         _ => {
             return Ok(json_response(
                 StatusCode::NOT_FOUND,

@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Read;
 use std::net::TcpStream;
 
 #[test]
@@ -115,6 +116,73 @@ fn read_capped_line_reads_a_normal_line() {
 }
 
 // ---- Hostile-server limits, against a fake Electrum server on loopback ----
+
+// Protocol 1.6 (ElectrumX 1.19 and later): `identify` sends `server.version` — before anything
+// else, not pipelined — with an empty client name and protocol 1.4. The server's version text
+// is not checked.
+#[test]
+fn identify_sends_server_version_before_anything_else() {
+    use crate::testing::fake_electrum::FAKE_ONION;
+    use std::sync::{Arc, Mutex};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        // The SOCKS5 proxy side: no-auth, then CONNECT by domain name.
+        let mut greeting = [0u8; 3];
+        stream.read_exact(&mut greeting).unwrap();
+        assert_eq!(greeting, [5, 1, 0]);
+        stream.write_all(&[5, 0]).unwrap();
+        let mut head = [0u8; 5];
+        stream.read_exact(&mut head).unwrap();
+        assert_eq!(&head[..4], &[5, 1, 0, 3]);
+        let mut rest = vec![0u8; usize::from(head[4]) + 2];
+        stream.read_exact(&mut rest).unwrap();
+        stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).unwrap();
+
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+        for _ in 0..2 {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            if log.lock().unwrap().is_empty() {
+                // Nothing may be pipelined behind the identification.
+                assert!(reader.buffer().is_empty(), "a request was pipelined");
+                let socket = reader.get_ref();
+                socket.set_nonblocking(true).unwrap();
+                let queued = matches!(socket.peek(&mut [0u8; 1]), Ok(n) if n > 0);
+                socket.set_nonblocking(false).unwrap();
+                assert!(!queued, "a request was pipelined");
+            }
+            let id = req["id"].clone();
+            let result = if req["method"] == "server.version" {
+                // An unfamiliar version text must still be accepted.
+                json!(["Other Electrum 9.9", "1.4"])
+            } else {
+                Value::Null
+            };
+            log.lock().unwrap().push(req);
+            let reply = json!({ "jsonrpc": "2.0", "id": id, "result": result });
+            writer.write_all(format!("{reply}\n").as_bytes()).unwrap();
+        }
+    });
+
+    let mut client = ElectrumClient::connect(&addr.to_string(), FAKE_ONION, 50001).unwrap();
+    client.identify().unwrap();
+    client.ping().unwrap();
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen[0]["method"], "server.version", "{seen:?}");
+    assert_eq!(seen[0]["params"], json!(["", "1.4"]), "{seen:?}");
+    assert_eq!(seen[1]["method"], "server.ping", "{seen:?}");
+    server.join().unwrap();
+}
 
 /// Spawn a one-connection fake server running `serve`, and a client connected to it whose
 /// per-call deadline is `deadline`.

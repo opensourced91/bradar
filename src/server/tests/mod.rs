@@ -1,5 +1,25 @@
 //! The HTTP layer's tests, by area (one file each); this file holds the helpers they share.
 
+/// Both clocks moved together, for the fake-clock tests.
+impl std::ops::Add<Duration> for Moment {
+    type Output = Moment;
+    fn add(self, d: Duration) -> Moment {
+        Moment {
+            uptime: self.uptime + d,
+            wall: self.wall + d,
+        }
+    }
+}
+impl std::ops::Sub<Duration> for Moment {
+    type Output = Moment;
+    fn sub(self, d: Duration) -> Moment {
+        Moment {
+            uptime: self.uptime - d,
+            wall: self.wall - d,
+        }
+    }
+}
+
 use super::routes::{activity::*, config::*, privacy::*, receive::*};
 use super::{assets::*, blocking::*, events::*, gate::*, session::*, *};
 use crate::storage::paths::Paths;
@@ -39,7 +59,7 @@ fn test_state() -> AppState {
         history_work: Arc::new(Semaphore::new(MAX_HISTORY_WORK)),
         // Never read or written by these tests; a scratch path, never the real data dir.
         paths: Paths::in_dir(std::env::temp_dir().join("bradar_main_tests_unused")),
-        last_activity: Mutex::new(Instant::now()),
+        last_activity: Mutex::new(Moment::now()),
         streams: Arc::new(AtomicUsize::new(0)),
         sse: SSE_TIMING,
         cookie_name: cookie_name(47000),

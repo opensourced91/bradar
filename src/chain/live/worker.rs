@@ -182,8 +182,8 @@ impl Worker {
         }
     }
 
-    /// One connection: connect, then [`Worker::follow`] it. Only ever returns an error; the
-    /// connection's last-contact time is kept whatever ends it.
+    /// One connection: connect, identify it with `server.version`, then [`Worker::follow`] it.
+    /// Only ever returns an error; the connection's last-contact time is kept whatever ends it.
     fn session(&mut self, backoff: &mut Backoff) -> Result<Infallible, Box<dyn Error>> {
         self.update(|s| s.set_phase(Phase::Connecting));
         let config = Arc::clone(&self.config);
@@ -195,7 +195,10 @@ impl Worker {
         .with_call_deadline(self.timing.call_deadline)
         .with_queue_cap(self.timing.queue_cap)
         .with_stop(Arc::clone(&self.stop));
-        let outcome = self.follow(&mut client, backoff);
+        let outcome = self
+            .poll()
+            .and_then(|()| client.identify())
+            .and_then(|()| self.follow(&mut client, backoff));
         self.note_contact(&client);
         outcome
     }

@@ -180,7 +180,12 @@ pub fn lightning_ledger(entries: u64) -> Ledger {
             Value::String(base64::engine::general_purpose::STANDARD.encode(payment_hash));
         invoices.push(invoice);
     }
-    Ledger { payments, invoices }
+    Ledger {
+        payments,
+        invoices,
+        unsettled_incoming_sat: 0,
+        unsettled_outgoing_sat: 0,
+    }
 }
 
 /// `count` closed channels with unique channel points and close transactions.

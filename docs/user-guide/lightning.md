@@ -31,7 +31,8 @@ one, see [Connect your Lightning node](settings.md#connect-your-lightning-node).
   [Your Lightning node](privacy.md#your-lightning-node).
 - **Balance** — **Can send** (outbound: your side of all your channels) and **Can receive**
   (inbound: the other side), with a bar showing the split; channels still opening and payments
-  in flight are listed under it when there are any. Under it, *Payments and invoices →
+  in flight are listed under it when there are any. *In flight* splits the money in HTLCs into
+  **out** (what you are sending) and **in** (what is arriving). Under it, *Payments and invoices →
   Activity* leads to your payments and invoices in Activity; while the app copies your history
   the first time, it says how far it is.
 - **Channels** — one row per open channel: the peer's name (or its shortened key), *private*
@@ -105,7 +106,10 @@ several parts is one row with the summed amount and fee:
   you gave it), or **Keysend** when someone paid without an invoice.
 - **Sent** (`−`) — a payment you made: the amount the payee got, the **fee** you paid for the
   route under it, and the node it went to — your channel peer's name when it is one, else its
-  shortened key. A payment still on its way says **In flight** until it succeeds or fails.
+  shortened key. A payment still on its way says **In flight** until it succeeds or fails. With
+  Core Lightning, a payment in flight shows the sum of its pending parts, without failed
+  attempts; when the node gives no amount (a failed payment, or an all-failed one not yet known
+  to be final), the amount is left blank, not 0.
 - **To yourself** — a payment from your node to one of your own invoices (for example to move
   funds between your channels): one row, with your invoice's memo; only the fee is a cost.
 - **Amounts follow the BTC / sats switch**, like every amount in Activity (the Lightning tab
