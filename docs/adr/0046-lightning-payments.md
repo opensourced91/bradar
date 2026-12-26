@@ -106,5 +106,6 @@ the vault write and clears it after the Lightning purge; `lightning::store::reco
 the stored rows at unlock only when no node is configured and the mark names `lightning`. An
 unmarked Lightning history beside a vault with no node — an older vault, an older history, or a
 removal begun under an earlier version — is refused unchanged by `access::check_listed` (428)
-before any migration. The rule "no node configured, no rows" therefore holds after a confirmed
-removal finishes, not for unmarked stored history.
+from the listing `store::listing_at` reads through a read-only connection before any migration.
+The rule "no node configured, no rows" therefore holds after a confirmed removal finishes, not
+for unmarked stored history.

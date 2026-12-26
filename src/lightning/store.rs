@@ -1189,14 +1189,29 @@ fn compact(conn: &Connection, what: &str) {
 }
 
 /// Is any Lightning history stored (payments, invoices, channel transactions or open payment
-/// parts)?
+/// parts)? Tables later schemas add are looked up first, so a schema-8 to schema-15 file reads
+/// too; the four names live here alone, shared by the unlock check and the save's removal mark.
 pub fn has_rows(conn: &Connection) -> Result<bool, Box<dyn Error>> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM ln_payments) OR EXISTS (SELECT 1 FROM ln_invoices) \
-             OR EXISTS (SELECT 1 FROM ln_channel_txs) OR EXISTS (SELECT 1 FROM ln_payment_parts)",
-        [],
-        |r| r.get(0),
-    )?)
+    for table in [
+        "ln_payments",
+        "ln_invoices",
+        "ln_channel_txs",
+        "ln_payment_parts",
+    ] {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |r| r.get(0),
+        )?;
+        if exists
+            && conn.query_row(&format!("SELECT EXISTS (SELECT 1 FROM {table})"), [], |r| {
+                r.get::<_, bool>(0)
+            })?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// At unlock (with `ownership::reconcile`): no node configured → forget the Lightning history

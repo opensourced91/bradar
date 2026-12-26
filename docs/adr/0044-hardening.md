@@ -110,8 +110,8 @@ machine: another account could impersonate the Tor proxy or the dashboard's port
   the mark can't be written the save is refused, and a failed vault write restores the earlier
   mark and deletes nothing. After the vault write it purges the marked wallets and Lightning
   history, then clears the mark once both succeeded; a failed purge keeps the mark for the next
-  unlock. At unlock, `access::open` checks the listing through a read-only connection before any
-  migration (`access::check_listed`) and refuses unchanged (428 `AccessError::Unlisted`) any
+  unlock. At unlock, `store::listing_at` reads the listing through a read-only connection before
+  any migration and `access::check_listed` refuses unchanged (428 `AccessError::Unlisted`) any
   recorded wallet or stored Lightning rows the config lacks and no mark explains — an older
   `vault.age` beside a newer `history.db`, this vault beside an older `history.db`, or a removal
   begun under an earlier version, which has no mark — naming what is there, that nothing changed,

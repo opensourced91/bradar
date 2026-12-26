@@ -1170,3 +1170,50 @@ fn the_refusal_leaves_an_older_schema_unchanged() {
     let (_, conn) = access::open(&paths, pass).unwrap();
     assert_eq!(user_version(&conn), latest_version());
 }
+
+// A history whose schema this app doesn't open keeps its own answer even when the vault doesn't
+// list its wallets, and a version-0 file (a creation that never committed) is set up like new.
+#[test]
+fn the_listing_leaves_other_schemas_to_the_version_check() {
+    use crate::storage::{access, paths::Paths, vault};
+    use crate::testing::fake_electrum as fake;
+    use crate::wallet::config::{Config, Wallet};
+
+    let pass = "correct horse battery";
+    let cfg = Config::for_tests(vec![Wallet::new("A", fake::taproot_descriptor())]);
+    let key = DbKey::test();
+    for version in [0, BASELINE_VERSION - 1, latest_version() + 1] {
+        let dir = crate::util::TempPath::dir(&format!("listing_schema_{version}"));
+        let paths = Paths::in_dir(dir.to_path_buf());
+        vault::save(
+            &paths.vault,
+            &vault::VaultContents::new(cfg.clone(), key.clone()),
+            pass,
+        )
+        .unwrap();
+        if version == 0 {
+            // An encrypted file with no tables: only its header page was written.
+            let conn = connect(&paths.db).unwrap();
+            apply_raw_key(&conn, None, &key).unwrap();
+            conn.execute_batch("VACUUM").unwrap();
+            drop(conn);
+            let (_, conn) = access::open(&paths, pass).unwrap();
+            assert_eq!(user_version(&conn), latest_version());
+            continue;
+        }
+        let conn = open(&paths.db, &key).unwrap();
+        conn.execute(
+            "INSERT INTO addresses (address, wallet_id, chain, addr_index) \
+             VALUES ('x', 'aaaaaaaa', 0, 0)",
+            [],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", version).unwrap();
+        drop(conn);
+        let err = access::open(&paths, pass).err().unwrap();
+        assert!(
+            matches!(err, access::AccessError::Conflict(_)),
+            "schema {version}: {err:?}"
+        );
+    }
+}

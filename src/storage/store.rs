@@ -779,9 +779,9 @@ pub struct Listing {
 
 /// Read the [`Listing`] of an existing `history.db` at `path` **before** any migration (D21,
 /// D38), through a read-only connection keyed with `key`, with the same hot-journal fallback as
-/// [`check_version`]. Returns `None` when the file is missing, is a version-0 file (no committed
-/// data), or is outside the schemas this version opens (the normal [`SchemaRefusal`] handles
-/// that); nothing is written before the answer is yes.
+/// [`check_version`]. Returns `None` when the file is missing or its schema is outside the
+/// schemas this version opens — including a version-0 file (no committed data) — so the normal
+/// [`SchemaRefusal`] or fresh setup handles it; nothing is written before the answer is yes.
 pub fn listing_at(path: &Path, key: &DbKey) -> Result<Option<Listing>, Box<dyn Error>> {
     if !path.exists() {
         return Ok(None);
@@ -791,7 +791,7 @@ pub fn listing_at(path: &Path, key: &DbKey) -> Result<Option<Listing>, Box<dyn E
         apply_raw_key(&conn, None, key)?;
         let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         let known = latest_version();
-        if found == 0 || found < BASELINE_VERSION || found > known {
+        if found < BASELINE_VERSION || found > known {
             return Ok(None);
         }
         Ok(Some(listing_in(&conn)?))
@@ -803,32 +803,13 @@ pub fn listing_at(path: &Path, key: &DbKey) -> Result<Option<Listing>, Box<dyn E
 }
 
 /// Read a [`Listing`] through an open connection (any schema that has `addresses` and `meta`).
-/// Tables later schemas add are looked up first, so a schema-8 to schema-15 file reads too.
+/// Lightning rows are counted by [`crate::lightning::store::has_rows`], which skips the tables
+/// later schemas add, so a schema-8 to schema-15 file reads too.
 pub fn listing_in(conn: &Connection) -> Result<Listing, Box<dyn Error>> {
-    let mut lightning_rows = false;
-    for table in [
-        "ln_payments",
-        "ln_invoices",
-        "ln_channel_txs",
-        "ln_payment_parts",
-    ] {
-        let exists: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
-            [table],
-            |r| r.get(0),
-        )?;
-        if exists
-            && conn.query_row(&format!("SELECT EXISTS (SELECT 1 FROM {table})"), [], |r| {
-                r.get::<_, bool>(0)
-            })?
-        {
-            lightning_rows = true;
-        }
-    }
     Ok(Listing {
         wallet_ids: recorded_wallet_ids(conn)?,
         pending_forget: pending_forget(conn)?,
-        lightning_rows,
+        lightning_rows: crate::lightning::store::has_rows(conn)?,
     })
 }
 

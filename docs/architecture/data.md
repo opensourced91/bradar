@@ -167,8 +167,8 @@ sequenceDiagram
     alt schema below v8, or newer than this app
       H-->>P: 409 with what to do — history.db unchanged
     else v8 (up to v16)
-      A->>S: read-only (hot-journal fallback): recorded wallets, pending mark, Lightning row presence (tables present at this schema)
-      H->>H: check_listed — recorded wallets or Lightning rows the config doesn't list, with no pending-removal mark explaining them?
+      A->>S: store::listing_at read-only (hot-journal fallback): recorded wallets, pending mark, Lightning row presence (tables present at this schema)
+      H->>H: check_listed decides — recorded wallets or Lightning rows the config doesn't list, with no pending-removal mark explaining them?
       alt unlisted history no mark explains
         H-->>P: 428 AccessError::Unlisted with what to do — history.db unchanged
       else
@@ -187,8 +187,9 @@ sequenceDiagram
 
 #### Which data opens (D38)
 
-Unlock (`access::open`, which runs `access::check_listed` through a read-only connection before
-any migration) and Setup (`access::create`) open only what this version can use as it is;
+Unlock (`access::open`: `store::listing_at` reads the ownership listing through a read-only
+connection before any migration, and `access::check_listed` decides from it) and Setup
+(`access::create`) open only what this version can use as it is;
 everything else is answered with **409** (or **428** for an unlisted history,
 `AccessError::Unlisted`) and a message saying what to do, and the files are only **read** —
 byte-identical afterwards (tested: SHA-256, size, mode and mtime of every file in the data dir,
@@ -198,7 +199,7 @@ and a schema-15 history refused for an unlisted wallet stays at 15 and byte-iden
 |---|---|
 | A current vault (format 2, flag off) whose descriptors have mainnet extended keys and whose config passes the onion/proxy rules, over a `history.db` at schema **8** (`store::BASELINE_VERSION`) up to the latest | Opens; any pending migration runs |
 | A current vault and **no** `history.db` | Opens; a new DB is created through every migration |
-| The vault's config doesn't list recorded wallets or stored Lightning rows, and no pending-removal mark (`meta.pending_forget`) explains them | 428 `AccessError::Unlisted` from `access::check_listed`, checked read-only before any migration: what is there, that nothing changed, the three causes (older vault, older history, a removal begun under an earlier version) and the guide's Backup and restore steps |
+| The vault's config doesn't list recorded wallets or stored Lightning rows, and no pending-removal mark (`meta.pending_forget`) explains them | 428 `AccessError::Unlisted` from `access::check_listed` on the listing `store::listing_at` read through a read-only connection before any migration: what is there, that nothing changed, the three causes (older vault, older history, a removal begun under an earlier version) and the guide's Backup and restore steps |
 | `vault.age` in the old format (`vault::OldFormat`) | 409 `OLD_VAULT_MSG`: move `vault.age` and `history.db` aside, set up again |
 | A stored descriptor with a non-mainnet extended key | 409: move both aside, set up again with mainnet descriptors |
 | A stored config that breaks D29 | 409: move both aside, set up again with an onion host, an Electrum port from 1 to 65535 and a local proxy |
@@ -330,8 +331,8 @@ erDiagram
 **Migrations** are an append-only array `MIGRATIONS` in `storage/store/migrations.rs`: entry *i* upgrades version
 *i* → *i+1*; `migrate()` runs every entry above the DB's `PRAGMA user_version`, each in its own
 transaction together with its version bump. Never edit a shipped entry — add a new one.
-Migrations run at open, after `check_listed` (which reads the file through a read-only
-connection before any migration) and before `reconcile`. **Baseline (D38):** an *existing* DB opens only at
+Migrations run at open, after `store::listing_at` has read the file through a read-only
+connection and `access::check_listed` has decided, and before `reconcile`. **Baseline (D38):** an *existing* DB opens only at
 `BASELINE_VERSION` = **8** or later — older and newer ones are refused untouched
 ([Which data opens](#which-data-opens-d38)) — so an existing DB runs at most the v9 to v16 steps (the
 previous version's v8 → v9 → v10 → v11 → v12 → v13 → v14 → v15 → v16), and the earlier steps only ever run in full, on a new DB. Before 1.0 they are squashed into one baseline schema
@@ -411,11 +412,12 @@ an extra filter. It is kept by:
    mark over the remaining rows, which step 4 finishes at the next unlock (only what the mark
    names).
 4. **Finish marked removals, refuse any other unlisted history at unlock**
-   (`access::check_listed`, `ownership::reconcile`, `lightning::store::reconcile`; the reconciles
-   also run at setup, where a fresh DB has nothing to refuse): before any migration or
-   reconcile, `access::open` calls `check_listed`, which reads the recorded wallet ids, the
-   `pending_forget` mark and whether Lightning rows exist through a read-only connection (with
-   the hot-journal fallback; missing later tables are skipped). Any recorded wallet or stored
+   (`store::listing_at`, `access::check_listed`, `ownership::reconcile`,
+   `lightning::store::reconcile`; the reconciles also run at setup, where a fresh DB has nothing
+   to refuse): before any migration or reconcile, `access::open` calls `store::listing_at`,
+   which reads the recorded wallet ids, the `pending_forget` mark and whether Lightning rows
+   exist through a read-only connection (with the hot-journal fallback; missing later tables are
+   skipped), and `access::check_listed` decides from that listing. Any recorded wallet or stored
    Lightning rows the config lacks and the mark doesn't name — an older `vault.age` beside a
    newer `history.db`, this vault beside an older `history.db`, or a removal begun under an
    earlier version, which has no mark — is refused unchanged (**428** `AccessError::Unlisted`:

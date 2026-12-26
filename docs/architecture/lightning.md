@@ -444,7 +444,9 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
   `meta.pending_forget` before writing the vault, then calls `lightning::store::forget` after —
   D44's order; a failed purge is logged, the mark stays, and `lightning::store::reconcile` at
   the next unlock deletes the rows only when the mark names `lightning`. Stored Lightning rows
-  beside a vault with no node and no mark are refused unchanged by `access::check_listed` (428).
+  beside a vault with no node and no mark are refused unchanged by `access::check_listed` (428)
+  from the listing `store::listing_at` reads through a read-only connection before any
+  migration.
 - **The write gate reaches the DB.** `HistoryDb::run` takes the DB lock, then checks the task's
   generation against the hub. A config save calls `Lightning::suspend` (generation + 1) before
   its vault write; a rescan and dropping `Lightning` (Lock, session replacement) advance it too. A step
