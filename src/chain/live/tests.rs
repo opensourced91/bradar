@@ -912,9 +912,9 @@ fn a_high_recorded_index_is_reached_in_batches() {
         expected,
         "the window extension counts its windows"
     );
-    // Headers + the two chains' first windows + 16 extension batches of 100 through 1699 and
-    // one of 21 (1700..1721) + the pending seed's balances and unspent coins.
-    assert_eq!(node.round_trips() - trips, 1 + 2 + 17 + 2);
+    // `server.version` + headers + the two chains' first windows + 16 extension batches of 100
+    // through 1699 and one of 21 (1700..1721) + the pending seed's balances and unspent coins.
+    assert_eq!(node.round_trips() - trips, 1 + 1 + 2 + 17 + 2);
     assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 100)), 2);
     assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 1000)), 2);
     assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 1700)), 2);
@@ -1771,6 +1771,59 @@ fn last_contact_is_kept_and_survives_going_offline() {
     assert!(view.retry_at.unwrap() >= unix_now() + 20, "{view:?}");
     assert_eq!(view.tip, Some(140)); // "as of block 140"
     assert_eq!(view.store_version, stored_before); // nothing stored changed
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// Protocol 1.6 (ElectrumX 1.19 and later): every connection opens with `server.version`
+// before anything else (the fake refuses a different first message), once per connection,
+// with an empty client name and protocol 1.4 — so the server's log learns nothing about the
+// app, and the scripthash methods stay available.
+#[test]
+fn every_connection_identifies_itself_first_and_once() {
+    let (node, _path, _db, engine) = start_demo(fake::demo_chain(), "live_identify");
+    live(&engine);
+    assert_eq!(node.targets().len(), 1);
+    assert_eq!(node.requests_of("server.version"), 1);
+    assert_eq!(node.requests_for("server.version", ""), 1);
+
+    node.drop_clients();
+    engine.wait_for("offline", |v| v.phase == "offline");
+    live(&engine);
+    assert_eq!(node.targets().len(), 2);
+    assert_eq!(node.requests_of("server.version"), 2);
+    assert_eq!(node.requests_for("server.version", ""), 2);
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// A server that refuses `server.version` ends the session as an ordinary Offline: the server's
+// words reach the page's error, nothing else is asked on that connection, and the engine will
+// retry after its backoff.
+#[test]
+fn a_version_error_ends_as_an_ordinary_offline_with_the_servers_words() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    node.refuse_version("unsupported protocol version: 1.4");
+    let path = TempPath::db("live_version_error");
+    let db = open_db(&path);
+    let engine = start(
+        &node,
+        &db,
+        Timing {
+            backoff_min: Duration::from_secs(30),
+            backoff_max: Duration::from_secs(30),
+            ..timing()
+        },
+    );
+    let view = engine.wait_for("offline", |v| v.phase == "offline");
+    let error = view.error.as_deref().unwrap();
+    assert!(
+        error.contains("unsupported protocol version: 1.4"),
+        "{view:?}"
+    );
+    assert!(view.retry_at.is_some(), "{view:?}");
+    assert_eq!(node.requests_of("server.version"), 1);
+    assert_eq!(node.requests(), 1);
+    assert_eq!(node.requests_of(HEADERS), 0);
+    assert!(engine.pending_reader().snapshot().is_none());
     assert!(engine.stop(Duration::from_secs(5)));
 }
 

@@ -63,13 +63,17 @@ the app.
   proxy** (no-auth, `CONNECT` by DOMAINNAME only — an IP target is refused, so tests prove the
   onion name goes to the proxy unresolved) and the **Electrum server** behind it
   (newline-delimited JSON-RPC, pipelined batches); it accepts any onion name, and test configs
-  use `FAKE_ONION`, a syntactically valid v3 name (D29). Its data is a `FakeChain` of **real**
+  use `FAKE_ONION`, a syntactically valid v3 name (D29). Like ElectrumX since 1.19 (protocol
+  1.6), each connection's first message must be `server.version`: any other is answered with
+  `use server.version to identify client` and closed, and a second `server.version` is answered
+  with `server.version already sent`. Its data is a `FakeChain` of **real**
   transactions built with the `bitcoin` crate for the public BIP84 test xpub (funding txs spend
   foreign coinbase parents, so sync must fetch them; `demo_chain()` adds a spend with change, a
   gap and a mempool coin); `get_history`, `get_balance`, `listunspent`, `transaction.get` (hex
   hashing to its txid), `block.header` (valid 80-byte headers stamped `block_time(h)`) and
-  `headers.subscribe` all derive from it. Hostile switches: `substitute(asked, served)` and
-  `trickle(delay)`.
+  `headers.subscribe` all derive from it. Hostile switches: `substitute(asked, served)`,
+  `trickle(delay)`, and on the handle `refuse_version(message)` (an error answer to
+  `server.version`).
 - **A live fake** (D27). The chain can change while clients are connected — `pay(address, sats)`
   (a mempool tx, signalling RBF like every mempool tx the fake builds), `pay_many(address, sats,
   n)` (in one change), `spend_coin(address)` (a mempool tx spending a coin there, D30),

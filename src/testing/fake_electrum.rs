@@ -8,7 +8,11 @@
 //! 1. the **Tor SOCKS5 proxy** — no-auth, `CONNECT` with `ATYP = DOMAINNAME` (an IP target is
 //!    refused, so a test proves the app never resolves the onion name itself), success reply;
 //! 2. the **Electrum server** behind it — newline-delimited JSON-RPC, answering pipelined batches
-//!    request by request, in order.
+//!    request by request, in order. Like ElectrumX since 1.19 (protocol 1.6), every connection
+//!    must start with `server.version`: the fake refuses any other first message with
+//!    `use server.version to identify client` and closes the connection, and refuses a second
+//!    `server.version` with `server.version already sent` (protocol 1.4).
+//!    [`FakeElectrum::refuse_version`] makes `server.version` itself answer with an error.
 //!
 //! The data comes from a [`FakeChain`]: a list of REAL `bitcoin::Transaction`s with heights
 //! (0 = mempool). Everything the server answers is derived from it — `get_history`,
@@ -447,7 +451,6 @@ impl Index {
                 .ok_or(format!("{method}: scripthash must be a string"))
         };
         match method {
-            "server.version" => Ok(json!(["FakeElectrum 0.1", "1.4"])),
             "server.ping" => Ok(Value::Null),
             "blockchain.headers.subscribe" => {
                 Ok(json!({ "height": self.tip, "hex": header_hex(self.tip) }))
@@ -536,6 +539,8 @@ struct Node {
     index: Index,
     lie: HashSet<String>,
     chatter: usize,
+    /// When set, `server.version` answers this error message instead of the version.
+    version_error: Option<String>,
 }
 
 /// State shared by the listener, every connection and the control handle.
@@ -576,6 +581,7 @@ impl FakeElectrum {
                 chain,
                 lie: HashSet::new(),
                 chatter: 0,
+                version_error: None,
             }),
             clients: Mutex::new(Vec::new()),
             stats: Stats::default(),
@@ -873,6 +879,11 @@ impl FakeElectrum {
         deliver(pushes);
     }
 
+    /// Hostile: answer `server.version` with an error reply carrying `message`.
+    pub fn refuse_version(&self, message: &str) {
+        lock(&self.shared.node).version_error = Some(message.to_string());
+    }
+
     /// Hostile: before each of the next `n` `scripthash.subscribe` replies, push a (harmless,
     /// current-status) notification for that scripthash — a chatty node, to overflow a queue.
     pub fn chatter(&self, n: usize) {
@@ -987,6 +998,7 @@ fn serve(stream: TcpStream, shared: &Shared) -> io::Result<()> {
     };
     let stats = &shared.stats;
 
+    let mut identified = false;
     let mut idle = true; // the first request starts the first round trip
     loop {
         let mut line = String::new();
@@ -1009,17 +1021,34 @@ fn serve(stream: TcpStream, shared: &Shared) -> io::Result<()> {
             .entry((method.clone(), first))
             .or_default() += 1;
 
-        // Answer (and register a subscription) under the node lock: one consistent chain.
-        let (answer, chatter, trickle) = {
-            let mut node = lock(&shared.node);
-            let answer = respond(&node, &client, &method, &request["params"]);
-            let chatter = if method == "blockchain.scripthash.subscribe" && node.chatter > 0 {
-                node.chatter -= 1;
-                Some(answer.clone())
+        // Protocol 1.6 (ElectrumX 1.19 and later): the first message must be `server.version`;
+        // protocol 1.4: only the first `server.version` on a connection is accepted.
+        let refused = if !identified {
+            if method != "server.version" {
+                Some(("use server.version to identify client", true))
             } else {
+                identified = true;
                 None
-            };
-            (answer, chatter, node.index.trickle)
+            }
+        } else if method == "server.version" {
+            Some(("server.version already sent", false))
+        } else {
+            None
+        };
+        // Answer (and register a subscription) under the node lock: one consistent chain.
+        let (answer, chatter, trickle, close) = match refused {
+            Some((message, close)) => (Err(message.to_string()), None, None, close),
+            None => {
+                let mut node = lock(&shared.node);
+                let answer = respond(&node, &client, &method, &request["params"]);
+                let chatter = if method == "blockchain.scripthash.subscribe" && node.chatter > 0 {
+                    node.chatter -= 1;
+                    Some(answer.clone())
+                } else {
+                    None
+                };
+                (answer, chatter, node.index.trickle, false)
+            }
         };
         let reply = match answer {
             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
@@ -1052,6 +1081,9 @@ fn serve(stream: TcpStream, shared: &Shared) -> io::Result<()> {
                 }
             }
         }
+        if close {
+            return writer.shutdown(Shutdown::Both);
+        }
     }
 }
 
@@ -1059,6 +1091,10 @@ fn serve(stream: TcpStream, shared: &Shared) -> io::Result<()> {
 /// tip) it is told now, so later changes are pushed exactly once.
 fn respond(node: &Node, client: &Client, method: &str, params: &Value) -> Result<Value, String> {
     match method {
+        "server.version" => match &node.version_error {
+            Some(message) => Err(message.clone()),
+            None => Ok(json!(["FakeElectrum 0.1", "1.4"])),
+        },
         "blockchain.scripthash.subscribe" => {
             let sh = params
                 .get(0)
@@ -1164,12 +1200,63 @@ mod tests {
         (s, r)
     }
 
+    /// A raw client whose first message is `server.version` (protocol 1.6).
+    fn identified_client(fake: &FakeElectrum) -> (TcpStream, BufReader<TcpStream>) {
+        let (mut s, mut r) = raw_client(fake);
+        let reply = rpc(
+            &mut s,
+            &mut r,
+            json!({"id": 0, "method": "server.version", "params": ["", "1.4"]}),
+        );
+        assert_eq!(reply["result"], json!(["FakeElectrum 0.1", "1.4"]));
+        (s, r)
+    }
+
+    // Protocol 1.6 (ElectrumX 1.19 and later): any first message but `server.version` is refused
+    // with the server's error, and the connection is closed.
+    #[test]
+    fn refuses_a_first_message_that_is_not_server_version() {
+        let fake = FakeElectrum::start(demo_chain()).unwrap();
+        let (mut s, mut r) = raw_client(&fake);
+        let reply = rpc(
+            &mut s,
+            &mut r,
+            json!({"id": 1, "method": "blockchain.headers.subscribe", "params": []}),
+        );
+        assert_eq!(
+            reply["error"]["message"],
+            "use server.version to identify client"
+        );
+        let mut rest = String::new();
+        assert_eq!(
+            r.read_line(&mut rest).unwrap(),
+            0,
+            "the refused connection was not closed"
+        );
+        assert_eq!(fake.clients(), 0);
+        // Once `server.version` comes first, the same request is answered — and a second
+        // `server.version` is refused without closing the connection.
+        let (mut s, mut r) = identified_client(&fake);
+        let second = rpc(
+            &mut s,
+            &mut r,
+            json!({"id": 1, "method": "server.version", "params": ["", "1.4"]}),
+        );
+        assert_eq!(second["error"]["message"], "server.version already sent");
+        let reply = rpc(
+            &mut s,
+            &mut r,
+            json!({"id": 2, "method": "blockchain.headers.subscribe", "params": []}),
+        );
+        assert_eq!(reply["result"]["height"], 140);
+    }
+
     // The served data is real Bitcoin data: tx hex hashes to its txid; headers parse with the
     // promised timestamps; balances/unspent follow from the transactions.
     #[test]
     fn serves_consistent_real_data() {
         let fake = FakeElectrum::start(demo_chain()).unwrap();
-        let (mut s, mut r) = raw_client(&fake);
+        let (mut s, mut r) = identified_client(&fake);
         let change0 = scripthash(&address(&segwit_descriptor(), 1, 0));
         let history = rpc(
             &mut s,
@@ -1220,15 +1307,16 @@ mod tests {
     #[test]
     fn counts_round_trips_not_requests() {
         let fake = FakeElectrum::start(demo_chain()).unwrap();
-        let (mut s, mut r) = raw_client(&fake);
-        for id in 0..3 {
+        let (mut s, mut r) = identified_client(&fake);
+        assert_eq!((fake.round_trips(), fake.requests()), (1, 1));
+        for id in 1..4 {
             rpc(
                 &mut s,
                 &mut r,
                 json!({"id": id, "method": "server.ping", "params": []}),
             );
         }
-        assert_eq!((fake.round_trips(), fake.requests()), (3, 3));
+        assert_eq!((fake.round_trips(), fake.requests()), (4, 4));
         let burst: String = (10..60)
             .map(|id| {
                 format!(
@@ -1242,7 +1330,7 @@ mod tests {
             let mut line = String::new();
             r.read_line(&mut line).unwrap();
         }
-        assert_eq!((fake.round_trips(), fake.requests()), (4, 53));
+        assert_eq!((fake.round_trips(), fake.requests()), (5, 54));
     }
 
     // The proxy side refuses an IP target: the app must send the onion NAME (DNS stays in Tor).
@@ -1287,7 +1375,7 @@ mod tests {
     #[test]
     fn a_live_node_pushes_protocol_correct_changes() {
         let fake = FakeElectrum::start(FakeChain::new(10)).unwrap();
-        let (mut s, mut r) = raw_client(&fake);
+        let (mut s, mut r) = identified_client(&fake);
         let to = address(&segwit_descriptor(), 0, 0);
         let sh = scripthash(&to);
         let sub = json!({"id": 1, "method": "blockchain.scripthash.subscribe", "params": [sh]});

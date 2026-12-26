@@ -63,6 +63,8 @@ sequenceDiagram
   participant H as GET /api/events
   participant P as Page, app.js
   Note over N,P: Catch-up — at open, after a reconnect, after an overflow, as a rescan
+  E->>N: server.version("", "1.4")
+  N-->>E: server version, protocol 1.4
   E->>N: blockchain.headers.subscribe
   N-->>E: tip
   loop every wallet and chain, windows of 100
@@ -99,7 +101,11 @@ published (D30): `Walking { checked: 0 }`, then the running count of addresses s
 each window of the walk or the gap-window extension, then `Processing { done, total }` per
 chunk; leaving `CatchingUp` clears it.
 
-1. `subscribe_headers` → the tip.
+1. `server.version("", "1.4")` — the first message of every connection. Protocol 1.6
+   (ElectrumX 1.19 and later) refuses a client that sends anything else; the empty client name
+   leaves no app name or version in the server's log, and protocol 1.4 keeps the
+   `blockchain.scripthash.*` methods the client uses (1.7 replaces them). Then
+   `subscribe_headers` → the tip.
 2. For each wallet and chain: the shared gap walk (`gap_walk::walk`) with the **subscribe
    probe** — one batched `blockchain.scripthash.subscribe` per window of 100 addresses, which
    both subscribes and returns each status (`null` = unused). Every probed address is now
@@ -284,11 +290,11 @@ thread.
 | `locked after inactivity` | auto-lock (from `main`) |
 | `session: refused GET /api/live (401: …)` | a request to a session route without this session's cookie **and** page key (from `server::gate::require_session`, D51): the route's pattern only — a page left open after Lock says it once or twice |
 
-**Known limits.** A connect (proxy + Tor circuit) can take up to ~130 s and isn't interruptible,
-so a Stop during it detaches the thread (the write gate holds). A block replaced by another at
-the *same* height that still contains our tx leaves the status — and so the stored `block_time`
-— unchanged (seconds to minutes off) until a rescan from scratch, which fetches every
-transaction and block time again.
+**Known limits.** A connect (proxy + Tor circuit + the `server.version` reply) can take up to
+~250 s and isn't interruptible, so a Stop during it detaches the thread (the write gate holds). A
+block replaced by another at the *same* height that still contains our tx leaves the status — and
+so the stored `block_time` — unchanged (seconds to minutes off) until a rescan from scratch, which
+fetches every transaction and block time again.
 
 The engine's bounds are in [Limits and caps](security.md#limits-and-caps).
 
