@@ -357,7 +357,9 @@ pub(super) fn idle_too_long(last_activity: Moment, now: Moment, minutes: u32) ->
 }
 
 /// One auto-lock check at `now` (a parameter, so tests use a fake clock): lock — exactly the
-/// Lock path — when unlocked and idle too long. Returns whether it locked.
+/// Lock path — when unlocked and idle too long. Returns whether it locked. The line is printed
+/// before the lock path awaits the engine: a tick run by the session gate is aborted when the
+/// page leaves, which must not lose it.
 pub(super) async fn auto_lock_tick(state: &AppState, now: Moment) -> bool {
     let due = {
         let guard = locked(&state.unlocked);
@@ -370,8 +372,8 @@ pub(super) async fn auto_lock_tick(state: &AppState, now: Moment) -> bool {
         })
     };
     if due {
-        lock_session(state).await;
         eprintln!("locked after inactivity");
+        lock_session(state).await;
     }
     due
 }

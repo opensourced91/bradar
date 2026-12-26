@@ -281,7 +281,7 @@ thread.
 | `live: offline — retrying in N s` | any error |
 | `live: engine failed (internal error); Restart (a rescan) restarts it` | a caught panic |
 | `live: the previous connection is still waiting on the node; it will close by itself and can't write anything` | a stop that timed out (from `main`): the old engine is detached, its write gate shut |
-| `locked after inactivity` | auto-lock (from `main`) |
+| `locked after inactivity` | auto-lock (from `server::session::auto_lock_tick`, run by the 30 s task and by `server::gate::require_session`) |
 | `session: refused GET /api/live (401: …)` | a request to a session route without this session's cookie **and** page key (from `server::gate::require_session`, D51): the route's pattern only — a page left open after Lock says it once or twice |
 
 **Known limits.** A connect (proxy + Tor circuit) can take up to ~130 s and isn't interruptible,
