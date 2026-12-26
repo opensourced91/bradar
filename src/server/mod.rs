@@ -51,7 +51,7 @@ use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use rusqlite::Connection;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::{Semaphore, watch};
 
 /// Server state. `unlocked` is `None` when locked; `Some` holds the decrypted config
@@ -71,7 +71,7 @@ pub(super) struct AppState {
     /// When the user last did something (D28): `POST /api/activity` and the user-initiated
     /// POSTs set it; GETs never do (a page polling in the background isn't a human), and
     /// neither does an open event stream (D30).
-    pub(super) last_activity: Mutex<Instant>,
+    pub(super) last_activity: Mutex<session::Moment>,
     /// Event streams open right now, all sessions together (≤ [`MAX_STREAMS`](events::MAX_STREAMS)).
     pub(super) streams: Arc<AtomicUsize>,
     /// The event stream's timings.

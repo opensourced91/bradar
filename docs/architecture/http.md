@@ -118,12 +118,14 @@ Layers wrap outward, so the last added runs first:
 3. **`guard_origin`** — a non-GET/HEAD request needs an `Origin` exactly equal to
    `http://{127.0.0.1|localhost|[::1]}:<port>`; a missing or `null` Origin → 403.
 4. **`require_session`** (D44) — only on the session routes, as a `route_layer` of the router
-   that holds them all: the request's `Creds` (cookie + page key, read from the request head by
-   a `FromRequestParts` extractor) must match the current session, else **401** — before the
-   handler runs, so before a large body is read. A route added to that router can't forget it;
-   a test walks every one (`GATED_ROUTES`), and another checks that list against the router's
-   own source. Each refusal is one stderr line, `session: refused <METHOD> <route pattern> (401:
-   …)` — the pattern (`/api/transactions/{txid}`), never a path value, a query or a key.
+   that holds them all: first one `auto_lock_tick` at the present `Moment` locks a
+   session already past its idle limit (through the same Lock path as the 30 s task), then the
+   request's `Creds` (cookie + page key, read from the request head by a `FromRequestParts`
+   extractor) must match the current session, else **401** — before the handler runs, so before
+   a large body is read. A route added to that router can't forget it; a test walks every one
+   (`GATED_ROUTES`), and another checks that list against the router's own source. Each refusal
+   is one stderr line, `session: refused <METHOD> <route pattern> (401: …)` — the pattern
+   (`/api/transactions/{txid}`), never a path value, a query or a key.
 
 **Port and Host handling.** `--port` (default 3000) selects only the port; the bind address is
 always `127.0.0.1` (`SocketAddr::from((Ipv4Addr::LOCALHOST, port))`). `main` builds one
@@ -293,10 +295,18 @@ sequenceDiagram
 - `AppState.last_activity` is set by `POST /api/activity` and by the user-initiated POSTs
   (setup, unlock, config save, change passphrase, rescan, the label writes, export and import)
   — never by a GET, and never by an open event stream, so a page left open can't keep the app
-  open.
+  open. Each activity records a `Moment`: the uptime clock (`Instant`) and the wall clock
+  (`SystemTime`) together.
+- Idle time is the **larger** of the two elapsed times: `Instant` stops while the computer
+  sleeps (macOS and Linux), while `SystemTime` counts sleep but can be set by hand. A wall clock
+  set backwards counts as zero, so the uptime clock decides then; a clock moved far forward can
+  lock once early, which fails safe.
 - A tokio task (`auto_lock_task`) checks every 30 s. `auto_lock_tick(state, now)` (the clock is
   a parameter, so tests use a fake one) runs **exactly the Lock path** when
-  `now − last_activity > auto_lock_minutes + 60 s`.
+  `idle time > auto_lock_minutes + 60 s`.
+- The same `auto_lock_tick` runs at the top of `require_session`, before every gated route's
+  handler: a session already past its limit is locked there and answered **401**, so the first
+  mouse move after a sleep cannot renew it before the next 30 s check.
 - The 60 s grace matches the page's heartbeat throttle: `app.js` sends `POST /api/activity` on
   `keydown`/`pointerdown`/`pointermove`/`wheel` at most once a minute, so the last report can
   be up to a minute older than the last real input. Without the grace, a 1-minute setting could

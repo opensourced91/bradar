@@ -204,7 +204,7 @@ async fn an_open_stream_is_not_activity_and_auto_lock_ends_it() {
     let mut cfg = demo_config("127.0.0.1:9".into());
     cfg.auto_lock_minutes = 1;
     let (state, jar) = unlocked_with(cfg, &path, sse_timing(20, 50));
-    let old = Instant::now() - Duration::from_secs(5);
+    let old = Moment::now() - Duration::from_secs(5);
     *locked(&state.last_activity) = old;
     let mut body = open_events(&state, &jar).await.unwrap();
     for _ in 0..4 {

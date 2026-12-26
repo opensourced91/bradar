@@ -91,7 +91,8 @@ it. Stopping the app has the same effect as Lock.
 
 If you forget, the app **locks itself** after **15 minutes** without activity by default — set
 1 to 720 in [Settings → Security](settings.md#settings--security). There is no "never", on purpose. Every
-open dashboard tab then goes to the Unlock page.
+open dashboard tab then goes to the Unlock page. Time your computer spends asleep counts as time
+away: after a closed lid or a suspend longer than the limit, the app is locked when you come back.
 
 ```mermaid
 stateDiagram-v2
@@ -113,9 +114,13 @@ stateDiagram-v2
   import labels.
 - **Doesn't count:** the page sitting open, its live updates, or anything it loads by itself —
   so a forgotten tab can't keep the app unlocked.
-- The page reports activity at most once a minute, and the app checks every 30 seconds, so the
-  lock comes between the set time and about a minute and a half after your last activity (15 →
-  between 15 and 16½ minutes).
+- **Time asleep counts:** closing the lid or suspending the computer uses up the idle time like
+  time away; the first click or key press after a sleep past the limit finds the session locked
+  and goes to the Unlock page instead of renewing it.
+- The page reports activity at most once a minute, and the app checks every 30 seconds (and
+  before handling any request), so the lock comes between the set time and about a minute and a
+  half after your last activity (15 → between 15 and 16½ minutes), or at once after a longer
+  sleep.
 
 </details>
 

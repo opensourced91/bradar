@@ -16,7 +16,7 @@ use axum_extra::extract::cookie::{Cookie, CookieJar};
 use rusqlite::Connection;
 use serde::Deserialize;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::OwnedSemaphorePermit;
 use zeroize::Zeroizing;
 
@@ -320,20 +320,45 @@ pub(super) async fn activity(State(state): State<Arc<AppState>>, creds: Creds) -
     StatusCode::NO_CONTENT
 }
 
+/// A point in time on two clocks. `Instant` stops while the computer sleeps (macOS and Linux);
+/// `SystemTime` counts sleep but can be set by hand. Idle time is the larger of the two.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub(crate) struct Moment {
+    pub(super) uptime: Instant,
+    pub(super) wall: SystemTime,
+}
+
+impl Moment {
+    pub(crate) fn now() -> Self {
+        Moment {
+            uptime: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+
+    /// Time since `earlier`: the larger of the two clocks. A wall clock set backwards counts as
+    /// zero, so the uptime clock decides then.
+    fn since(self, earlier: Moment) -> Duration {
+        let wall = self.wall.duration_since(earlier.wall).unwrap_or_default();
+        self.uptime
+            .saturating_duration_since(earlier.uptime)
+            .max(wall)
+    }
+}
+
 /// Record human activity now (D28).
 pub(super) fn touch(state: &AppState) {
-    *locked(&state.last_activity) = Instant::now();
+    *locked(&state.last_activity) = Moment::now();
 }
 
 /// Idle longer than the setting (plus [`ACTIVITY_GRACE`])? Pure, so it's unit-tested.
-pub(super) fn idle_too_long(last_activity: Instant, now: Instant, minutes: u32) -> bool {
-    now.saturating_duration_since(last_activity)
-        > Duration::from_secs(u64::from(minutes) * 60) + ACTIVITY_GRACE
+pub(super) fn idle_too_long(last_activity: Moment, now: Moment, minutes: u32) -> bool {
+    now.since(last_activity) > Duration::from_secs(u64::from(minutes) * 60) + ACTIVITY_GRACE
 }
 
 /// One auto-lock check at `now` (a parameter, so tests use a fake clock): lock — exactly the
 /// Lock path — when unlocked and idle too long. Returns whether it locked.
-pub(super) async fn auto_lock_tick(state: &AppState, now: Instant) -> bool {
+pub(super) async fn auto_lock_tick(state: &AppState, now: Moment) -> bool {
     let due = {
         let guard = locked(&state.unlocked);
         guard.as_ref().is_some_and(|u| {
@@ -356,7 +381,7 @@ pub(crate) async fn auto_lock_task(state: Arc<AppState>) {
     let mut every = tokio::time::interval(AUTO_LOCK_CHECK);
     loop {
         every.tick().await;
-        auto_lock_tick(&state, Instant::now()).await;
+        auto_lock_tick(&state, Moment::now()).await;
     }
 }
 

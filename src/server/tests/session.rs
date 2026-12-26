@@ -128,7 +128,7 @@ async fn take_engine_ignores_another_sessions_db() {
 
 #[test]
 fn idle_too_long_adds_the_heartbeat_grace() {
-    let t0 = Instant::now();
+    let t0 = Moment::now();
     let at = |secs| t0 + Duration::from_secs(secs);
     assert!(!idle_too_long(t0, at(60), 1));
     assert!(!idle_too_long(t0, at(120), 1)); // 1 min + 1 min grace: not yet
@@ -136,6 +136,69 @@ fn idle_too_long_adds_the_heartbeat_grace() {
     assert!(!idle_too_long(t0, at(15 * 60 + 60), 15));
     assert!(idle_too_long(t0, at(15 * 60 + 61), 15));
     assert!(!idle_too_long(at(10), t0, 1)); // a clock that went "backwards" is not idle
+}
+
+// Eight hours asleep: the uptime clock barely moves, the wall clock counts them.
+#[tokio::test]
+async fn auto_lock_counts_the_time_asleep() {
+    let path = TempPath::db("main_auto_lock_sleep");
+    let (state, _jar) = unlocked(demo_config("127.0.0.1:9".into()), &path);
+    let last = *locked(&state.last_activity);
+    let after = |uptime, wall: i64| Moment {
+        uptime: last.uptime + Duration::from_secs(uptime),
+        wall: if wall < 0 {
+            last.wall - Duration::from_secs(wall.unsigned_abs())
+        } else {
+            last.wall + Duration::from_secs(wall.unsigned_abs())
+        },
+    };
+    let limit = demo_config("127.0.0.1:9".into()).auto_lock_minutes;
+    assert!(!idle_too_long(last, after(70, 70), limit));
+    // The wall clock set back neither locks early nor extends the session.
+    assert!(!idle_too_long(last, after(70, -3_600), limit));
+    assert!(idle_too_long(last, after(17 * 60, -3_600), limit));
+    assert!(auto_lock_tick(&state, after(70, 8 * 3_600)).await);
+    assert!(locked(&state.unlocked).is_none());
+}
+
+// The first mouse move after a sleep must not renew a session that is already due: the gate
+// locks it through the ordinary Lock path before the handler runs, whatever the request is.
+#[tokio::test]
+async fn an_activity_report_cannot_renew_an_overdue_session() {
+    let path = TempPath::db("main_auto_lock_overdue");
+    let (state, jar) = unlocked(demo_config("127.0.0.1:9".into()), &path);
+    locked(&state.last_activity).wall -= Duration::from_secs(8 * 3_600);
+    let addr = serve(Arc::clone(&state)).await;
+    let host = format!("127.0.0.1:{}", addr.port());
+    let r = http(
+        addr,
+        &format!(
+            "POST /api/activity HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\n{}Content-Length: 0\r\nConnection: close\r\n\r\n",
+            session_headers(&state, &jar)
+        ),
+        "\r\n\r\n",
+    )
+    .await;
+    assert!(r.starts_with("HTTP/1.1 401"), "{r}");
+    assert!(locked(&state.unlocked).is_none());
+
+    // A read is no different: it answers 401 and the session is gone.
+    let path = TempPath::db("main_auto_lock_overdue_get");
+    let (state, jar) = unlocked(demo_config("127.0.0.1:9".into()), &path);
+    locked(&state.last_activity).wall -= Duration::from_secs(8 * 3_600);
+    let addr = serve(Arc::clone(&state)).await;
+    let host = format!("127.0.0.1:{}", addr.port());
+    let r = http(
+        addr,
+        &format!(
+            "GET /api/live HTTP/1.1\r\nHost: {host}\r\n{}Connection: close\r\n\r\n",
+            session_headers(&state, &jar)
+        ),
+        "\r\n\r\n",
+    )
+    .await;
+    assert!(r.starts_with("HTTP/1.1 401"), "{r}");
+    assert!(locked(&state.unlocked).is_none());
 }
 
 // Auto-lock (fake clock): not before the setting (+ grace), then exactly the Lock path —
@@ -166,7 +229,7 @@ async fn activity_resets_the_timer_and_gets_do_not() {
     let path = TempPath::db("main_activity");
     let (state, jar) = unlocked(demo_config("127.0.0.1:9".into()), &path);
     let set_old = |state: &AppState| {
-        let old = Instant::now() - Duration::from_secs(5);
+        let old = Moment::now() - Duration::from_secs(5);
         *locked(&state.last_activity) = old;
         old
     };
