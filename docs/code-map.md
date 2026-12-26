@@ -26,7 +26,7 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `blocking.rs` — `read_db`, `run_blocking`, `run_history`, `kdf_permit`,
   `throttle`, `MAX_HISTORY_WORK`.
 - `session.rs` — `setup`, `unlock`, `logout`, `lock_session`, `restart_engine`,
-  `auto_lock_task`.
+  `reconcile_ownership`, `auto_lock_task`.
 - `events.rs` — `events` (the SSE stream, D30), `StreamSlot`, `MAX_STREAMS_PER_SESSION`.
 - `assets.rs` — `ASSETS`, `APP_JS` (the parts of `web/app/` joined), `SECURITY_HEADERS`.
 - Tests: `server/tests/` — `mod.rs` the shared helpers, one file per area (`gate.rs`,
@@ -49,13 +49,15 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 ## `src/storage/` — data at rest
 
 - `store.rs` — the SQLCipher history DB: `open`, `insert_tx_atomic`, `apply_changes`,
-  `current_utxos`, `spent_outputs` (`SPENT_OUTPUTS_MAX`), `forget_wallets`, `BASELINE_VERSION`.
+  `current_utxos`, `spent_outputs` (`SPENT_OUTPUTS_MAX`), `forget_wallets`, `pending_forget`,
+  `set_pending_forget`, `FORGET_LIGHTNING`, `listing_at`, `listing_in`, `Listing`,
+  `BASELINE_VERSION`.
 - `store/migrations.rs` — `MIGRATIONS`, the schema, in order.
 - `vault.rs` — `VaultContents`, `save`, `load`, `encrypt_with_work_factor`, `VAULT_WORK_FACTOR`,
   `MAX_VAULT_BYTES`.
 - `db_key.rs` — `DbKey` (`generate`, `sqlcipher_literal`).
-- `access.rs` — passphrase → data: `create`, `open`, `save_config`, `change_passphrase`,
-  `AccessError`.
+- `access.rs` — passphrase → data: `create`, `open`, `save_config`, `check_listed`,
+  `change_passphrase`, `AccessError`.
 - `paths.rs` — `Paths`, `default_base`, `move_legacy_dir` (`DirMove`, `MoveError`),
   `ensure_private_dir`, `lock_data_dir`, `write_lock_port`, `read_lock_port`,
   `MAX_LOCK_PORT_BYTES`.
@@ -139,7 +141,7 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
   `seal_cln_payments`, `next_unfinished_cln_payments`, `cln_payments_seen`,
   `CLN_PAYMENTS_INEXACT_KEY`, `ClnProgress`, `invoice_metadata`, `CLN_PAYMENTS_SEEN_KEY`,
   `CLN_PARTS_PER_GROUP`, `CLN_MAX_PART_ROWS`, `list` (the feed's Lightning part), `waiting`,
-  `LnCursor`, `bind_node`, `invoice_hints`.
+  `LnCursor`, `bind_node`, `invoice_hints`, `has_rows`, `forget`, `reconcile`.
 - `channels.rs` — `ChannelTx`, `from_node`, `tag_of`, `ChannelIndex`.
 - `accounts.rs` — `NodeAccount`, `mainnet_xpub`, `propose` → `Proposal`.
 - Tests: `lightning/tests.rs` (`history_fixture`), `<file>/tests.rs` beside each.

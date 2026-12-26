@@ -343,8 +343,8 @@ pub(crate) async fn wallet_id_of(
 /// (`storage::access::save_config`). Gated; invalid config (incl. a non-onion host or a non-loopback
 /// proxy, D29) → 400, wrong passphrase → 403 (throttled like unlock), a save based on settings
 /// that are no longer in force — its revision missing or older, or another save replaced the
-/// captured config — → 409, busy → 429, an unexpected failure → 500. A successful save drops a
-/// labels import waiting for its confirm.
+/// captured config — → 409, busy → 429, an unexpected failure or a removal mark or vault write
+/// that can't be written → 500. A successful save drops a labels import waiting for its confirm.
 ///
 /// **Not cancellable.** The payload's revision is compared with the session's before
 /// validation (a missing or stale revision answers 409 whatever the payload holds), and
@@ -354,8 +354,8 @@ pub(crate) async fn wallet_id_of(
 /// before an earlier save, or before a lost answer), it answers 409. Either refusal happens
 /// before stopping an engine or touching the vault or DB. Once those checks pass, the whole
 /// sequence —
-/// engine stop → passphrase check, vault write, purge → config swap, engine restart → import
-/// dropped — runs in a task of its own ([`ConfigSave::commit`], watched by [`supervise_save`]);
+/// engine stop → passphrase check, removal mark, vault write, purge → config swap, engine
+/// restart → import dropped — runs in a task of its own ([`ConfigSave::commit`], watched by [`supervise_save`]);
 /// this handler only awaits that task's answer. If the browser disconnects, axum drops this
 /// future — and with it only the `JoinHandle`, which detaches the task instead of cancelling it.
 /// So a save never stops half-way, leaving the vault and the DB on the new config while the
@@ -464,17 +464,18 @@ async fn supervise_save(
 
 impl ConfigSave {
     /// The commit sequence, holding the KDF `permit` throughout: stop the engine → on the
-    /// blocking pool, verify the passphrase, write the vault, purge (`storage::access::save_config`) →
-    /// put the config the vault now holds in force and restart the engine for it → on success,
-    /// drop the waiting labels import.
+    /// blocking pool, verify the passphrase, mark what is removed, write the vault, purge
+    /// (`storage::access::save_config`) → put the config the vault now holds in force and restart
+    /// the engine for it → on success, drop the waiting labels import.
     ///
     /// **The failure rule: the config in force is always the one the vault holds.** The vault
     /// write is atomic (temp file + `rename`): it replaced the vault, or left the old one. So the
     /// session switches to the new config exactly when `storage::access::save_config` succeeded, and
-    /// keeps the old one on any error it returns — a wrong passphrase, or a vault write that
-    /// failed (nothing was purged yet, D44). A purge that fails after the vault write is not an
-    /// error: the new config is in force and the next unlock's reconcile forgets the removed
-    /// wallets. Either way an engine is restarted for that
+    /// keeps the old one on any error it returns — a wrong passphrase, a removal mark that
+    /// couldn't be written, or a vault write that failed (nothing was purged yet, D44). A purge
+    /// that fails after the vault write is not an error: the new config is in force, the
+    /// pending-removal mark stays, and the next unlock's reconcile finishes the marked removal.
+    /// Either way an engine is restarted for that
     /// config: `Engine::start` can't fail (a connection problem shows in its phase). If the
     /// blocking work itself panicked, the outcome is unknown: the session is locked.
     ///

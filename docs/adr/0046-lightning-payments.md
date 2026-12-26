@@ -99,3 +99,13 @@ expiry; expiry filters only the waiting presentation. Because LND's canceled-inv
 collection and `DeleteCanceledInvoice` remove canceled invoices, an open invoice a checked reread
 page proves absent is stored as canceled. The full/short-page range rules are in architecture §
 Lightning payments; the inference remains on the real-node checklist.
+
+**2026-12-26 — the Lightning history at unlock is deleted only when the pending-removal mark
+names it.** A config save with no node left writes `lightning` to `meta.pending_forget` before
+the vault write and clears it after the Lightning purge; `lightning::store::reconcile` deletes
+the stored rows at unlock only when no node is configured and the mark names `lightning`. An
+unmarked Lightning history beside a vault with no node — an older vault, an older history, or a
+removal begun under an earlier version — is refused unchanged by `access::check_listed` (428)
+from the listing `store::listing_at` reads through a read-only connection before any migration.
+The rule "no node configured, no rows" therefore holds after a confirmed removal finishes, not
+for unmarked stored history.

@@ -24,6 +24,12 @@
 //! your own words — the one thing a rescan can't rebuild. Its queries live in
 //! `crate::labels::store`; a reorg or a rescan never touches it, and forgetting a wallet deletes
 //! that wallet's labels together with its history, in the same transaction.
+//!
+//! **What a removal is allowed to purge (D21, D44).** `meta.pending_forget` marks what a config
+//! save is removing (wallet ids and/or `lightning`): written before the vault write, cleared
+//! after the purge. Unlock purges only unlisted wallets and Lightning rows the mark names
+//! ([`pending_forget`]); anything else unlisted is refused unchanged by
+//! `crate::storage::access::check_listed`.
 
 use crate::storage::db_key::DbKey;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -707,6 +713,105 @@ pub fn recorded_wallet_ids(conn: &Connection) -> Result<Vec<String>, Box<dyn Err
         .query_map([], |r| r.get(0))?
         .collect::<Result<Vec<String>, _>>()?;
     Ok(ids)
+}
+
+/// The `meta` key naming what a config save is removing: wallet ids, and [`FORGET_LIGHTNING`]
+/// for the Lightning history, space-separated. Written **before** the vault write and cleared
+/// after the purge, so an unlock can tell a removal the user confirmed from a vault older than
+/// this history (D21, D44).
+const PENDING_FORGET: &str = "pending_forget";
+
+/// Stands for the Lightning history in the pending-removal mark (never a wallet id: those have
+/// 8 characters).
+pub const FORGET_LIGHTNING: &str = "lightning";
+
+/// What a config save began to remove and may not have finished ([`PENDING_FORGET`]).
+pub fn pending_forget(
+    conn: &Connection,
+) -> Result<std::collections::BTreeSet<String>, Box<dyn Error>> {
+    let found: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [PENDING_FORGET],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(found
+        .iter()
+        .flat_map(|v| v.split_whitespace())
+        .map(str::to_string)
+        .collect())
+}
+
+/// Replace the pending-removal mark ([`pending_forget`]); an empty set removes it.
+pub fn set_pending_forget(
+    conn: &Connection,
+    what: &std::collections::BTreeSet<String>,
+) -> Result<(), Box<dyn Error>> {
+    if what.is_empty() {
+        conn.execute("DELETE FROM meta WHERE key = ?1", [PENDING_FORGET])?;
+    } else {
+        let list = what
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            [PENDING_FORGET, &list],
+        )?;
+    }
+    Ok(())
+}
+
+/// What an existing `history.db` holds about ownership, read before any migration (D21, D38):
+/// its recorded wallet ids, its pending-removal mark and whether any Lightning history rows are
+/// stored. Tables added by later schemas may be missing.
+#[derive(Debug, Default, PartialEq)]
+pub struct Listing {
+    /// Every wallet id that owns at least one recorded address.
+    pub wallet_ids: Vec<String>,
+    /// The pending-removal mark ([`pending_forget`]).
+    pub pending_forget: std::collections::BTreeSet<String>,
+    /// Whether any Lightning history row (payment, invoice, channel transaction or open payment
+    /// part) is stored.
+    pub lightning_rows: bool,
+}
+
+/// Read the [`Listing`] of an existing `history.db` at `path` **before** any migration (D21,
+/// D38), through a read-only connection keyed with `key`, with the same hot-journal fallback as
+/// [`check_version`]. Returns `None` when the file is missing or its schema is outside the
+/// schemas this version opens — including a version-0 file (no committed data) — so the normal
+/// [`SchemaRefusal`] or fresh setup handles it; nothing is written before the answer is yes.
+pub fn listing_at(path: &Path, key: &DbKey) -> Result<Option<Listing>, Box<dyn Error>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let read = |flags| -> Result<Option<Listing>, Box<dyn Error>> {
+        let conn = Connection::open_with_flags(path, flags)?;
+        apply_raw_key(&conn, None, key)?;
+        let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let known = latest_version();
+        if found < BASELINE_VERSION || found > known {
+            return Ok(None);
+        }
+        Ok(Some(listing_in(&conn)?))
+    };
+    match read(OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Err(e) if needs_rollback(e.as_ref()) => read(OpenFlags::SQLITE_OPEN_READ_WRITE),
+        other => other,
+    }
+}
+
+/// Read a [`Listing`] through an open connection (any schema that has `addresses` and `meta`).
+/// Lightning rows are counted by [`crate::lightning::store::has_rows`], which skips the tables
+/// later schemas add, so a schema-8 to schema-15 file reads too.
+pub fn listing_in(conn: &Connection) -> Result<Listing, Box<dyn Error>> {
+    Ok(Listing {
+        wallet_ids: recorded_wallet_ids(conn)?,
+        pending_forget: pending_forget(conn)?,
+        lightning_rows: crate::lightning::store::has_rows(conn)?,
+    })
 }
 
 /// The garbage-collection step shared by every purge: delete each stored tx that no longer

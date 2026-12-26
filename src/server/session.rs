@@ -73,16 +73,32 @@ pub(super) async fn setup(
     Ok((jar, Json(SessionKey { key })))
 }
 
-/// Run [`storage::ownership::reconcile`] right after the DB is opened with a config (self-healing: forget
-/// wallets the config no longer has). A failure is logged, not fatal: unlocking must still work
-/// so the config can be fixed, and the next unlock retries.
+/// Run [`storage::ownership::reconcile`] right after the DB is opened with a config (finish the
+/// removals a pending mark names; align chains). A failure is logged, not fatal: unlocking must
+/// still work so the config can be fixed, and the next unlock retries. Once both reconciles
+/// succeed the pending-removal mark is cleared.
 pub(super) fn reconcile_ownership(db: &mut Connection, config: &Config) {
-    // D46: no node configured → no Lightning history (finishes a removal whose purge failed).
+    let mut done = true;
+    // D46: no node configured → no Lightning history (finishes a removal whose purge failed;
+    // `lightning::store::reconcile` purges only when the pending mark names `lightning`).
     if let Err(e) = lightning::store::reconcile(db, config.lightning.is_some()) {
+        done = false;
         eprintln!("history: the Lightning history could not be checked yet: {e}");
     }
     if let Err(e) = storage::ownership::reconcile(db, config) {
+        done = false;
         eprintln!("history: ownership check failed (retried at next unlock): {e}");
+    }
+    if done {
+        match storage::store::pending_forget(db) {
+            Ok(marked) if !marked.is_empty() => {
+                if let Err(e) = storage::store::set_pending_forget(db, &Default::default()) {
+                    eprintln!("history: a finished removal's mark could not be cleared yet: {e}");
+                }
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("history: the pending removal mark could not be read: {e}"),
+        }
     }
 }
 
@@ -91,10 +107,14 @@ pub(super) struct UnlockForm {
     pub(super) passphrase: String,
 }
 
-/// Decrypt the vault and open the DB with the key it holds (`storage::access::open`) — or refuse data
-/// this app doesn't open, unchanged, with a 409 saying what to do (D38). Right passphrase → 200
-/// with the session cookie and the page key in the body ([`SessionKey`], D44); wrong → 401
-/// after a 1 s throttle; another passphrase operation in progress → 429.
+/// Decrypt the vault and open the DB with the key it holds (`storage::access::open`) — or refuse
+/// data this app doesn't open, unchanged, with a 409 saying what to do (D38). `open` checks
+/// through a read-only connection before any migration that the history holds no wallets or
+/// Lightning rows the vault doesn't list unless a pending-removal mark explains them, and
+/// refuses unchanged (428) otherwise; then [`reconcile_ownership`] finishes marked removals.
+/// Right passphrase → 200 with the session cookie and the page key in the body
+/// ([`SessionKey`], D44); wrong → 401 after a 1 s throttle; another passphrase operation in
+/// progress → 429.
 pub(super) async fn unlock(
     State(state): State<Arc<AppState>>,
     jar: CookieJar,

@@ -337,12 +337,14 @@ fn saving_a_config_without_a_wallet_forgets_it_only_after_the_passphrase_check()
     let wrong = save_config(&paths, &db, new.clone(), &forgotten, "not the passphrase");
     assert!(matches!(wrong, Err(AccessError::WrongPassphrase)));
     assert_eq!(store::recorded_wallet_ids(&locked(&db)).unwrap().len(), 2); // untouched
+    assert!(store::pending_forget(&locked(&db)).unwrap().is_empty());
 
     save_config(&paths, &db, new, &forgotten, PASS).unwrap();
     assert_eq!(
         store::recorded_wallet_ids(&locked(&db)).unwrap(),
         vec![keep.id().unwrap()]
     );
+    assert!(store::pending_forget(&locked(&db)).unwrap().is_empty());
     let contents = vault::load(&paths.vault, PASS).unwrap();
     assert_eq!(contents.config.wallets.len(), 1);
     assert_eq!(contents.db_key, key_before);
@@ -429,6 +431,11 @@ fn a_failed_purge_keeps_the_save_and_reconcile_finishes_it() {
         1
     );
     assert_eq!(labels(&db), ["Rent", "dropped", "kept"]); // rolled back: nothing half-done
+    assert!(
+        store::pending_forget(&locked(&db))
+            .unwrap()
+            .contains(&forgotten[0])
+    );
     locked(&db).execute_batch("DROP TRIGGER no_purge").unwrap();
     ownership::reconcile(&mut locked(&db), &new).unwrap(); // what the next unlock runs
     assert_eq!(
@@ -465,6 +472,10 @@ fn the_lightning_history_goes_only_after_the_vault_write() {
     std::fs::create_dir(paths.dir.join("vault.age.tmp")).unwrap();
     assert!(save_config(&paths, &db, new.clone(), &forgotten, PASS).is_err());
     assert_eq!(ln_rows(&db), 1, "the vault write failed: nothing deleted");
+    assert!(
+        store::pending_forget(&locked(&db)).unwrap().is_empty(),
+        "a failed vault write leaves no mark"
+    );
     std::fs::remove_dir(paths.dir.join("vault.age.tmp")).unwrap();
 
     locked(&db)
@@ -525,4 +536,367 @@ fn a_too_heavy_vault_is_a_conflict_not_a_wrong_passphrase() {
         Err(AccessError::Conflict(m)) => assert_eq!(m, HEAVY_VAULT_MSG),
         other => panic!("expected the heavy-vault refusal, got {:?}", other.err()),
     }
+}
+
+fn mark(ids: &[&str]) -> std::collections::BTreeSet<String> {
+    ids.iter().map(|s| s.to_string()).collect()
+}
+
+// An older vault (without the wallet added later) beside a newer history is refused unchanged
+// before any migration or write, with a message true for the three causes and full steps. A
+// pending removal mark explains the unlisted wallet instead.
+#[test]
+fn an_older_vault_is_refused_without_changing_the_history() {
+    let (paths, db, new, forgotten, _) = save_fixture("older_refused");
+    let key = vault::load(&paths.vault, PASS).unwrap().db_key;
+    vault::save(
+        &paths.vault,
+        &VaultContents::new(new.clone(), key.clone()),
+        PASS,
+    )
+    .unwrap();
+    drop(db);
+    let before = std::fs::read(&paths.db).unwrap();
+    let err = open(&paths, PASS).err().unwrap();
+    let AccessError::Unlisted(msg) = err else {
+        panic!("expected the unlisted-history refusal, got {err:?}");
+    };
+    for needle in [
+        "Nothing was changed",
+        "Backup and restore",
+        "older vault.age",
+        "this vault beside an older history.db",
+        "earlier version",
+        "1 wallet",
+        "same moment as the other",
+        "stop the app",
+        "delete the new history.db",
+        "remove it again in Settings",
+    ] {
+        assert!(msg.contains(needle), "{needle:?} not in {msg:?}");
+    }
+    assert_eq!(
+        std::fs::read(&paths.db).unwrap(),
+        before,
+        "the refusal changed history.db"
+    );
+    let conn = store::open(&paths.db, &key).unwrap();
+    assert_eq!(store::recorded_wallet_ids(&conn).unwrap().len(), 2);
+    let db = Mutex::new(conn);
+    assert_eq!(labels(&db), ["Rent", "dropped", "kept"]);
+    // A pending mark for the wallet lets the same history open; a fresh mark would be cleared
+    // by an unlock's reconcile, not here.
+    store::set_pending_forget(&locked(&db), &mark(&[&forgotten[0]])).unwrap();
+    drop(db);
+    let (config, mut conn) = open(&paths, PASS).unwrap();
+    check_listed(&store::listing_in(&conn).unwrap(), &config).unwrap();
+    ownership::reconcile(&mut conn, &config).unwrap();
+    assert_eq!(
+        store::recorded_wallet_ids(&conn).unwrap(),
+        vec![config.wallets[0].id().unwrap()]
+    );
+}
+
+// A confirmed removal whose purge finished but whose mark wasn't cleared (a crash right after
+// the purge) is harmless at unlock: nothing is refused and nothing else is deleted.
+#[test]
+fn a_mark_left_after_a_finished_purge_is_harmless() {
+    let (paths, db, new, forgotten, keep) = save_fixture("mark_after_purge");
+    let key = vault::load(&paths.vault, PASS).unwrap().db_key;
+    vault::save(&paths.vault, &VaultContents::new(new.clone(), key), PASS).unwrap();
+    let keep_xpubs = crate::labels::store::config_xpubs(&new);
+    store::forget_wallets(&mut locked(&db), &forgotten, &keep_xpubs).unwrap();
+    store::set_pending_forget(
+        &locked(&db),
+        &mark(&[&forgotten[0], store::FORGET_LIGHTNING]),
+    )
+    .unwrap();
+    drop(db);
+    // The purge had already committed: only the kept wallet's address and label remain.
+    let (config, mut conn) = open(&paths, PASS).unwrap();
+    check_listed(&store::listing_in(&conn).unwrap(), &config).unwrap();
+    ownership::reconcile(&mut conn, &config).unwrap();
+    crate::lightning::store::reconcile(&mut conn, config.lightning.is_some()).unwrap();
+    assert_eq!(
+        store::recorded_wallet_ids(&conn).unwrap(),
+        vec![keep.id().unwrap()]
+    );
+    assert_eq!(labels(&Mutex::new(conn)), ["Rent", "kept"]);
+}
+
+// A crash before the vault write leaves the mark but the vault still lists both wallets: unlock
+// keeps everything and purges nothing.
+#[test]
+fn a_crash_before_the_vault_write_keeps_everything() {
+    let (paths, db, _new, forgotten, _) = save_fixture("crash_before_vault");
+    store::set_pending_forget(&locked(&db), &mark(&[&forgotten[0]])).unwrap();
+    drop(db);
+    let (config, mut conn) = open(&paths, PASS).unwrap();
+    check_listed(&store::listing_in(&conn).unwrap(), &config).unwrap();
+    ownership::reconcile(&mut conn, &config).unwrap();
+    assert_eq!(store::recorded_wallet_ids(&conn).unwrap().len(), 2);
+    assert_eq!(labels(&Mutex::new(conn)), ["Rent", "dropped", "kept"]);
+}
+
+// A removal marked and vaulted but not yet purged (a crash after the vault write) is finished
+// at the next unlock without a question.
+#[test]
+fn a_marked_removal_is_finished_at_the_next_unlock_without_a_question() {
+    let (paths, db, new, forgotten, keep) = save_fixture("crash_after_vault");
+    let key = vault::load(&paths.vault, PASS).unwrap().db_key;
+    vault::save(&paths.vault, &VaultContents::new(new.clone(), key), PASS).unwrap();
+    store::set_pending_forget(&locked(&db), &mark(&[&forgotten[0]])).unwrap();
+    drop(db);
+    let (config, mut conn) = open(&paths, PASS).unwrap();
+    check_listed(&store::listing_in(&conn).unwrap(), &config).unwrap();
+    ownership::reconcile(&mut conn, &config).unwrap();
+    assert_eq!(
+        store::recorded_wallet_ids(&conn).unwrap(),
+        vec![keep.id().unwrap()]
+    );
+    assert_eq!(labels(&Mutex::new(conn)), ["Rent", "kept"]);
+}
+
+// A save whose removal mark can't be written is refused before the vault or anything else
+// changes.
+#[test]
+fn a_save_whose_removal_mark_cannot_be_written_is_refused() {
+    let (paths, db, new, forgotten, _) = save_fixture("pending_mark_fails");
+    let vault_before = std::fs::read(&paths.vault).unwrap();
+    locked(&db)
+        .execute_batch(
+            "CREATE TEMP TRIGGER no_mark BEFORE INSERT ON meta \
+             BEGIN SELECT RAISE(ABORT, 'forced'); END;",
+        )
+        .unwrap();
+    let saved = save_config(&paths, &db, new, &forgotten, PASS);
+    assert!(
+        matches!(saved, Err(AccessError::Failed(_))),
+        "{:?}",
+        saved.err()
+    );
+    assert_eq!(std::fs::read(&paths.vault).unwrap(), vault_before);
+    assert!(store::pending_forget(&locked(&db)).unwrap().is_empty());
+    assert_eq!(labels(&db), ["Rent", "dropped", "kept"]);
+    assert_eq!(store::recorded_wallet_ids(&locked(&db)).unwrap().len(), 2);
+}
+
+// A purge interrupted in its middle (the wallet purge committed, the Lightning purge failed)
+// keeps both in the mark; the next unlock finishes the rest.
+#[test]
+fn a_mid_purge_failure_keeps_the_mark_until_the_rest_is_finished() {
+    let (paths, db, new, forgotten, keep) = save_fixture("middle_purge");
+    put_ln_row(&db);
+    locked(&db)
+        .execute_batch(
+            "CREATE TEMP TRIGGER no_ln_purge BEFORE DELETE ON ln_payments \
+             BEGIN SELECT RAISE(ABORT, 'forced'); END;",
+        )
+        .unwrap();
+    assert!(save_config(&paths, &db, new.clone(), &forgotten, PASS).is_ok());
+    assert_eq!(
+        store::recorded_wallet_ids(&locked(&db)).unwrap(),
+        vec![keep.id().unwrap()]
+    );
+    assert_eq!(labels(&db), ["Rent", "kept"]);
+    assert_eq!(ln_rows(&db), 1);
+    let pending = store::pending_forget(&locked(&db)).unwrap();
+    assert!(
+        pending.contains(&forgotten[0]) && pending.contains(store::FORGET_LIGHTNING),
+        "{pending:?}"
+    );
+    locked(&db)
+        .execute_batch("DROP TRIGGER no_ln_purge")
+        .unwrap();
+    drop(db);
+    let (config, mut conn) = open(&paths, PASS).unwrap();
+    check_listed(&store::listing_in(&conn).unwrap(), &config).unwrap();
+    crate::lightning::store::reconcile(&mut conn, config.lightning.is_some()).unwrap();
+    ownership::reconcile(&mut conn, &config).unwrap();
+    let left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM ln_payments", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+    assert_eq!(labels(&Mutex::new(conn)), ["Rent", "kept"]);
+}
+
+// A wallet removed (its purge failing) and then added back before the next unlock is not
+// purged: adding it to the config drops it from the pending mark.
+#[test]
+fn a_wallet_removed_and_then_added_again_is_not_purged() {
+    let (paths, db, new, forgotten, _keep) = save_fixture("removed_then_added");
+    let old = vault::load(&paths.vault, PASS).unwrap().config;
+    locked(&db)
+        .execute_batch(
+            "CREATE TEMP TRIGGER no_purge BEFORE DELETE ON addresses \
+             BEGIN SELECT RAISE(ABORT, 'forced'); END;",
+        )
+        .unwrap();
+    assert!(save_config(&paths, &db, new.clone(), &forgotten, PASS).is_ok());
+    locked(&db).execute_batch("DROP TRIGGER no_purge").unwrap();
+    assert!(
+        store::pending_forget(&locked(&db))
+            .unwrap()
+            .contains(&forgotten[0])
+    );
+    assert!(save_config(&paths, &db, old.clone(), &[], PASS).is_ok());
+    assert!(store::pending_forget(&locked(&db)).unwrap().is_empty());
+    assert_eq!(store::recorded_wallet_ids(&locked(&db)).unwrap().len(), 2);
+    assert_eq!(labels(&db), ["Rent", "dropped", "kept"]);
+    drop(db);
+    let (config, mut conn) = open(&paths, PASS).unwrap();
+    check_listed(&store::listing_in(&conn).unwrap(), &config).unwrap();
+    ownership::reconcile(&mut conn, &config).unwrap();
+    assert_eq!(store::recorded_wallet_ids(&conn).unwrap().len(), 2);
+    assert_eq!(labels(&Mutex::new(conn)), ["Rent", "dropped", "kept"]);
+    assert_eq!(config.wallets.len(), 2);
+}
+
+// A transaction shared by a removed wallet and a kept one stays, with its tx label and the
+// kept wallet's labels; the removed wallet's own tx and labels go.
+#[test]
+fn forgetting_a_wallet_keeps_a_transaction_shared_with_another() {
+    let (paths, db, new, forgotten, _) = save_fixture("shared_tx");
+    locked(&db)
+        .execute_batch(
+            "INSERT INTO txs (txid, height, block_time, fee, vsize, version, locktime) VALUES \
+                 ('txk', 1, 100, 0, 100, 2, 0), \
+                 ('txs', 1, 100, 0, 100, 2, 0), \
+                 ('txd', 1, 100, 0, 100, 2, 0); \
+             INSERT INTO outputs (txid, vout, value, address) VALUES \
+                 ('txk', 0, 100, 'k1'), \
+                 ('txs', 0, 100, 'k1'), \
+                 ('txs', 1, 100, 'd1'), \
+                 ('txd', 0, 100, 'd1'); \
+             INSERT INTO labels (type, ref, label, wallet_id) VALUES \
+                 ('tx', 'txk', 'kept tx', NULL), \
+                 ('tx', 'txs', 'shared tx', NULL), \
+                 ('tx', 'txd', 'dropped tx', NULL), \
+                 ('output', 'txs:0', 'keep output', NULL), \
+                 ('output', 'txs:1', 'drop output', NULL);",
+        )
+        .unwrap();
+    assert!(save_config(&paths, &db, new, &forgotten, PASS).is_ok());
+    let conn = locked(&db);
+    let txids: Vec<String> = conn
+        .prepare("SELECT txid FROM txs ORDER BY txid")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(txids, ["txk", "txs"]);
+    drop(conn);
+    assert_eq!(
+        labels(&db),
+        ["Rent", "keep output", "kept", "kept tx", "shared tx"]
+    );
+    assert!(store::pending_forget(&locked(&db)).unwrap().is_empty());
+}
+
+// Stored Lightning rows beside a vault with no node are refused like an unlisted wallet,
+// unchanged; a pending mark naming Lightning lets the next unlock delete them.
+#[test]
+fn lightning_history_alone_is_refused_unless_a_removal_marks_it() {
+    let (paths, db, _new, _forgotten, _) = save_fixture("lightning_only");
+    put_ln_row(&db);
+    let config = vault::load(&paths.vault, PASS).unwrap().config;
+    let err = check_listed(&store::listing_in(&locked(&db)).unwrap(), &config).unwrap_err();
+    let AccessError::Unlisted(msg) = err else {
+        panic!("expected the unlisted-history refusal, got {err:?}");
+    };
+    for needle in [
+        "Lightning history",
+        "Nothing was changed",
+        "Backup and restore",
+        "remove it again in Settings",
+    ] {
+        assert!(msg.contains(needle), "{needle:?} not in {msg:?}");
+    }
+    assert_eq!(ln_rows(&db), 1, "the refusal deleted Lightning rows");
+    store::set_pending_forget(&locked(&db), &mark(&[store::FORGET_LIGHTNING])).unwrap();
+    check_listed(&store::listing_in(&locked(&db)).unwrap(), &config).unwrap();
+    crate::lightning::store::reconcile(&mut locked(&db), config.lightning.is_some()).unwrap();
+    assert_eq!(ln_rows(&db), 0);
+}
+
+// Stored Lightning rows of any kind beside a vault with no node are refused like an unlisted
+// wallet, unchanged; without them the refusal disappears.
+#[test]
+fn lightning_history_of_every_kind_is_refused() {
+    let rows = [
+        (
+            "invoices",
+            "INSERT INTO ln_invoices (node_pubkey, idx, payment_hash, amount_msat, status, \
+             created, expires, keysend) VALUES ('02aa', 1, 'ab', 1000, 'open', 1700000000, \
+             1700003600, 0)",
+        ),
+        (
+            "channel_txs",
+            "INSERT INTO ln_channel_txs (node_pubkey, txid, role, channel_point, peer_pubkey, \
+             capacity) VALUES ('02aa', 'ab', 'open', 'ab:0', '03aa', 1000)",
+        ),
+        (
+            "parts",
+            "INSERT INTO ln_payment_parts (node_pubkey, payment_hash, groupid, idx, amount_msat, \
+             fee_msat, status, created) VALUES ('02aa', 'ab', '1', 1, 1000, 0, 'in_flight', \
+             1700000000)",
+        ),
+    ];
+    for (tag, sql) in rows {
+        let (paths, db, _new, _forgotten, _) = save_fixture(&format!("ln_only_{tag}"));
+        let config = vault::load(&paths.vault, PASS).unwrap().config;
+        locked(&db).execute(sql, []).unwrap();
+        let before = std::fs::read(&paths.db).unwrap();
+        let err = check_listed(&store::listing_in(&locked(&db)).unwrap(), &config).unwrap_err();
+        assert!(
+            matches!(&err, AccessError::Unlisted(msg) if msg.contains("Lightning history")),
+            "{tag}: {err:?}"
+        );
+        assert_eq!(std::fs::read(&paths.db).unwrap(), before, "{tag}");
+    }
+}
+
+// A save after a failed purge finishes the earlier removal from the mark, not only the ids of
+// its own edit.
+#[test]
+fn a_later_save_finishes_a_removal_whose_purge_failed() {
+    let (paths, db, new, forgotten, keep) = save_fixture("later_save");
+    locked(&db)
+        .execute_batch(
+            "CREATE TEMP TRIGGER no_purge BEFORE DELETE ON addresses \
+             BEGIN SELECT RAISE(ABORT, 'forced'); END;",
+        )
+        .unwrap();
+    assert!(save_config(&paths, &db, new.clone(), &forgotten, PASS).is_ok());
+    locked(&db).execute_batch("DROP TRIGGER no_purge").unwrap();
+    assert!(save_config(&paths, &db, new, &[], PASS).is_ok());
+    assert_eq!(
+        store::recorded_wallet_ids(&locked(&db)).unwrap(),
+        vec![keep.id().unwrap()]
+    );
+    assert!(store::pending_forget(&locked(&db)).unwrap().is_empty());
+    assert_eq!(labels(&db), ["Rent", "kept"]);
+}
+
+// The guide's steps for an older vault that is all you have (no newer vault): move history.db
+// aside, unlock, add the missing wallet again, put the old history.db back — every label stays.
+#[test]
+fn an_older_vault_keeps_every_label_after_the_guide_steps() {
+    let (paths, db, older, _, _) = save_fixture("older_way_out");
+    let full = vault::load(&paths.vault, PASS).unwrap();
+    let both = full.config.clone();
+    vault::save(&paths.vault, &VaultContents::new(older, full.db_key), PASS).unwrap();
+    drop(db);
+    let aside = paths.dir.join("history.db.aside");
+    std::fs::rename(&paths.db, &aside).unwrap();
+    let (_, conn) = open(&paths, PASS).unwrap();
+    let empty = Mutex::new(conn);
+    save_config(&paths, &empty, both, &[], PASS).unwrap();
+    drop(empty);
+    std::fs::rename(&aside, &paths.db).unwrap();
+    let (config, mut conn) = open(&paths, PASS).unwrap();
+    check_listed(&store::listing_in(&conn).unwrap(), &config).unwrap();
+    ownership::reconcile(&mut conn, &config).unwrap();
+    assert_eq!(labels(&Mutex::new(conn)), ["Rent", "dropped", "kept"]);
 }
