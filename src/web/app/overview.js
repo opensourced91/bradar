@@ -130,9 +130,10 @@
       // A Lightning payment (D58: the merged feed): its row opens Activity's Lightning rows.
       if (t.source === "lightning") {
         const d = lnDir(t);
+        const flight = t.status === "in_flight" ? `<span class="pending">In flight</span> · ` : "";
         return `<li><a class="tx-row" href="#activity?source=lightning">
           <span class="tx-ico ${d === "failed" ? "self" : d}">${ICONS[d === "failed" ? "out" : d]}</span>
-          <span class="tx-main"><span class="tx-type">${lnKindText(t)}</span><span class="tx-sub">${lnSubText(t, S.ln.view)}</span></span>
+          <span class="tx-main"><span class="tx-type">${lnKindText(t)}</span><span class="tx-sub">${flight}${lnSubText(t, S.ln.view, fmtDay)}</span></span>
           <span class="tx-wallets">Lightning</span>
           <span class="tx-amt ${d}">${lnAmt(t.amount_msat, d)}</span></a></li>`;
       }

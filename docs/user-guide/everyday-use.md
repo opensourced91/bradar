@@ -77,9 +77,10 @@ doesn't see colours: ↙ received, ↗ sent, ⇄ to yourself or between your wal
 
   ![The Lightning card on Overview: the node's name, "Connected · block N", can send and can receive amounts with a bar, and the number of channels](../images/overview-lightning.png)
 - **Recent activity** — the first five rows of [Activity](#activity): your transactions and,
-  with a Lightning node, your Lightning payments, pending ones first. Click a transaction to
-  open it in Activity, a Lightning payment for Activity's Lightning payments; **View all
-  activity** opens the full list.
+  with a Lightning node, your Lightning payments, pending ones first. Dates carry their year,
+  and a Lightning payment still on its way says **In flight** before its date. Click a
+  transaction to open it in Activity, a Lightning payment for Activity's Lightning payments;
+  **View all activity** opens the full list.
 
 **What you can do**
 

@@ -187,10 +187,10 @@
     eq((ab.match(/<li class="tx ln-tx/g) || []).length, feedLn.items.length + feedLn.waiting.length, "every row, and the unpaid invoice");
     check(ab.indexOf("Waiting to be paid") < ab.indexOf("In flight") && ab.includes("Invoice 43 — design work") && ab.includes("expires ") &&
           ab.indexOf('<h2 class="group">Pending</h2>') < ab.indexOf("Waiting to be paid"), "Pending: the unpaid invoice with its expiry");
-    check(ab.includes("+0.00 100 000<") && ab.includes("−0.00 120 500 250<") && ab.includes("fee 15.410 sats") && ab.includes("fee 3 sats"),
-      "amounts follow the unit (BTC, msat as extra decimals); fees stay in sats");
+    check(ab.includes("+0.00 100 000<") && ab.includes("−0.00 120 500 250<") && ab.includes("+ fee 15.410 sats") && ab.includes("+ fee 3 sats"),
+      "amounts follow the unit (BTC, msat as extra decimals); fees stay in sats and carry a +");
     check(ab.includes("to peer-alpha") && ab.includes(`<code title="02${"77".repeat(32)}">`), "sent: the peer's alias, else the short key");
-    check(ab.includes("To yourself") && ab.includes("Move to the savings channel") && ab.includes("fee 12 sats") &&
+    check(ab.includes("To yourself") && ab.includes("Move to the savings channel") && ab.includes("+ fee 12 sats") &&
           !/class="tx-amt self"><span class="ln-amt"><span class="amt">[+−]/.test(ab), "to yourself: one row, the memo, no sign");
     check(ab.includes('<span class="tag pend">In flight</span>') && !ab.includes("fee 0 sats"), "in flight: an amber tag, no fee yet");
     check(ab.includes("1 failed Lightning payment · ") && ab.includes("data-ln-failed") && !ab.includes("Failed payment"), "failed: counted, hidden");
@@ -206,7 +206,7 @@
     check(/\b0\b/.test(lnAmountCell("in_flight", 0)), "a known zero still shows 0");
     $("unit-sats").click(); await settle();
     ab = $("tx-list").innerHTML;
-    check(ab.includes("+100,000<") && ab.includes("−120,500.250<") && ab.includes("fee 15.410 sats"), "…and in sats");
+    check(ab.includes("+100,000<") && ab.includes("−120,500.250<") && ab.includes("+ fee 15.410 sats"), "…and in sats");
     $("unit-btc").click(); await settle();
     // Failed: shown on request, muted and unsigned; the focus stays on the switch.
     const failedRow = { source: "lightning", amount_msat: 50000000, cursor: "1:p:2", destination: null, fee_msat: 0, keysend: false, kind: "sent",
@@ -272,7 +272,7 @@
     const shownTexts = PAY.flatMap(v => [BT.msatText(v), BT.lnSatsText(v)]);
     BT.S.hide = true;
     check(shownTexts.every(t => !hid.includes(`>${t}<`) && !hid.includes(`+${t}`) && !hid.includes(`−${t}`) && !hid.includes(`fee ${t}`)) &&
-          hid.includes("amount hidden") && (hid.match(/class="tx ln-tx/g) || []).length === 7, "Hide amounts: no payment amount or fee");
+          hid.includes("+ fee") && hid.includes("amount hidden") && (hid.match(/class="tx ln-tx/g) || []).length === 7, "Hide amounts: no payment amount or fee");
     check(!hid.includes("Coffee beans") && !hid.includes("Invoice 43") && !hid.includes("savings channel") && hid.includes("label hidden"), "…and no memo");
     $("hide-toggle").click(); await settle();
     // Memos are untrusted: escaped, cut, bidi stripped.
@@ -397,4 +397,28 @@
       check($("hero-split").hidden && (!noNodeMoving || noNodeMoving.hidden) && noNodeHeading === "Balance over time" &&
         $("wallet-cards").innerHTML.includes("of total") && !$("wallet-cards").innerHTML.includes("of on-chain"),
         "no Lightning node: no Lightning lines, plain chart title and shares of total");
+    }
+
+    // A Lightning payment in flight in Overview's Recent says so and its date carries a year;
+    // a Lightning fee is marked with a + on top of the amount; both stay masked with Hide amounts.
+    {
+      const feed = fx("feed_lightning").items;
+      const recent = { ...fx("tx_recent"), pending: [], pending_available: false, items: [feed[0], feed[3]] };
+      BT = boot({ hash: "#overview", ln: lnFx, recent }); await settle();
+      sources[0].emit("state", liveState); await settle();
+      const whenDay = new Date(feed[0].time * 1000).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+      const recentText = $("recent").textContent;
+      check(recentText.includes("In flight") && recentText.includes(whenDay) && /\b20\d\d\b/.test(recentText),
+        "Recent: a Lightning payment in flight says so, and its date has a year");
+      const row = BT.lnTxRowHTML(feed[3]);
+      check(row.includes("+ fee 15.410 sats"), `a Lightning fee is on top of the amount (${row})`);
+      check(!BT.lnTxRowHTML(feed[1]).includes("ln-fee"), "a received Lightning payment has no fee");
+      $("hide-toggle").click(); await settle();
+      const hidRecent = $("recent").textContent;
+      check(hidRecent.includes("In flight") && hidRecent.includes(whenDay) && !/\d\.\d\d \d{3}/.test(hidRecent) &&
+        hidRecent.includes("amount hidden"), "Hide amounts: In flight and its date stay, the amount is masked");
+      const hidFee = BT.lnTxRowHTML(feed[3]);
+      check(hidFee.includes("+ fee") && hidFee.includes("amount hidden") && !hidFee.includes("15.410"),
+        "Hide amounts: the fee keeps its words and plus sign, the figure is masked");
+      $("hide-toggle").click(); await settle();
     }
