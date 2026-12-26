@@ -555,6 +555,52 @@ fn received_payments_coinbases_coinjoins_and_unknown_details_give_no_fingerprint
     assert!(unknown.is_empty());
 }
 
+#[test]
+fn a_five_party_join_gives_no_fingerprint() {
+    // A join with distinct input values and one coin of yours: the coordinator built it.
+    let mut join = rows(10, 100);
+    join = join.input(&format!("{:064x}", 0xa001), 0, 1_200_000, MINE, u32::MAX);
+    for (k, value) in [830_000, 2_410_000, 655_000, 910_000].iter().enumerate() {
+        join = join.input(
+            &format!("{:064x}", 0xb000 + k as u32),
+            0,
+            *value,
+            EXT,
+            u32::MAX,
+        );
+    }
+    join = join.output(500_000, addr('w', 0x80), MINE);
+    for k in 0..4 {
+        join = join.output(500_000, addr('w', 0x81 + k), EXT);
+    }
+    join = join.output(699_000, addr('w', 0x90), MY_CHANGE);
+    for (k, value) in [330_500, 1_910_700, 155_300].iter().enumerate() {
+        join = join.output(*value, addr('w', 0x91 + k as u8), EXT);
+    }
+    assert!(
+        fingerprint::traits(&join.view()).is_none(),
+        "a coinjoin has no wallet fingerprint"
+    );
+}
+
+#[test]
+fn an_own_split_gives_a_wallet_fingerprint() {
+    // Every input is yours: your wallet built the split, so its traits are read.
+    let mut own = rows(11, 101);
+    for _ in 0..3 {
+        own = own.mine();
+    }
+    own = own
+        .output(90_000, addr('w', 0xa1), MINE)
+        .output(90_000, addr('w', 0xa2), MINE)
+        .output(90_000, addr('w', 0xa3), MINE)
+        .output(29_000, addr('w', 0xa4), MY_CHANGE);
+    assert!(
+        fingerprint::traits(&own.view()).is_some(),
+        "a split of your own coins is your spend"
+    );
+}
+
 // ---------- per wallet ----------
 
 // D44: the sequence style is counted per wallet like every other trait.

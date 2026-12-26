@@ -493,6 +493,7 @@ impl AppError {
             }
             AccessError::Invalid(m) => AppError(StatusCode::BAD_REQUEST, m),
             AccessError::Conflict(m) => AppError(StatusCode::CONFLICT, m),
+            AccessError::Unlisted(m) => AppError(StatusCode::PRECONDITION_REQUIRED, m),
             AccessError::Failed(m) => AppError(StatusCode::INTERNAL_SERVER_ERROR, m),
         }
     }

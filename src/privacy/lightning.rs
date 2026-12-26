@@ -346,7 +346,8 @@ pub fn coin_notes(tx: &HistoryTx<'_>, vout: u32, channels: &ChannelIndex) -> Vec
         kind,
     };
     // Out of a channel: the close spends the channel point (its input shows the funding
-    // output's script), or a sweep spends a close's output, or the tx is a recorded close.
+    // output's script), or a sweep spends a close's output that isn't yours, or the tx is a
+    // recorded close.
     let from_channel = tx
         .view
         .inputs
@@ -358,9 +359,12 @@ pub fn coin_notes(tx: &HistoryTx<'_>, vout: u32, channels: &ChannelIndex) -> Vec
                 .map(|tag| (tag, Some(c.script)))
         })
         .or_else(|| {
+            // A close's output that is already yours is an ordinary coin: spending it is no
+            // sweep and takes no channel note of its own.
             tx.view
                 .inputs
                 .iter()
+                .filter(|c| c.owned.is_none())
                 .find_map(|c| channels.close(c.spends?.0).map(|tag| (tag, None)))
         })
         .or_else(|| {

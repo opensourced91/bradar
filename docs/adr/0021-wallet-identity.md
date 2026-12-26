@@ -69,3 +69,19 @@ and the history is rebuilt by syncing (it is a cache).
   longer present, and a refusal keeps old data byte-identical.
 - **2026-11-16 — D44 changed the order of a config save.** The vault is written **before** the
   purge (not after); a purge that fails is left to the unlock self-heal.
+- **2026-12-26 — a removal mark, and unlock refuses an unlisted history it doesn't explain.**
+  `meta.pending_forget` names what a config save removes (the forgotten wallet ids, and
+  `lightning` when no node remains); it is written **before** the vault write and cleared after
+  both purges succeeded (a mark that can't be written refuses the save; a failed vault write
+  puts the earlier mark back; a crash leaves it, and beside the old vault the next unlock keeps
+  everything and clears it). Unlock has `store::listing_at` read the recorded wallet ids, the
+  pending mark and whether Lightning rows exist through a read-only connection before any
+  migration, and `access::check_listed` compares them with the decrypted config: any the config
+  lacks and the mark doesn't name — an older `vault.age` beside a newer `history.db`, this vault
+  beside an older `history.db`, or a removal begun under an earlier version, which has no mark —
+  is refused unchanged (428 `AccessError::Unlisted`) with what is there, that nothing was
+  changed, the causes, the full guide Backup and restore steps and removing the wallet or node
+  again in Settings if it was removed. The unlocks' `ownership::reconcile` and
+  `lightning::store::reconcile` forget only what the mark names, then clear it. Setup and a
+  fresh history have nothing to refuse. The original "unlock forgets ids the config lacks" is
+  replaced by this rule.

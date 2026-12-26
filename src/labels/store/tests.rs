@@ -219,6 +219,56 @@ fn save_upserts_removes_and_keeps_spendable_rows() {
     );
 }
 
+#[test]
+fn import_ignores_origin_only_records_with_no_stored_row() {
+    let path = TempPath::db("labels_origin_only");
+    let (mut conn, _, _) = db(&path);
+    let origin_only = |reference: String, origin: &str| Record {
+        kind: LabelType::Tx,
+        reference,
+        label: None,
+        origin: Some(origin.to_string()),
+        spendable: None,
+    };
+    let outcome = import(
+        &mut conn,
+        &config(),
+        &[],
+        &[origin_only(id(2), "wpkh([01020304])")],
+    )
+    .unwrap();
+    assert_eq!(
+        outcome,
+        ImportOutcome {
+            imported: 0,
+            dropped: 0
+        },
+        "an origin-only record creates no row"
+    );
+    assert!(get(&conn, LabelType::Tx, &id(2)).unwrap().is_none());
+    save(&mut conn, LabelType::Tx, &id(3), "Rent", None).unwrap();
+    let outcome = import(
+        &mut conn,
+        &config(),
+        &[],
+        &[origin_only(id(3), "wpkh([05060708])")],
+    )
+    .unwrap();
+    assert_eq!(
+        outcome,
+        ImportOutcome {
+            imported: 1,
+            dropped: 0
+        }
+    );
+    let row = get(&conn, LabelType::Tx, &id(3)).unwrap().unwrap();
+    assert_eq!(
+        (row.label.as_deref(), row.origin.as_deref()),
+        (Some("Rent"), Some("wpkh([05060708])")),
+        "the stored label stays and its origin changes"
+    );
+}
+
 // D47: only the indexes `addresses` doesn't list are derived, and the answer is the
 // one deriving every index gave: used addresses, unused ones below the last used (taproot
 // 0/0 and 0/1 here: Receive may hand them out) and the gap window are yours, with their

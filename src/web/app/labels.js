@@ -294,8 +294,12 @@
     const go = n
       ? `<button type="button" class="btn-primary" id="lbl-import-yes" data-import="yes">Import ${plural(n, "label", "labels")}</button>`
       : `<span class="muted">Nothing to import: these labels are already here, or not for your wallets.</span>`;
+    const early = p.history_complete === false && p.ignored > 0
+      ? `<p class="note">Some labels may be yours: the app hasn't finished syncing, so import this file again once the app is live.</p>`
+      : "";
     return `<p id="lbl-preview-h"><b>Import these labels?</b></p>
       <div class="counts">${counts.join("")}</div>
+      ${early}
       ${rows || more ? `<table class="diff"><tbody>${rows}${more}</tbody></table>` : ""}
       <div class="actions">${go}<button type="button" id="lbl-import-no" data-import="no">Cancel</button></div>`;
   }

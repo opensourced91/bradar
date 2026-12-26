@@ -8,7 +8,9 @@
 //! `spendable` a boolean when present — anything else rejects the whole file, with the line
 //! number. Records of a type this app doesn't know, or whose `ref` isn't valid for its type,
 //! are **ignored and counted**, as BIP329 asks. Every label goes through
-//! [`labels::sanitize`]; cut ones are counted.
+//! [`labels::sanitize`]; cut ones are counted. Lines for the same `(type, ref)` merge field by
+//! field in file order: a later value replaces an earlier one, and an omitted or empty field
+//! leaves it unchanged (BIP329: importing must not alter omitted `label` or `spendable`).
 //!
 //! **Writing** ([`to_line`]) serializes with `serde_json`, so every string is escaped by the
 //! JSON encoder — nothing is concatenated by hand. The `origin` written for a wallet is its
@@ -50,17 +52,20 @@ pub struct Record {
     /// The sanitized label; `None` = the record has no (non-empty) label: an existing label is
     /// left unchanged.
     pub label: Option<String>,
-    /// The `origin` as given (printable ASCII only, else dropped).
+    /// The `origin` as given (printable ASCII only, else dropped); `None` leaves an existing
+    /// origin unchanged.
     pub origin: Option<String>,
-    /// `spendable` — kept for `output` records only (BIP329: it only applies to outputs).
+    /// `spendable` — kept for `output` records only (BIP329: it only applies to outputs);
+    /// `None` leaves an existing value unchanged.
     pub spendable: Option<bool>,
 }
 
 /// What [`parse`] found.
 #[derive(Debug, Default, PartialEq)]
 pub struct Parsed {
-    /// The valid records of known types, one per (type, ref) — a later line wins — in file
-    /// order of their first appearance.
+    /// The valid records of known types, one per (type, ref), in file order of their first
+    /// appearance. Lines for the same item merge field by field: a later label, origin or
+    /// spendable replaces the earlier value, while an omitted or empty field leaves it.
     pub records: Vec<Record>,
     /// Records of an unknown type, or with a reference that isn't valid for their type.
     pub ignored: usize,
@@ -153,7 +158,18 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, ParseError> {
             spendable: spendable.filter(|_| kind == LabelType::Output),
         };
         match at.get(&(kind, reference.clone())) {
-            Some(&i) => parsed.records[i] = record,
+            Some(&i) => {
+                let existing = &mut parsed.records[i];
+                if record.label.is_some() {
+                    existing.label = record.label;
+                }
+                if record.origin.is_some() {
+                    existing.origin = record.origin;
+                }
+                if record.spendable.is_some() {
+                    existing.spendable = record.spendable;
+                }
+            }
             None => {
                 at.insert((kind, reference), parsed.records.len());
                 parsed.records.push(record);

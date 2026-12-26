@@ -168,6 +168,129 @@ fn summaries_filter_by_wallet_and_sort_newest_first() {
     }
 }
 
+/// Pending payments follow the same ownership rule as stored ones: a pending payment spending
+/// the coin a cooperative close paid you is an ordinary payment (no tag, listed under Sent),
+/// while a pending sweep of a force close's output that isn't yours is still a sweep (tagged,
+/// listed under Received).
+#[test]
+fn pending_payments_spend_a_close_coin_by_ownership() {
+    use crate::lightning::channels::{self, ChannelTx, Role};
+    use crate::storage::db_key::DbKey;
+    use crate::storage::store;
+    use crate::util::TempPath;
+    use crate::wallet::transactions::channel_of;
+
+    let path = TempPath::db("pending_close_coin");
+    let mut conn = store::open(&path, &DbKey::test()).unwrap();
+    let peer = format!("02{}", "a1".repeat(32));
+    let close_row = |txid: &str, point: &str| ChannelTx {
+        txid: txid.into(),
+        role: Role::Close,
+        channel_point: point.into(),
+        peer: peer.clone(),
+        capacity: 400_000,
+        public: None,
+        taproot: None,
+    };
+    // Two closes recorded from the node: one paid your wallet (a cooperative close), one paid
+    // a script that isn't yours (a force close).
+    let coop_source = tx(&[OutPoint::null()], &[(A, 400_000)], Sequence::MAX);
+    let coop_close = coop_source.compute_txid();
+    let force_out = foreign();
+    channels::store(
+        &mut conn,
+        &format!("02{}", "33".repeat(32)),
+        &[
+            close_row(&coop_close.to_string(), &format!("{}:0", "44".repeat(32))),
+            close_row(
+                &force_out.txid.to_string(),
+                &format!("{}:0", "55".repeat(32)),
+            ),
+        ],
+    )
+    .unwrap();
+
+    // The pending payment spends the cooperative close's coin (owned: address A).
+    let coop_out = OutPoint::new(coop_close, 0);
+    let pay = tx(&[coop_out], &[(X, 150_000), (C, 249_000)], Sequence::MAX);
+    let resolved: HashMap<Outpoint, SpentOutput> = [(
+        sync::outpoint_key(&coop_out),
+        (400_000, Some(A.to_string())),
+    )]
+    .into();
+    let pay = assemble(&pay, 0, 10, 140, &resolved, &owner).unwrap();
+    assert_eq!(channel_of(&conn, &pay.txid, &pay.inputs).unwrap(), None);
+    let tags = |p: &PendingTx| -> HashMap<String, ChannelTag> {
+        let mut m = HashMap::new();
+        if let Some(tag) = channel_of(&conn, &p.txid, &p.inputs).unwrap() {
+            m.insert(p.txid.clone(), tag);
+        }
+        m
+    };
+    let order = ["W".to_string(), "X".to_string()];
+    let sent = summaries(
+        std::slice::from_ref(&pay),
+        &order,
+        None,
+        Some(TypeFilter::Sent),
+        &tags(&pay),
+    )
+    .unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        (sent[0].tx_type, sent[0].channel.is_none()),
+        (TxType::Sent, true)
+    );
+    assert!(
+        summaries(
+            std::slice::from_ref(&pay),
+            &order,
+            None,
+            Some(TypeFilter::Received),
+            &tags(&pay)
+        )
+        .unwrap()
+        .is_empty()
+    );
+
+    // The pending sweep spends the force close's output, which isn't yours.
+    let sweep_tx = tx(&[force_out], &[(A, 299_000)], Sequence::MAX);
+    let resolved: HashMap<Outpoint, SpentOutput> = [(
+        sync::outpoint_key(&force_out),
+        (300_000, Some(X.to_string())),
+    )]
+    .into();
+    let sweep = assemble(&sweep_tx, 0, 20, 140, &resolved, &owner).unwrap();
+    let tag = channel_of(&conn, &sweep.txid, &sweep.inputs)
+        .unwrap()
+        .unwrap();
+    assert_eq!(tag.role, Role::Sweep);
+    let received = summaries(
+        std::slice::from_ref(&sweep),
+        &order,
+        None,
+        Some(TypeFilter::Received),
+        &tags(&sweep),
+    )
+    .unwrap();
+    assert_eq!(received.len(), 1);
+    assert_eq!(
+        received[0].channel.as_ref().map(|c| c.role),
+        Some(Role::Sweep)
+    );
+    assert!(
+        summaries(
+            std::slice::from_ref(&sweep),
+            &order,
+            None,
+            Some(TypeFilter::Sent),
+            &tags(&sweep)
+        )
+        .unwrap()
+        .is_empty()
+    );
+}
+
 // Depth: 1 with confirmed parents, +1 per pending parent, 2 for an untracked unconfirmed
 // parent, saturating just past the limit.
 #[test]

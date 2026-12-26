@@ -876,6 +876,179 @@ fn channel_txs_are_tagged_and_filtered_by_their_direction() {
     assert_eq!(json[1]["channel"]["role"], "sweep");
 }
 
+/// Only a close's output that isn't yours is a sweep: the coin a cooperative close paid you
+/// is an ordinary coin, so spending it with another coin of yours is a payment — no tag, listed
+/// under Sent, counted so by a label search, the detail's lookup agrees — while a force close's
+/// output, not yours, is still swept.
+#[test]
+fn spending_a_close_coin_that_is_yours_is_an_ordinary_payment() {
+    use crate::lightning::channels::{self, ChannelTx, Role};
+    let mut db = db("close_coin");
+    put(
+        &mut db,
+        &id(1),
+        100,
+        vec![],
+        vec![out(0, 1_000_000, "a_recv")],
+    );
+    // Open: your coin → the channel's funding output + your change.
+    put(
+        &mut db,
+        &id(2),
+        110,
+        vec![spend(0, &id(1), 0, 1_000_000, "a_recv")],
+        vec![out(0, 500_000, "funding"), out(1, 499_000, "a_chg")],
+    );
+    // Cooperative close: its output 0 pays your address, an ordinary coin of yours.
+    put(
+        &mut db,
+        &id(3),
+        120,
+        vec![spend(0, &id(2), 0, 500_000, "funding")],
+        vec![out(0, 400_000, "a_recv"), out(1, 99_000, "peer")],
+    );
+    // A second coin of yours, spent with the close's coin.
+    put(
+        &mut db,
+        &id(6),
+        125,
+        vec![],
+        vec![out(0, 300_000, "a_recv")],
+    );
+    // The payment: the cooperative close's coin + your other coin → a shop and your change.
+    put(
+        &mut db,
+        &id(8),
+        140,
+        vec![
+            spend(0, &id(3), 0, 400_000, "a_recv"),
+            spend(1, &id(6), 0, 300_000, "a_recv"),
+        ],
+        vec![out(0, 550_000, "shop"), out(1, 149_000, "a_chg")],
+    );
+    // A sweep of a force close (id 4, not stored: its output isn't yours).
+    put(
+        &mut db,
+        &id(5),
+        130,
+        vec![spend(0, &id(4), 0, 300_000, "to_local")],
+        vec![out(0, 299_000, "a_recv")],
+    );
+    let peer = format!("02{}", "a1".repeat(32));
+    let row = |txid: String, role, point: String| ChannelTx {
+        txid,
+        role,
+        channel_point: point,
+        peer: peer.clone(),
+        capacity: 500_000,
+        public: None,
+        taproot: None,
+    };
+    let point = format!("{}:0", id(2));
+    channels::store(
+        &mut db.conn,
+        &format!("02{}", "11".repeat(32)),
+        &[
+            row(id(2), Role::Open, point.clone()),
+            row(id(3), Role::Close, point.clone()),
+            row(id(4), Role::Close, format!("{}:0", id(7))),
+        ],
+    )
+    .unwrap();
+    let rows = all(&db, None, 50);
+    let of = |txid: &str| rows.iter().find(|t| t.txid == txid).unwrap();
+    let pay = of(&id(8));
+    assert_eq!(
+        (pay.tx_type, pay.net, pay.fee),
+        (TxType::Sent, -551_000, Some(1_000))
+    );
+    assert!(
+        pay.channel.is_none(),
+        "a payment tagged as a sweep: {:?}",
+        pay.channel
+    );
+    let sweep = of(&id(5));
+    assert_eq!(
+        (sweep.tx_type, sweep.channel.as_ref().map(|c| c.role)),
+        (TxType::Received, Some(Role::Sweep)),
+        "a close output that isn't yours is still swept"
+    );
+    assert_eq!(
+        of(&id(3)).channel.as_ref().map(|c| c.role),
+        Some(Role::Close)
+    );
+    let ids = |f| {
+        all_of(&db, None, Some(f), 50)
+            .into_iter()
+            .map(|t| t.txid)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(TypeFilter::Sent), [id(8), id(2)]);
+    assert_eq!(ids(TypeFilter::Received), [id(5), id(6), id(3), id(1)]);
+    assert!(ids(TypeFilter::Internal).is_empty());
+    // The detail's single lookup agrees with the list's tag.
+    let d = detail(&db.conn, &known(), &id(8)).unwrap().unwrap();
+    assert_eq!(channel_of(&db.conn, &d.txid, &d.inputs).unwrap(), None);
+    let d = detail(&db.conn, &known(), &id(5)).unwrap().unwrap();
+    assert_eq!(
+        channel_of(&db.conn, &d.txid, &d.inputs)
+            .unwrap()
+            .map(|t| t.role),
+        Some(Role::Sweep)
+    );
+    // A label search over the same rows: the payment is listed and counted under Sent, not
+    // under Received.
+    let only: HashSet<String> = rows.iter().map(|t| t.txid.clone()).collect();
+    let sent = ListQuery {
+        wallet: None,
+        tx_type: Some(TypeFilter::Sent),
+        before: None,
+        limit: 50,
+    };
+    let page = list(
+        &db.conn,
+        &known(),
+        &sent,
+        &LabelIndex::default(),
+        Some(&only),
+    )
+    .unwrap();
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|t| t.txid.clone())
+            .collect::<Vec<_>>(),
+        [id(8), id(2)]
+    );
+    assert_eq!(
+        count_matching(&db.conn, &sent, &only, &page.candidates).unwrap(),
+        2
+    );
+    let received = ListQuery {
+        tx_type: Some(TypeFilter::Received),
+        ..sent
+    };
+    let page = list(
+        &db.conn,
+        &known(),
+        &received,
+        &LabelIndex::default(),
+        Some(&only),
+    )
+    .unwrap();
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|t| t.txid.clone())
+            .collect::<Vec<_>>(),
+        [id(5), id(6), id(3), id(1)]
+    );
+    assert_eq!(
+        count_matching(&db.conn, &received, &only, &page.candidates).unwrap(),
+        4
+    );
+}
+
 /// The unified total's on-chain part never counts a funding output (D48): it pays the
 /// channel's 2-of-2 script, not an address of yours — your coins are the change and what a
 /// close or a sweep paid you.

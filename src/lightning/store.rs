@@ -23,9 +23,11 @@
 //! **One node at a time.** Rows are keyed `(node_pubkey, index)` and the `meta` key
 //! [`NODE_KEY`] names the node they belong to — the pubkey the sync last saw. A sync
 //! for a different pubkey first deletes every row ([`bind_node`]); removing the node in
-//! Settings ([`forget`], after the vault write, D44's order) or finding no node configured at
-//! unlock ([`reconcile`]) deletes them all. `secure_delete` (on for every connection, see
-//! `store::open`) overwrites what is deleted.
+//! Settings ([`forget`], after the vault write and a `pending_forget` mark naming `lightning`,
+//! D44's order) or finding no node configured at unlock ([`reconcile`], only when that mark
+//! names `lightning`; an unmarked history is refused by `storage::access::check_listed`)
+//! deletes them all. `secure_delete` (on for every connection, see `store::open`) overwrites
+//! what is deleted.
 //!
 //! **What a row means** is decided here, in SQL, at read time:
 //! - *sent* — a payment (failed ones only when asked: `failed`);
@@ -1186,10 +1188,41 @@ fn compact(conn: &Connection, what: &str) {
     }
 }
 
-/// At unlock (with `ownership::reconcile`): no node configured → no Lightning rows. This
+/// Is any Lightning history stored (payments, invoices, channel transactions or open payment
+/// parts)? Tables later schemas add are looked up first, so a schema-8 to schema-15 file reads
+/// too; the four names live here alone, shared by the unlock check and the save's removal mark.
+pub fn has_rows(conn: &Connection) -> Result<bool, Box<dyn Error>> {
+    for table in [
+        "ln_payments",
+        "ln_invoices",
+        "ln_channel_txs",
+        "ln_payment_parts",
+    ] {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |r| r.get(0),
+        )?;
+        if exists
+            && conn.query_row(&format!("SELECT EXISTS (SELECT 1 FROM {table})"), [], |r| {
+                r.get::<_, bool>(0)
+            })?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// At unlock (with `ownership::reconcile`): no node configured → forget the Lightning history
+/// only when a pending-removal mark names it ([`crate::storage::store::pending_forget`]); an
+/// unmarked history is refused earlier by [`crate::storage::access::check_listed`]. This
 /// finishes a removal whose purge failed after the vault was written (D44's order).
 pub fn reconcile(conn: &mut Connection, node_configured: bool) -> Result<(), Box<dyn Error>> {
-    if !node_configured {
+    if !node_configured
+        && crate::storage::store::pending_forget(conn)?
+            .contains(crate::storage::store::FORGET_LIGHTNING)
+    {
         let deleted = forget(conn)?;
         if deleted > 0 {
             eprintln!("history: deleted the payments of a Lightning node no longer configured");

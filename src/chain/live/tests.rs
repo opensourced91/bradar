@@ -129,6 +129,87 @@ fn funding(data: &FakeChain, chain: usize, index: u32) -> bitcoin::Txid {
         .txid
 }
 
+/// Every stored coin's value together, in sats.
+fn stored_sats(db: &Mutex<Connection>) -> i64 {
+    store::current_utxos(&locked(db))
+        .unwrap()
+        .iter()
+        .map(|u| u.value)
+        .sum()
+}
+
+/// Pay a surely watched address, mine, and wait for it: whatever the node announced before
+/// (one connection, in order) has been handled by then.
+fn barrier(node: &FakeElectrum, db: &Mutex<Connection>) {
+    let t = node.pay(&fake::address(&seg(), 0, 3), 7).to_string();
+    node.mine();
+    wait_db(db, "the barrier payment", |db| txids(db).contains(&t));
+}
+
+/// A chain whose segwit receive addresses `used` are each paid 1,000 sats in a block.
+fn receive_chain(used: impl IntoIterator<Item = u32>) -> FakeChain {
+    let mut chain = FakeChain::new(400);
+    for index in used {
+        chain.fund(&fake::address(&seg(), 0, index), 1_000, 100);
+    }
+    chain
+}
+
+/// One Segwit wallet (receive and change chains) with the given gap limit.
+fn one_wallet(node: &FakeElectrum, gap: u32) -> Arc<Config> {
+    let mut c = Config::for_tests(vec![Wallet {
+        name: "Segwit".into(),
+        descriptor: fake::segwit_descriptor(),
+        origin: None,
+        origin_source: None,
+        source: None,
+        chain: None,
+    }]);
+    c.tor_proxy = node.proxy();
+    c.gap_limit = gap;
+    Arc::new(c)
+}
+
+/// Pay 5,000 to `paid`, spend the coin at `spent` with no change, and check both show in the
+/// pending list, then in the stored history and balance. A payment to a surely watched index
+/// (`barrier`'s) ends the pending wait: the node sent the earlier notifications before it.
+fn assert_payment_and_spend_past_the_gap(
+    node: &FakeElectrum,
+    db: &Mutex<Connection>,
+    engine: &Engine,
+    before: i64,
+    spent: u32,
+    paid: u32,
+) {
+    let paid_tx = node.pay(&fake::address(&seg(), 0, paid), 5_000).to_string();
+    let spent_tx = node
+        .spend_coin(&fake::address(&seg(), 0, spent))
+        .unwrap()
+        .to_string();
+    let sentinel = node.pay(&fake::address(&seg(), 0, 3), 9).to_string();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let pending = loop {
+        let pending = locked(&engine.state).pending_txs().unwrap_or_default();
+        if pending.iter().any(|t| t.txid == sentinel) {
+            break pending;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the sentinel never became pending"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let has = |txid: &str| pending.iter().any(|t| t.txid == txid);
+    assert!(has(&paid_tx), "pending payment past the gap");
+    assert!(has(&spent_tx), "pending spend past the gap");
+    node.mine();
+    barrier(node, db);
+    let stored = txids(db);
+    assert!(stored.contains(&paid_tx), "stored payment past the gap");
+    assert!(stored.contains(&spent_tx), "stored spend past the gap");
+    assert_eq!(stored_sats(db), before + 5_000 - 1_000 + 9 + 7);
+}
+
 // ---- pure pieces ----
 
 #[test]
@@ -609,6 +690,277 @@ fn the_gap_window_extends_when_an_address_becomes_used() {
     let further = node.pay(&fake::address(&seg(), 0, 110), 2_000).to_string();
     node.mine();
     wait_db(&db, "index 110 stored", |db| txids(db).contains(&further));
+    // A reconnect rebuilds the watch from the walk: the window must still reach past 110, so a
+    // payment and a spend at its far end are seen.
+    let headers = node.requests_of(HEADERS);
+    node.drop_clients();
+    engine.wait_for("live again", |v| {
+        v.phase == "live" && node.requests_of(HEADERS) > headers
+    });
+    let balance = stored_sats(&db);
+    let paid = node.pay(&fake::address(&seg(), 0, 121), 3_000).to_string();
+    let spent = node
+        .spend_coin(&fake::address(&seg(), 0, 110))
+        .unwrap()
+        .to_string();
+    node.mine();
+    barrier(&node, &db);
+    let stored = txids(&db);
+    assert!(stored.contains(&paid), "payment past the gap stored");
+    assert!(stored.contains(&spent), "spend past the gap stored");
+    assert_eq!(stored_sats(&db), balance + 3_000 - 2_000 + 7);
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// The next session starts its cursor at the highest used address the walk probed or the store
+// recorded: after a reconnect or an unlock, a payment and a spend past the gap show pending,
+// stored and in the balance.
+#[test]
+fn a_reconnect_shows_a_payment_and_a_spend_past_the_gap() {
+    let (node, _path, db, engine) = start_demo(
+        receive_chain((0..=30).chain(60..=120)),
+        "live_gap_reconnect",
+    );
+    live(&engine);
+    assert_eq!(stored_sats(&db), 92_000);
+    assert_eq!(
+        store::used_indices(&locked(&db), &seg_id(), 0)
+            .unwrap()
+            .last(),
+        Some(&120)
+    );
+    let headers = node.requests_of(HEADERS);
+    node.drop_clients();
+    engine.wait_for("live again", |v| {
+        v.phase == "live" && node.requests_of(HEADERS) > headers
+    });
+    assert_payment_and_spend_past_the_gap(&node, &db, &engine, 92_000, 110, 121);
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+#[test]
+fn an_unlock_shows_a_payment_and_a_spend_past_the_gap() {
+    let (node, _path, db, engine) =
+        start_demo(receive_chain((0..=30).chain(60..=120)), "live_gap_unlock");
+    live(&engine);
+    assert_eq!(stored_sats(&db), 92_000);
+    assert!(engine.stop(Duration::from_secs(5)));
+    let engine = start(&node, &db, timing());
+    live(&engine);
+    assert_payment_and_spend_past_the_gap(&node, &db, &engine, 92_000, 110, 121);
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// Lowering the gap limit keeps addresses already found watched, including the unused ones
+// between the walk's first window and the recorded window (Receive hands out the lowest
+// unused one).
+#[test]
+fn lowering_the_gap_limit_keeps_found_addresses_watched() {
+    let node = FakeElectrum::start(receive_chain((0..=50).chain([130]))).unwrap();
+    let path = TempPath::db("live_gap_lowered");
+    let db = open_db(&path);
+    let engine = Engine::start_with(one_wallet(&node, 100), Arc::clone(&db), timing());
+    live(&engine);
+    assert_eq!(stored_sats(&db), 52_000);
+    assert_eq!(
+        store::used_indices(&locked(&db), &seg_id(), 0)
+            .unwrap()
+            .last(),
+        Some(&130)
+    );
+    assert!(engine.stop(Duration::from_secs(5)));
+    let engine = Engine::start_with(one_wallet(&node, 20), Arc::clone(&db), timing());
+    live(&engine);
+    assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 130)), 2);
+    assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 100)), 2);
+    assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 150)), 2);
+    assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 151)), 1);
+    assert_payment_and_spend_past_the_gap(&node, &db, &engine, 52_000, 130, 131);
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+#[test]
+fn a_rescan_after_lowering_the_gap_keeps_recorded_addresses_watched() {
+    let node = FakeElectrum::start(receive_chain((0..=50).chain([130]))).unwrap();
+    let path = TempPath::db("live_gap_rescan");
+    let db = open_db(&path);
+    let engine = Engine::start_with(one_wallet(&node, 100), Arc::clone(&db), timing());
+    live(&engine);
+    assert_eq!(stored_sats(&db), 52_000);
+    assert!(engine.stop(Duration::from_secs(5)));
+    let engine = Engine::start_with(one_wallet(&node, 20), Arc::clone(&db), timing());
+    live(&engine);
+    let reply = engine
+        .rescan()
+        .unwrap()
+        .recv_timeout(Duration::from_secs(20))
+        .unwrap();
+    assert_eq!(reply, Ok(()));
+    live(&engine);
+    assert_payment_and_spend_past_the_gap(&node, &db, &engine, 52_000, 130, 131);
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// Mempool activity past the gap, with a status unchanged across the reconnect, is seeded again.
+#[test]
+fn a_pending_tx_past_the_gap_is_seeded_again() {
+    let (node, _path, db, engine) =
+        start_demo(receive_chain((0..=30).chain(60..=120)), "live_gap_pending");
+    live(&engine);
+    assert_eq!(stored_sats(&db), 92_000);
+    let paid = node.pay(&fake::address(&seg(), 0, 110), 5_000).to_string();
+    engine.wait_for("pending", |v| pending_of(v, &seg_id()) == 5_000);
+    let headers = node.requests_of(HEADERS);
+    node.drop_clients();
+    engine.wait_for("live again", |v| {
+        v.phase == "live" && node.requests_of(HEADERS) > headers
+    });
+    assert_eq!(pending_of(&engine.view(), &seg_id()), 5_000);
+    let pending = locked(&engine.state).pending_txs().unwrap();
+    assert!(pending.iter().any(|t| t.txid == paid), "pending row lost");
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// A tx that vanished past the gap while the app was closed is seen again (its recorded address
+// keeps its window) and leaves the balance and the address table.
+#[test]
+fn a_tx_that_vanished_past_the_gap_leaves_the_balance() {
+    let data = receive_chain([3, 85, 104]);
+    let gone = funding(&data, 0, 104);
+    let (node, _path, db, engine) = start_demo(data, "live_gap_stale");
+    live(&engine);
+    assert_eq!(stored_sats(&db), 3_000);
+    assert!(engine.stop(Duration::from_secs(5)));
+    node.remove_tx(gone);
+    let engine = start(&node, &db, timing());
+    live(&engine);
+    assert_eq!(stored_sats(&db), 2_000);
+    assert_eq!(
+        store::used_indices(&locked(&db), &seg_id(), 0).unwrap(),
+        vec![3, 85]
+    );
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// A recorded address emptied by a reorg is watched so the reorg clears it, and the next
+// catch-up no longer widens the window from it.
+#[test]
+fn a_recorded_address_emptied_by_a_reorg_stops_widening_the_window() {
+    let data = receive_chain([3, 85, 104]);
+    let gone = funding(&data, 0, 104);
+    let (node, _path, db, engine) = start_demo(data, "live_gap_reorg");
+    live(&engine);
+    assert_eq!(stored_sats(&db), 3_000);
+    assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 124)), 1);
+    node.remove_tx(gone);
+    wait_db(&db, "104 cleared by the reorg", |db| {
+        !txids(db).contains(&gone.to_string())
+            && store::used_indices(&locked(db), &seg_id(), 0).unwrap() == vec![3, 85]
+    });
+    assert_eq!(stored_sats(&db), 2_000);
+    assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 124)), 1);
+    assert!(engine.stop(Duration::from_secs(5)));
+    let engine = start(&node, &db, timing());
+    live(&engine);
+    // 85 + gap 20 = 105 is the new window end; 106..124 are no longer subscribed.
+    assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 105)), 2);
+    assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 106)), 1);
+    assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 124)), 1);
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// A recorded index far past the walk's first window is reached in batches of 100, and every
+// unused address in between is watched too.
+#[test]
+fn a_high_recorded_index_is_reached_in_batches() {
+    let mut data = FakeChain::new(400);
+    for index in [0, 900, 1700] {
+        data.fund(&fake::address(&seg(), 0, index), 1_000, 100);
+    }
+    let node = FakeElectrum::start(data).unwrap();
+    let path = TempPath::db("live_gap_high_index");
+    let db = open_db(&path);
+    let engine = Engine::start_with(one_wallet(&node, 1000), Arc::clone(&db), timing());
+    live(&engine);
+    assert_eq!(stored_sats(&db), 3_000);
+    assert_eq!(
+        store::used_indices(&locked(&db), &seg_id(), 0).unwrap(),
+        vec![0, 900, 1700]
+    );
+    assert!(engine.stop(Duration::from_secs(5)));
+    let trips = node.round_trips();
+    let engine = Engine::start_with(
+        one_wallet(&node, 20),
+        Arc::clone(&db),
+        Timing {
+            max_next_spend_checks: 0,
+            ..timing()
+        },
+    );
+    live(&engine);
+    use Progress::{Processing, Walking};
+    let mut expected = vec![
+        Walking { checked: 0 },
+        Walking { checked: 100 },
+        Walking { checked: 200 },
+    ];
+    expected.extend((3..=18).map(|i| Walking { checked: i * 100 }));
+    expected.push(Walking { checked: 1_821 });
+    expected.push(Processing { done: 0, total: 0 });
+    assert_eq!(
+        engine.progress_log(),
+        expected,
+        "the window extension counts its windows"
+    );
+    // Headers + the two chains' first windows + 16 extension batches of 100 through 1699 and
+    // one of 21 (1700..1721) + the pending seed's balances and unspent coins.
+    assert_eq!(node.round_trips() - trips, 1 + 2 + 17 + 2);
+    assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 100)), 2);
+    assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 1000)), 2);
+    assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 1700)), 2);
+    assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 1720)), 2);
+    assert_eq!(node.requests_for(SUBSCRIBE, &sh(0, 1721)), 1);
+    assert_eq!(stored_sats(&db), 3_000);
+    // A used address extending the window later (inside `refresh`) stays out of the walking count.
+    node.pay(&fake::address(&seg(), 0, 1720), 1_000);
+    engine.wait_for("extended past 1720", |_| {
+        node.requests_for(SUBSCRIBE, &sh(0, 1740)) == 2
+    });
+    assert_eq!(
+        engine.progress_log(),
+        expected,
+        "no walking progress during processing"
+    );
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// At the subscription ceiling, a lowered gap limit keeps the recorded address's window: the
+// ceiling message suggests removing a wallet first.
+#[test]
+fn at_the_address_cap_lowering_the_gap_keeps_found_addresses() {
+    let node = FakeElectrum::start(receive_chain((0..=50).chain([130]))).unwrap();
+    let path = TempPath::db("live_gap_cap");
+    let db = open_db(&path);
+    let engine = Engine::start_with(one_wallet(&node, 100), Arc::clone(&db), timing());
+    live(&engine);
+    assert_eq!(stored_sats(&db), 52_000);
+    assert!(engine.stop(Duration::from_secs(5)));
+    let engine = Engine::start_with(
+        one_wallet(&node, 20),
+        Arc::clone(&db),
+        Timing {
+            max_subscriptions: 250,
+            ..timing()
+        },
+    );
+    let view = engine.wait_for("the ceiling or live", |v| {
+        v.phase == "too_many_addresses" || v.phase == "live"
+    });
+    assert_eq!(view.phase, "too_many_addresses", "{view:?}");
+    assert_eq!(view.address_limit, Some(250));
+    let error = view.error.unwrap();
+    assert!(error.contains("remove a wallet first"), "{error}");
+    assert!(!error.contains("misbehaving"), "{error}");
     assert!(engine.stop(Duration::from_secs(5)));
 }
 

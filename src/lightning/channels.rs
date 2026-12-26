@@ -5,16 +5,17 @@
 //! ```text
 //!   poll task, each round:  ListChannels / PendingChannels / ClosedChannels (already fetched)
 //!       └─ [`from_node`] ─► rows (txid, role, channel point, peer, capacity) ─► [`store`] (upsert)
-//!   Activity:      [`tag_of`] — the tx's own row, else "it spends a close's output" = a sweep
+//!   Activity:      [`tag_of`] — the tx's own row, else "it spends a close's output that isn't yours" = a sweep
 //!   coin history:  [`index`] — the channel points, and the funding txs, by txid
 //! ```
 //!
 //! **What is a channel tx.** *Open* — the funding tx, the txid of a channel point (open,
 //! opening, closing or closed channels). *Close* — the tx that spent the channel point
 //! (`closing_txid` of a closing channel, `closing_tx_hash` of a closed one). *Sweep* — a tx that
-//! took a close's output back into your wallet: the node's closed-channel list names some
-//! (`resolutions[].sweep_txid`), and any stored tx spending an output of a close is one too
-//! (found at read time, [`tag_of`]).
+//! took a close's output that isn't yours back into your wallet: the node's closed-channel list
+//! names some (`resolutions[].sweep_txid`), and any stored tx spending such an output is one too
+//! (found at read time, [`tag_of`]). An output of a close that is already yours — a cooperative
+//! close paying your wallet — is an ordinary coin, so spending it is a payment, not a sweep.
 //!
 //! **One node, purged with it.** Rows are keyed by the node's pubkey, like `ln_payments`;
 //! `lightning::store`'s purge (another node, the node removed, a rescan from scratch,
@@ -41,7 +42,7 @@ pub enum Role {
     Open,
     /// It closed the channel (cooperatively or by force).
     Close,
-    /// It took a close's output back into your wallet.
+    /// It took a close's output that isn't yours back into your wallet.
     Sweep,
 }
 
@@ -434,8 +435,10 @@ pub fn index(conn: &Connection) -> Result<ChannelIndex, Box<dyn Error>> {
     Ok(ChannelIndex::new(all(conn)?))
 }
 
-/// The tag of one tx (`txid`, its inputs' spent outpoints): its own row, else a sweep of a
-/// close — two indexed lookups, no whole-table read (Activity asks this per listed row).
+/// The tag of one tx (`txid`, the spent outpoints of inputs that aren't yours): its own row,
+/// else a sweep of a close — two indexed lookups, no whole-table read (Activity asks this per
+/// listed row). Only a close's output that isn't yours is a sweep: a spend of a close's output
+/// that is yours is an ordinary payment.
 pub fn tag_of<'s>(
     conn: &Connection,
     txid: &str,

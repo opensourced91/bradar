@@ -66,3 +66,9 @@ the fake node covers the end-to-end path.
   it.
 - **2026-11-10 — D38.** The upgrade backfill and its local walk (in `storage/ownership.rs`) are
   gone; `Worker::catch_up` is the only caller of `gap_walk::walk`.
+- **2026-12-25 — recorded addresses widen the watch.** The live engine's catch-up starts each
+  chain's cursor at the highest used index the walk probed or the store recorded for that wallet
+  and chain, and extends the gap window before processing and seeding the pending overlay.
+  Addresses found once stay watched across reconnects, unlocks, rescans and lower gap limits,
+  and the unused addresses in between are subscribed too. Discovery's gap limit is unchanged;
+  a recorded address emptied by a reorg loses its row and stops widening the window.

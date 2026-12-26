@@ -70,9 +70,10 @@ Pulsing stops if your system asks for reduced motion.
 - One session gets live updates in up to **4** browser tabs; a fifth shows *Reconnecting to the
   app…* until another closes.
 - The app watches at most **20,000 addresses**: every used address of every wallet, plus the
-  unused ones it checks after the last used address of each chain (receive and change). That is
-  about 19,000 used addresses with five wallets — far beyond a personal setup. Past it, syncing
-  pauses (the pill says *Sync paused*) instead of retrying.
+  unused ones it checks after the last used address of each chain (receive and change); an
+  address once found stays watched. That is about 19,000 used addresses with five wallets — far
+  beyond a personal setup. Past it, syncing pauses (the pill says *Sync paused*) instead of
+  retrying.
 
 </details>
 
@@ -158,14 +159,18 @@ flowchart LR
 ```
 
 > [!WARNING]
-> **Put an older `vault.age` back only together with the `history.db` of the same backup.** Next
-> to a newer `history.db`, unlocking deletes the history and labels of every wallet the older
-> vault doesn't list, and the Lightning history if it has no node. Labels can't be rebuilt.
+> **Put an older `vault.age` or `history.db` back only from the same backup.** Unlocking refuses
+> and changes nothing when the history holds wallets (with their labels) or a Lightning history
+> that the vault doesn't list: an older `vault.age` beside a newer `history.db`, this vault
+> beside an older `history.db`, or a removal begun under an earlier version that didn't finish.
 >
-> If the older vault is all you have: stop the app, move `history.db` (and any `history.db-…`
-> file) aside, start and unlock. Add the missing wallets and your Lightning node again in
-> Settings. Stop the app, delete the new `history.db` (and any `history.db-…` file), put the one
-> you moved aside back, then start and unlock.
+> To use the history as it is, put back the `vault.age` or `history.db` from the same moment
+> as the other file. To keep this history with this vault — or to finish a removal begun under
+> an earlier version — stop the app, move `history.db` (and any `history.db-…` file) aside,
+> start the app and unlock, add the missing wallets and your Lightning node again in Settings,
+> stop the app, delete the new `history.db` (and any `history.db-…` file), put the old
+> `history.db` back, start the app and unlock. Every label is still there. If you removed a
+> wallet or Lightning node yourself, remove it again in Settings afterwards.
 
 **Restore on a new machine:** start the app once (it creates the data directory), stop it, then
 replace that directory with the **whole data folder from one stopped-app backup**. `history.db`
@@ -173,8 +178,9 @@ and every `history.db-…` sidecar must come from that same backup; never mix fi
 moments. Start and unlock.
 
 **Rebuild without a history backup:** put `vault.age` alone into an otherwise empty data
-directory, then start and unlock. An empty `history.db` is created and rebuilt by itself; then
-**import your labels export**.
+directory, then start and unlock. An empty `history.db` is created and rebuilt by itself; once
+the app is live, **import your labels export**. If you import it earlier, some labels may be
+ignored until the app is live — import the file again then.
 
 **Start over:** export your labels if you want to keep them, stop the app, then delete (or move)
 `vault.age`, `history.db` and any `history.db-…` file next to it from the data directory. The
@@ -184,7 +190,8 @@ next start shows the Setup page.
 > **After you change your passphrase**, an *older* backup of `vault.age` still opens with the
 > passphrase that was current when it was made, and an encrypted labels export still opens with
 > the passphrase you gave when you exported it. Keep that in mind, or re-export your labels
-> with the current passphrase so one passphrase opens every backup.
+> with the current passphrase so one passphrase opens every backup. Use an older vault only
+> together with the `history.db` of the same backup (see above).
 
 > [!CAUTION]
 > **Never commit or share these files.** They are encrypted, but they describe your whole
@@ -224,15 +231,16 @@ next start shows the Setup page.
 | *Electrum host must be a v3 onion address: …* · *Tor proxy must be on this machine: …* | Not a 56-character `.onion`, or a proxy elsewhere. | Enter your onion address (port in its own field) and a local proxy, e.g. `127.0.0.1:9050`. |
 | **A vault already exists — unlock it instead.** | Setup was submitted while a vault exists; the app never overwrites one. | Reload to get the Unlock page. To start over, see [Backup and restore](#backup-and-restore). |
 | *The data folder already holds a history.db, but no vault.age to open it. Nothing was changed. …* (setup) | A `history.db` without its vault is still in the data directory; without that vault nobody can open it. | Put back the `vault.age` it belongs to and unlock — read [Backup and restore](#backup-and-restore) first if that vault is from an older backup — or move `history.db` (and any `history.db-…` file next to it) out of the data directory and run setup again. |
-| *the vault opened but the history database didn't: …* (unlock) | `history.db` doesn't belong to this `vault.age` (e.g. different backups). | Stop the app, move `history.db` away (it holds your labels — keep it), start and unlock, then import your labels export. |
+| *the vault opened but the history database didn't: …* (unlock) | `history.db` was made by a different setup (another vault, with another key) or is damaged, so this vault's key can't read it. Backups of the same setup share `history.db`'s key. | Stop the app, move `history.db` away (it holds your labels — keep it), start and unlock, then import your labels export once the app is live. |
+| *The history holds data this vault.age doesn't list: … Nothing was changed. …* (unlock) | An older `vault.age` was put back beside a newer `history.db`, this vault beside an older `history.db`, or a removal started under an earlier version didn't finish; the history holds a wallet (with its labels) or a Lightning history this vault doesn't list. | Put back the `vault.age` or `history.db` from the same moment as the other file — everything is still there. Or follow the steps in [Backup and restore](#backup-and-restore) to keep this history with this vault; if you removed a wallet or node yourself, remove it again in Settings afterwards. |
 | *could not save the vault: …* (Settings) | The vault file couldn't be written, e.g. disk full. | The previous settings stay in force and nothing was deleted. Free some space and save again. |
 | **the save failed unexpectedly; unlock again to continue** (Settings) | An internal error interrupted the save; the app locked itself to be safe. | Unlock: the settings shown are the ones the vault holds. Check them and save again if needed. |
 | *This vault needs more work to open than this app allows … Nothing was changed, and the passphrase was not checked. …* (unlock) | The vault's encryption asks for far more computing than any version of this app writes — it wasn't made by this app, or is damaged. | Move `vault.age` and `history.db` aside (keep them) and set up again with your descriptors — the history rebuilds from your node; your labels come back only from a labels export — or put back a `vault.age` from your backup, reading [Backup and restore](#backup-and-restore) first if it is older than `history.db`. |
 | *This vault.age is in an old format that this app no longer opens. Nothing was changed. …* (unlock) | The vault was saved in a format this version doesn't read. Your files are untouched. | Stop the app, move `vault.age` and `history.db` out of the data directory (keep them as a backup), start again and set up with your descriptors — the history rebuilds from your node; your labels come back only from a labels export. |
 | *could not read the vault: vault format N is newer than this app understands (it reads up to M); update the app* (unlock) | The vault was written by a newer version of the app, which this one can't read. Nothing was changed. | Run the newer version again, or put back the whole data folder from your pre-update backup ([Updating the app](getting-started.md#updating-the-app)). Don't start over without your descriptors and a labels export. |
 | *The wallet or connection settings saved in this vault aren't accepted: … Nothing was changed. …* (unlock) | A saved descriptor isn't valid or has a key that isn't for mainnet, the Electrum or Lightning host isn't a v3 `.onion`, the Electrum port isn't from 1 to 65535, or the Tor proxy isn't on this computer ([why](getting-started.md#connection)). | As for the old format: move `vault.age` and `history.db` aside and set up again with mainnet descriptors, your onion address and a local proxy. |
-| *history.db was written by an older version of this app (schema N) that this one can't upgrade. Nothing was changed. …* (unlock) | The history file is older than this version can convert. Your files are untouched. | Stop the app, move `history.db` (and any `history.db-…` file next to it) out of the data directory, keeping it as a backup; start and unlock — the transactions rebuild by themselves — then import your labels export in **Settings → Data**. |
-| *history.db was written by a newer version of this app (schema N; this one knows up to M). Nothing was changed. …* (unlock) | You went back to an older version after a newer one had converted the data. | Run the newer version again, or put back the copy of the data folder you made before updating ([Updating the app](getting-started.md#updating-the-app)). Without that copy: stop the app, move `history.db` (and any `history.db-…` file next to it) aside, start and unlock — the transactions rebuild — then import your labels export. |
+| *history.db was written by an older version of this app (schema N) that this one can't upgrade. Nothing was changed. …* (unlock) | The history file is older than this version can convert. Your files are untouched. | Stop the app, move `history.db` (and any `history.db-…` file next to it) out of the data directory, keeping it as a backup; start and unlock — the transactions rebuild by themselves — then import your labels export in **Settings → Data** once the app is live. |
+| *history.db was written by a newer version of this app (schema N; this one knows up to M). Nothing was changed. …* (unlock) | You went back to an older version after a newer one had converted the data. | Run the newer version again, or put back the copy of the data folder you made before updating ([Updating the app](getting-started.md#updating-the-app)). Without that copy: stop the app, move `history.db` (and any `history.db-…` file next to it) aside, start and unlock — the transactions rebuild — then import your labels export once the app is live. |
 
 ### Sync and the status pill
 
@@ -240,7 +248,7 @@ next start shows the Setup page.
 |---|---|---|
 | **Offline — retrying in …** (terminal: `live: offline — retrying in N s`) | Tor isn't running, the node or Electrum server is down, or a flaky circuit. | Usually nothing: it retries by itself. **Hover the pill** for the reason (below). **Rescan from scratch** retries at once. |
 | **Sync stopped — Restart**, hover shows `internal error: …` | A bug stopped background sync. | Click **Restart**, and please report it. |
-| **Sync paused — your wallets need more than 20,000 addresses** (terminal: `live: stopped — more addresses to watch than the app supports`) | Your wallets have more used addresses than the app can watch — about 19,000 or more ([built-in limits](#the-status-pill)) — or a very high gap limit. A server reporting activity your wallets never had can cause it too. | Remove a wallet in **Settings → Wallets**, or lower the gap limit in **Settings → Node**; after the save the app catches up again by itself. What is stored stays visible meanwhile. If your wallets can't have that many addresses, check the server is yours. |
+| **Sync paused — your wallets need more than 20,000 addresses** (terminal: `live: stopped — more addresses to watch than the app supports`) | Your wallets have more used addresses than the app can watch — about 19,000 or more ([built-in limits](#the-status-pill)) — or a very high gap limit. A server reporting activity your wallets never had can cause it too. | Remove a wallet in **Settings → Wallets** first, or lower the gap limit in **Settings → Node** (addresses the app has found stay watched, so lowering the limit frees only the unused addresses after them); after the save the app catches up again by itself. What is stored stays visible meanwhile. If your wallets can't have that many addresses, check the server is yours. |
 | `wallets 'A' and 'B' share an address` | Two wallets cover the same addresses. | Remove one in **Settings → Wallets**. |
 | *A rescan is already running, or the connection is restarting after a save — watch the status at the top.* | A rescan, or the reconnect after you saved settings, is under way. | Wait for **Live**, then ask again if needed. |
 | **Reconnecting to the app…** | The app was stopped or restarted, or more than four tabs are open. | It retries every few seconds; close extra tabs. |
@@ -249,7 +257,7 @@ next start shows the Setup page.
 | Sent back to the Unlock page | The app was restarted or locked — by you in another tab, a new unlock elsewhere, or auto-lock (terminal: `locked after inactivity`). | Unlock again. |
 | *Couldn't read local history: …* | The local database couldn't be read. | Lock, restart, unlock. If it persists, rebuild the history (last row). |
 | `history: ownership check failed (retried at next unlock): …` | The unlock-time housekeeping ([removing a wallet](settings.md#settings--wallets)) failed; nothing was deleted. | It retries at every unlock. If it keeps failing, rebuild the history (last row). |
-| **To rebuild the history** | — | Export your labels if you can, stop the app, move `history.db` and any `history.db-…` file next to it out of the data directory, start and unlock (the transactions rebuild by themselves), then import the labels export. |
+| **To rebuild the history** | — | Export your labels if you can, stop the app, move `history.db` and any `history.db-…` file next to it out of the data directory, start and unlock (the transactions rebuild by themselves), then import the labels export once the app is live. |
 
 <details>
 <summary><b>What the pill's reason can say</b></summary>

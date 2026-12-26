@@ -418,13 +418,30 @@ fn stored_rows_tag_their_txs_and_sweeps_are_found_by_spend() {
     assert_eq!(ix.channel_at(&id(1), 0).unwrap().peer, peer(0xa1));
     assert_eq!(ix.channel_at(&id(1), 1), None);
     assert!(ix.close(&id(2)).is_some() && ix.open(&id(2)).is_none());
-    // The lookups use the txid index, not a table scan.
-    let plan: String = conn
-        .query_row(
-            "EXPLAIN QUERY PLAN SELECT role FROM ln_channel_txs WHERE txid = ?1",
-            [id(1)],
-            |r| r.get(3),
-        )
-        .unwrap();
-    assert!(plan.contains("idx_ln_channel_txs_txid"), "{plan}");
+    let close_tag = ix.close(&id(2)).unwrap();
+    assert_eq!(
+        (
+            close_tag.role,
+            close_tag.channel_point.as_str(),
+            close_tag.capacity
+        ),
+        (Role::Close, format!("{}:0", id(1)).as_str(), 1_000)
+    );
+    assert_eq!(
+        (sweep.role, sweep.channel_point, sweep.capacity),
+        (Role::Sweep, close_tag.channel_point, close_tag.capacity),
+        "the lookup and the in-memory index agree on the channel a sweep spends"
+    );
+    // The lookups use the txid index, not a table scan: the tx's own row and the close of a
+    // sweep (Activity asks both per listed row).
+    for sql in [
+        "SELECT role FROM ln_channel_txs WHERE txid = ?1",
+        "SELECT channel_point, peer_pubkey, capacity FROM ln_channel_txs \
+          WHERE txid = ?1 AND role = 'close' ORDER BY channel_point LIMIT 1",
+    ] {
+        let plan: String = conn
+            .query_row(&format!("EXPLAIN QUERY PLAN {sql}"), [id(1)], |r| r.get(3))
+            .unwrap();
+        assert!(plan.contains("idx_ln_channel_txs_txid"), "{sql}: {plan}");
+    }
 }

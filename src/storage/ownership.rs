@@ -3,10 +3,12 @@
 //! The DB knows a wallet only by its stable id ([`crate::wallet::config::Wallet::id`]); the config decides
 //! which wallets exist. This module bridges the two:
 //! - [`forgotten_ids`] — which wallets a config edit removes (editing a descriptor = remove + add);
-//! - [`reconcile`] — run whenever the DB is opened with a config (unlock, setup): forgets any
-//!   wallet the DB still knows but the config no longer has (self-healing, e.g. after a crash
-//!   between purge and vault save) — and gives single-path wallets the chain the config says
-//!   ([`align_chains`], D49).
+//! - [`reconcile`] — run whenever the DB is opened with a config (unlock, setup): forgets the
+//!   recorded wallets the config no longer has **and the pending removal mark names** (a
+//!   confirmed removal whose purge was interrupted, D21/D44) — gives single-path wallets the
+//!   chain the config says ([`align_chains`], D49) — and drops next-spend results left without
+//!   their spend. An unlisted wallet no mark explains is refused before this runs, by
+//!   [`crate::storage::access::check_listed`].
 
 use crate::storage::store;
 use crate::wallet::config::Config;
@@ -28,13 +30,17 @@ pub fn forgotten_ids(old: &Config, new: &Config) -> Result<Vec<String>, Box<dyn 
 }
 
 /// Bring the DB's ownership in line with `config`, locally (no network): forget every recorded
-/// wallet id the config no longer has, with its history and labels ([`store::forget_wallets`]),
-/// and every next-spend result left without its spend ([`store::purge_next_spends`], D53).
+/// wallet id the config no longer has **and** the pending-removal mark names ([`store::pending_forget`]),
+/// with its history and labels ([`store::forget_wallets`]); align the chains ([`align_chains`]);
+/// and drop every next-spend result left without its spend ([`store::purge_next_spends`], D53).
+/// A recorded wallet the config lacks but the mark does not name is left alone (the unlock
+/// refuses it before this runs, [`crate::storage::access::check_listed`]).
 pub fn reconcile(conn: &mut Connection, config: &Config) -> Result<(), Box<dyn Error>> {
     let keep: HashSet<String> = config.wallet_ids()?.into_iter().collect();
+    let pending = store::pending_forget(conn)?;
     let stale: Vec<String> = store::recorded_wallet_ids(conn)?
         .into_iter()
-        .filter(|id| !keep.contains(id))
+        .filter(|id| !keep.contains(id) && pending.contains(id))
         .collect();
     if !stale.is_empty() {
         store::forget_wallets(conn, &stale, &crate::labels::store::config_xpubs(config))?;

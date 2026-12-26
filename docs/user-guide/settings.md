@@ -104,6 +104,7 @@ The app knows each wallet by its **descriptor**, not its name or place:
 | **Rename or reorder** | Always safe; coins stay with their wallet. |
 | **Set its origin or source** | Always safe; the coin privacy notes follow. |
 | **Add a wallet** (or raise the gap limit) | Nothing to do: after the save the app catches up and builds the new history. |
+| **Lower the gap limit** | Addresses the app has found stay watched; only unused addresses past the new window are left out. |
 | **Remove a wallet** | Deletes its stored history **and its labels** from this device (below). |
 | **Change a descriptor** | Counts as removing the old wallet and adding a new one. |
 
@@ -368,7 +369,8 @@ To revoke this app's access on the node itself, delete its macaroon's root key t
 | **Busy — another passphrase check is running. Try again in a moment.** | Wait a moment and retry. |
 
 Old backups of `vault.age` still open with the **old** passphrase: see
-[Backup and restore](maintenance.md#backup-and-restore).
+[Backup and restore](maintenance.md#backup-and-restore). Put one back only together with the
+`history.db` of the same backup.
 
 </details>
 
@@ -408,9 +410,13 @@ labels…** and choose the file; the app shows **what would change** before anyt
 - **new** — labels for things that have none yet;
 - **replace a label you have** — listed *old → new*;
 - **ignored — not in your wallets** — anything not provably yours (another wallet's, a testnet
-  address, a type this app doesn't use, a malformed reference), and empty labels;
+  address, a type this app doesn't use, a malformed reference), empty labels, and lines with
+  only an origin for an item with nothing stored;
 - **shortened to 255 characters**;
 - sometimes also **origin / spendable changes** and **already the same**.
+
+When the app isn't live yet and something was ignored, the preview also says *Some labels may
+be yours: the app hasn't finished syncing, so import this file again once the app is live.*
 
 **Import N labels** writes them all at once (or nothing, if something fails); **Cancel** drops
 the preview. Each record is checked against your wallets once more when you confirm: if you
@@ -428,9 +434,12 @@ here, or not for your wallets.*
   and only while Live), time, fee and amount, an address's derivation path and the heights it
   was used at.
 - A preview is valid for 10 minutes and once only; locking or saving your settings drops it.
-- A record without a label leaves your label alone (BIP329's rule); its origin still applies and
-  is written back at the next export. Records for inputs or for your wallets' extended keys are
-  kept and written back too, though not shown.
+- A record without a label leaves your label alone (BIP329's rule); on an item you already have,
+  its origin still applies and is written back at the next export. An origin-only record for an
+  item with nothing stored is ignored. Records for inputs or for your wallets' extended keys are
+  kept and written back too, though not shown. When a file has several lines for the same item,
+  they are merged field by field: a later label, origin or spendable value replaces an earlier
+  one, while an omitted field leaves the earlier value.
 - Limits: **10 MB** and **100,000 lines** per file. A line that isn't valid BIP329 JSON stops
   the import with its number (*line 12: not valid JSON*); nothing is imported.
 - An encrypted file set to more decryption work than an `age -p` file (2¹⁸) is refused —
