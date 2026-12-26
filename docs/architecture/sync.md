@@ -62,6 +62,8 @@ sequenceDiagram
   participant L as LiveState + watch
   participant H as GET /api/events
   participant P as Page, app.js
+  E->>N: server.version("", "1.4")
+  N-->>E: server version, protocol 1.4
   Note over N,P: Catch-up — at open, after a reconnect, after an overflow, as a rescan
   E->>N: blockchain.headers.subscribe
   N-->>E: tip
@@ -99,7 +101,12 @@ published (D30): `Walking { checked: 0 }`, then the running count of addresses s
 each window of the walk or the gap-window extension, then `Processing { done, total }` per
 chunk; leaving `CatchingUp` clears it.
 
-1. `subscribe_headers` → the tip.
+1. `server.version("", "1.4")` — the first message of every connection, sent once (at open or
+   after a reconnect; a catch-up after an overflow or a rescan reuses the connection). Protocol
+   1.6 (ElectrumX 1.19 and later) refuses a client that sends anything else, and a second
+   `server.version`; the empty client name leaves no app name or version in the server's log,
+   and protocol 1.4 keeps the `blockchain.scripthash.*` methods the client uses (1.7 replaces
+   them). Then `subscribe_headers` → the tip.
 2. For each wallet and chain: the shared gap walk (`gap_walk::walk`) with the **subscribe
    probe** — one batched `blockchain.scripthash.subscribe` per window of 100 addresses, which
    both subscribes and returns each status (`null` = unused). Every probed address is now

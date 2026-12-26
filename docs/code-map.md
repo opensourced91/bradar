@@ -84,9 +84,9 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 
 ## `src/chain/` — your node, and the store as a mirror of it
 
-- `provider.rs` — `ElectrumClient` (`connect`, `call_batch`, `map_replies`, `wait_notification`,
-  `histories`), `ReplyBudget`, `status_of`, `truncate_remote_error`, `MAX_REMOTE_ERROR_BYTES`,
-  `BATCH_CHUNK`, `WALK_WINDOW`.
+- `provider.rs` — `ElectrumClient` (`connect`, `identify`, `call_batch`, `map_replies`,
+  `wait_notification`, `histories`), `ReplyBudget`, `status_of`, `truncate_remote_error`,
+  `MAX_REMOTE_ERROR_BYTES`, `BATCH_CHUNK`, `WALK_WINDOW`.
 - `socks5.rs` — `connect_proxy`, `connect_resolved` (the resolved-address loopback filter),
   `DeadlineStream`, `handshake`.
 - `gap_walk.rs` — `walk`, `AddressUse`, `Found`.

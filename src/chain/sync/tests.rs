@@ -51,6 +51,7 @@ fn apply_histories_rejects_outputs_above_inputs_without_committing() {
     let invalid = chain.spend(&[parent], &[(&address, 6_000)], 151);
     let node = FakeElectrum::start(chain).unwrap();
     let mut client = ElectrumClient::connect(&node.proxy(), fake::FAKE_ONION, 50001).unwrap();
+    client.identify().unwrap();
     let path = TempPath::db("sync_negative_fee");
     let mut conn = store::open(&path, &crate::storage::db_key::DbKey::test()).unwrap();
     store::record_addresses(
@@ -359,6 +360,7 @@ fn fetch_txs_charges_every_pipelined_chunk_to_the_same_budget() {
     }
     let node = FakeElectrum::start(chain).unwrap();
     let mut client = ElectrumClient::connect(&node.proxy(), fake::FAKE_ONION, 50001).unwrap();
+    client.identify().unwrap();
     let err = fetch_txs(
         &mut client,
         &ids,
@@ -449,6 +451,7 @@ fn ten_thousand_distinct_and_shared_parent_inputs_resolve_in_batches() {
         }],
     };
     let mut client = ElectrumClient::connect(&node.proxy(), ONION, 50001).unwrap();
+    client.identify().unwrap();
     let mut budget = ReplyBudget::batch();
     let todo: Vec<&Transaction> = vec![&distinct, &shared];
     let resolved =
