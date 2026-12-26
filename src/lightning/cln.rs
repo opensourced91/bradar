@@ -505,6 +505,7 @@ impl LightningNode for Cln {
             absence_is_canceled: false,
             absence_marks_deleted: true,
             grouped_payments: true,
+            invoice_page_max: history::CLN_INVOICE_PAGE_MAX,
         }
     }
 

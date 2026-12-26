@@ -76,6 +76,7 @@ impl LightningNode for Arc<MemoryNode> {
             absence_is_canceled: true,
             absence_marks_deleted: false,
             grouped_payments: false,
+            invoice_page_max: history::PAGE_MAX,
         }
     }
 
