@@ -55,7 +55,9 @@
 //! forward catch-up ends with the newest groups.
 //!
 //! **Bounded.** ≤ [`PAGE_MAX`] entries a page (halved, down to [`PAGE_MIN`], while an answer is
-//! larger than the 2 MiB cap), ≤ [`MAX_ROWS`] stored per kind (older ones are then not fetched
+//! larger than the 2 MiB cap; Core Lightning's invoice pages start at
+//! [`CLN_INVOICE_PAGE_MAX`] because it decodes each new invoice one request at a time),
+//! ≤ [`MAX_ROWS`] stored per kind (older ones are then not fetched
 //! and the oldest are dropped as new ones come), one canceled-top invoice page of at most
 //! [`CANCELED_TOP_PAGE`] entries a round, and a memo ≤ [`MAX_MEMO_BYTES`]. Core Lightning adds
 //! `store::CLN_PARTS_PER_GROUP` live parts per open group and `store::CLN_MAX_PART_ROWS` part
@@ -76,6 +78,11 @@ use std::sync::{Arc, Mutex};
 
 /// Most entries asked for in one page (a chosen cap; LND accepts more).
 pub const PAGE_MAX: u32 = 500;
+/// Most invoices asked for in one page on Core Lightning: it decodes each new invoice with
+/// its own request, so smaller pages bound what a Lock loses to the current page (≤ 49
+/// decodes instead of ≤ 499) while [`CATCH_UP_PAGES`] pages a round still cover 250 new
+/// invoices. LND's invoice pages and all payment pages keep [`PAGE_MAX`].
+pub const CLN_INVOICE_PAGE_MAX: u32 = 50;
 /// Smallest page the sync shrinks to when answers are too large.
 pub const PAGE_MIN: u32 = 25;
 /// Invoices read by the canceled-top reconciliation in one round. Deleted indexes do not occupy
@@ -180,6 +187,10 @@ pub struct HistoryMode {
     /// with a persisted `ln_cln_payments_seen` cursor (D62 choice 5). LND's one-row-per-payment
     /// path is unchanged when false.
     pub grouped_payments: bool,
+    /// Largest invoice page the sync starts with (before it is halved for an oversized answer):
+    /// [`PAGE_MAX`] for LND, [`CLN_INVOICE_PAGE_MAX`] for Core Lightning, which decodes every
+    /// new invoice one request at a time.
+    pub invoice_page_max: u32,
 }
 
 /// Where a payment is.
@@ -742,6 +753,9 @@ async fn sync_kind<N: LightningNode>(
         return sync_grouped_payments(node, db, pubkey, state).await;
     }
     let slot = kind.slot();
+    if kind == Kind::Invoices {
+        state.page_size[slot] = state.page_size[slot].min(mode.invoice_page_max.max(PAGE_MIN));
+    }
     let key = pubkey.to_string();
     let progress = {
         let key = key.clone();
