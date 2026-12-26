@@ -212,7 +212,7 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
   `03-labels.js`, `04-audit-fixes.js`, `05-privacy-findings.js`, `06-coin-privacy.js`,
   `07-privacy-tab.js`, `08-coin-history.js`, `09-fingerprint.js`, `10-lightning.js`,
   `11-settings-lightning.js`, `12-node-wallet.js`, `13-lightning-privacy.js`, `14-url-rule.js`,
-  `15-long-lists.js`.
+  `15-long-lists.js`, `16-money-saves-live.js`.
 - `tests/vectors/` — `multisig_core.json`, `history_v9_sqlcipher.db`, `vault_age_0_12.age`,
   `labels_age_0_12.age` (public test data).
 - `tools/gates.sh` — every Definition-of-Done gate, one line each (`--shots` for screenshots).
