@@ -195,6 +195,15 @@
     check(ab.includes('<span class="tag pend">In flight</span>') && !ab.includes("fee 0 sats"), "in flight: an amber tag, no fee yet");
     check(ab.includes("1 failed Lightning payment · ") && ab.includes("data-ln-failed") && !ab.includes("Failed payment"), "failed: counted, hidden");
     check(!/class="[^"]*\bbad\b/.test(ab), "no error red in the list");
+    // An unknown amount is blank, never 0; a real zero still shows 0.
+    const lnAmountCell = (status, amount_msat) => {
+      const html = BT.lnTxRowHTML({ kind: "sent", status, amount_msat, fee_msat: 0, destination: null, time: 1700000000 });
+      const m = /<span class="ln-amt">([\s\S]*?)<\/span>\s*<\/span>/.exec(html);
+      return m ? m[1] : "";
+    };
+    check(!/\d/.test(lnAmountCell("in_flight", null)) && !/\d/.test(lnAmountCell("failed", null)),
+      "an unknown amount is blank, never 0");
+    check(/\b0\b/.test(lnAmountCell("in_flight", 0)), "a known zero still shows 0");
     $("unit-sats").click(); await settle();
     ab = $("tx-list").innerHTML;
     check(ab.includes("+100,000<") && ab.includes("−120,500.250<") && ab.includes("fee 15.410 sats"), "…and in sats");

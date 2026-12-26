@@ -24,7 +24,7 @@ fn ln(time: i64, payment: bool, index: u64) -> Movement {
     Movement {
         kind: if payment { "sent" } else { "received" },
         status: if payment { "succeeded" } else { "settled" },
-        amount_msat: 1_000,
+        amount_msat: Some(1_000),
         fee_msat: None,
         time,
         memo: None,

@@ -18,7 +18,11 @@
 //! catch-up a succeeded group compacts once a fetched page holds an entry created strictly after
 //! its earliest completion (D62's 2026-12-22 amendment); otherwise compaction waits for the end
 //! of the node's list. Grouping and compaction recompute only touched heads; LND rows keep
-//! `groupid` NULL and never use parts.
+//! `groupid` NULL and never use parts. A head's amount is the checked sum of the complete parts
+//! once any part succeeded; while none has, it is the checked sum of the pending parts (retried
+//! failures add nothing). A group with no pending part (all failed, waiting for its seal or
+//! sealed failed) has no known amount: the list sends `amount_msat: null`, never 0, while a
+//! pending part of 0 msat remains a known zero.
 //!
 //! **One node at a time.** Rows are keyed `(node_pubkey, index)` and the `meta` key
 //! [`NODE_KEY`] names the node they belong to — the pubkey the sync last saw. A sync
@@ -518,7 +522,8 @@ fn has_pending_part(
 
 /// Recompute one touched head from all its stored parts: earliest `created`, succeeded if any
 /// part is complete (else provisional in flight, including an all-failed group until sealed),
-/// checked amount and fee sums over complete parts, earliest complete settle time and the
+/// checked amount and fee sums over complete parts, or the checked pending-part amount while no
+/// part is complete (retried failures add nothing), earliest complete settle time and the
 /// destination of the earliest complete part that names one (D62 choice 5).
 fn recompute_head(
     conn: &Connection,
@@ -547,12 +552,15 @@ fn recompute_head(
         .collect::<Result<_, _>>()?
     };
     let mut complete = false;
-    let (mut amount, mut fee) = (0u64, 0u64);
+    let (mut amount, mut fee, mut pending) = (0u64, 0u64, 0u64);
     let mut created = head.created;
     let mut settled: Option<i64> = None;
     let mut best_dest: Option<(i64, u64, String)> = None;
     for p in &parts {
         created = created.min(p.created);
+        if p.status == "in_flight" {
+            add_msat(&mut pending, p.amount_msat)?;
+        }
         if p.status != "succeeded" {
             continue;
         }
@@ -570,6 +578,9 @@ fn recompute_head(
         }
     }
     let status = if complete { "succeeded" } else { "in_flight" };
+    if !complete {
+        amount = pending; // what is locked now; the fee is only known at the end
+    }
     let destination = best_dest.map(|(_, _, d)| d);
     conn.execute(
         "UPDATE ln_payments SET status = ?3, amount_msat = ?4, fee_msat = ?5, created = ?6, \
@@ -1407,8 +1418,10 @@ pub struct Movement {
     /// `succeeded`, `in_flight` or `failed` (payments); `settled` (received); `deleted_unknown`
     /// (a deleted invoice).
     pub status: &'static str,
-    /// What the payee got (sent, to yourself) or what came in (received), in msat.
-    pub amount_msat: u64,
+    /// What the payee got (sent, to yourself) or what came in (received), in msat; `None` when
+    /// the node gives no amount: a Core Lightning failed group, or an all-failed group waiting
+    /// for its seal with no pending part. A known zero is `Some(0)`.
+    pub amount_msat: Option<u64>,
     /// Sent and to yourself: the routing fee paid, in msat.
     pub fee_msat: Option<u64>,
     /// When it was made (payments) or settled (received), unix seconds.
@@ -1448,6 +1461,15 @@ pub struct Page {
 const IS_SELF: &str = "EXISTS (SELECT 1 FROM ln_invoices s \
      WHERE s.node_pubkey = p.node_pubkey AND s.payment_hash = p.payment_hash)";
 
+/// Whether payment `p`'s stored `amount_msat` is a real amount rather than the placeholder
+/// zero: LND always gives one; Core Lightning's head sums complete parts when succeeded, or
+/// pending parts while one is in flight, and has no amount when no pending part exists (an
+/// all-failed group waiting for its seal or a failed head).
+const AMOUNT_KNOWN: &str = "(p.groupid IS NULL OR p.status = 'succeeded' OR EXISTS (\
+     SELECT 1 FROM ln_payment_parts x WHERE x.node_pubkey = p.node_pubkey \
+       AND x.payment_hash = p.payment_hash AND x.groupid = p.groupid \
+       AND x.status = 'in_flight'))";
+
 /// A candidate row with its sort key.
 struct Candidate {
     key: (i64, bool, u64),
@@ -1470,7 +1492,7 @@ fn payments_sql(filter: Filter) -> String {
     format!(
         "SELECT p.idx, p.amount_msat, p.fee_msat, p.status, p.created, p.destination, {IS_SELF},
                 (SELECT s.memo FROM ln_invoices s WHERE s.node_pubkey = p.node_pubkey
-                    AND s.payment_hash = p.payment_hash ORDER BY s.idx LIMIT 1)
+                    AND s.payment_hash = p.payment_hash ORDER BY s.idx LIMIT 1), {AMOUNT_KNOWN}
            FROM ln_payments p
           WHERE p.node_pubkey = ?1 AND p.status != 'not_stored' AND (p.created, p.idx) < (?2, ?3)
             AND (?4 OR p.status != 'failed') AND {}
@@ -1499,12 +1521,14 @@ fn payment_candidates(
         let time: i64 = r.get(4)?;
         let is_self: bool = r.get(6)?;
         let status: String = r.get(3)?;
+        let known: bool = r.get(8)?;
+        let amount: u64 = r.get(1)?;
         Ok(Candidate {
             key: (time, true, index),
             row: Movement {
                 kind: if is_self { "self" } else { "sent" },
                 status: status_str(&status),
-                amount_msat: r.get(1)?,
+                amount_msat: known.then_some(amount),
                 fee_msat: Some(r.get(2)?),
                 time,
                 memo: if is_self { r.get(7)? } else { None },
@@ -1573,7 +1597,7 @@ fn invoice_candidates(
                     "received"
                 },
                 status: row_status,
-                amount_msat: r.get(1)?,
+                amount_msat: Some(r.get(1)?),
                 fee_msat: None,
                 time,
                 memo: r.get(3)?,

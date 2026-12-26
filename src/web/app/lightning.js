@@ -80,8 +80,10 @@
   const lnDir = r => r.status === "failed" ? "failed" : r.status === "deleted_unknown" ? "note"
     : r.kind === "received" ? "in" : r.kind === "self" ? "self" : "out";
   // The amount as HTML in the current unit (pure): green "+" received, "−" sent (never red), no
-  // sign to yourself or for a failed payment; masked when hidden.
-  const lnAmt = (msat, dir) => msatAmt(msat, dir === "in" ? "+" : dir === "out" ? MINUS : "");
+  // sign to yourself or for a failed payment; masked when hidden. A null amount is unknown and
+  // blank, never 0; a known 0 still shows 0.
+  const lnAmt = (msat, dir) => known(msat)
+    ? msatAmt(msat, dir === "in" ? "+" : dir === "out" ? MINUS : "") : "";
   const LN_KINDS = { sent: "Sent", received: "Received", self: "To yourself" };
   const lnKindText = r => r.status === "failed" ? "Failed payment"
     : r.status === "deleted_unknown" ? "Deleted on the node · final state unknown"

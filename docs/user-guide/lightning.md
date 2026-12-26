@@ -105,7 +105,10 @@ several parts is one row with the summed amount and fee:
   you gave it), or **Keysend** when someone paid without an invoice.
 - **Sent** (`−`) — a payment you made: the amount the payee got, the **fee** you paid for the
   route under it, and the node it went to — your channel peer's name when it is one, else its
-  shortened key. A payment still on its way says **In flight** until it succeeds or fails.
+  shortened key. A payment still on its way says **In flight** until it succeeds or fails. With
+  Core Lightning, a payment in flight shows the sum of its pending parts, without failed
+  attempts; when the node gives no amount (a failed payment, or an all-failed one not yet known
+  to be final), the amount is left blank, not 0.
 - **To yourself** — a payment from your node to one of your own invoices (for example to move
   funds between your channels): one row, with your invoice's memo; only the fee is a cost.
 - **Amounts follow the BTC / sats switch**, like every amount in Activity (the Lightning tab

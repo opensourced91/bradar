@@ -353,10 +353,14 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
 
 - A head holds the earliest `created`, the group status (succeeded if any part is complete, else
   in flight — including an all-failed group until it is proven final), checked `amount_msat` and
-  fee sums over **complete** parts only, the earliest complete `settled` and the destination of
-  the earliest complete part that names one. Each committed batch recomputes only its touched
-  heads. `groupid` is CLN's full unsigned 64-bit id stored as decimal text (so it is exact);
-  LND rows keep `groupid` NULL, `compacted` 0 and `sealed_upto` NULL.
+  fee sums over **complete** parts once any part succeeded, or `amount_msat` as the checked sum
+  of the **pending** parts while none has (retried failures add nothing; the fee stays 0 until a
+  complete part), the earliest complete `settled` and the destination of the earliest complete
+  part that names one. A group with no pending part (an all-failed group waiting for its seal or
+  a failed head) has no known amount: the feed sends `amount_msat: null` and the page leaves the
+  amount blank, never 0; a pending part of 0 msat stays a known 0. Each committed batch recomputes
+  only its touched heads. `groupid` is CLN's full unsigned 64-bit id stored as decimal text (so
+  it is exact); LND rows keep `groupid` NULL, `compacted` 0 and `sealed_upto` NULL.
 - An open group keeps at most one failed part: later failed attempts are not stored and add no
   amount or fee; a stored in-flight part that later turns failed while another failed part is
   kept has its row deleted (never left pending, so the group can seal). `idx_ln_payments_hash`
@@ -465,6 +469,11 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
 | `self` (to yourself) | `ln_payments` | one of your invoices has its hash — one row, your invoice's memo, its fee |
 | `received` | `ln_invoices` | `settled`, and no non-failed (or `not_stored`) payment of yours has its hash |
 | `invoice` | `ln_invoices` | `deleted_unknown`, `Filter::All` only: at its created time, the amount it asked, status `deleted_unknown` |
+
+A payment row's `amount_msat` is `null` when the node gives no amount rather than a real 0: a
+Core Lightning group with no pending part (all failed, waiting for its seal or sealed). LND rows
+keep the node's amount (failed and in-flight included), and a pending Core Lightning part of
+0 msat stays a known 0. The page leaves a `null` amount blank.
 
 Newest first by `(time, kind, idx)` — a payment's time is `created`, an invoice's `settled` (a
 deleted invoice's `created`); at the same second a payment comes first. Each table is walked
