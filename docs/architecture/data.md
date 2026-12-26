@@ -167,11 +167,12 @@ sequenceDiagram
     alt schema below v8, or newer than this app
       H-->>P: 409 with what to do — history.db unchanged
     else v8 (up to v16)
-      A->>S: open read-write, run any pending migration (v8 → v9 → v10 → v11 → v12 → v13 → v14 → v15 → v16)
+      A->>S: read-only (hot-journal fallback): recorded wallets, pending mark, Lightning row presence (tables present at this schema)
       H->>H: check_listed — recorded wallets or Lightning rows the config doesn't list, with no pending-removal mark explaining them?
       alt unlisted history no mark explains
         H-->>P: 428 AccessError::Unlisted with what to do — history.db unchanged
       else
+        A->>S: open read-write, run any pending migration (v8 → v9 → v10 → v11 → v12 → v13 → v14 → v15 → v16)
         H->>H: reconcile the marked removals, clear the mark, open the session, start the live engine
         H-->>P: 200 + session cookie
       end
@@ -186,17 +187,18 @@ sequenceDiagram
 
 #### Which data opens (D38)
 
-Unlock (`access::open`, then `access::check_listed`) and Setup (`access::create`) open only what
-this version can use as it is; everything else is answered with **409** (or **428** for an
-unlisted history, `AccessError::Unlisted`) and a message saying what to do, and the files are
-only **read** — byte-identical afterwards (tested: SHA-256, size, mode and mtime of every file in
-the data dir).
+Unlock (`access::open`, which runs `access::check_listed` through a read-only connection before
+any migration) and Setup (`access::create`) open only what this version can use as it is;
+everything else is answered with **409** (or **428** for an unlisted history,
+`AccessError::Unlisted`) and a message saying what to do, and the files are only **read** —
+byte-identical afterwards (tested: SHA-256, size, mode and mtime of every file in the data dir,
+and a schema-15 history refused for an unlisted wallet stays at 15 and byte-identical).
 
 | Found | Answer |
 |---|---|
 | A current vault (format 2, flag off) whose descriptors have mainnet extended keys and whose config passes the onion/proxy rules, over a `history.db` at schema **8** (`store::BASELINE_VERSION`) up to the latest | Opens; any pending migration runs |
 | A current vault and **no** `history.db` | Opens; a new DB is created through every migration |
-| The vault's config doesn't list recorded wallets or stored Lightning rows, and no pending-removal mark (`meta.pending_forget`) explains them | 428 `AccessError::Unlisted` from `access::check_listed`: what is there, that nothing changed, and to put back the newer `vault.age` or follow the guide's Backup and restore steps |
+| The vault's config doesn't list recorded wallets or stored Lightning rows, and no pending-removal mark (`meta.pending_forget`) explains them | 428 `AccessError::Unlisted` from `access::check_listed`, checked read-only before any migration: what is there, that nothing changed, the three causes (older vault, older history, a removal begun under an earlier version) and the guide's Backup and restore steps |
 | `vault.age` in the old format (`vault::OldFormat`) | 409 `OLD_VAULT_MSG`: move `vault.age` and `history.db` aside, set up again |
 | A stored descriptor with a non-mainnet extended key | 409: move both aside, set up again with mainnet descriptors |
 | A stored config that breaks D29 | 409: move both aside, set up again with an onion host, an Electrum port from 1 to 65535 and a local proxy |
@@ -328,7 +330,8 @@ erDiagram
 **Migrations** are an append-only array `MIGRATIONS` in `storage/store/migrations.rs`: entry *i* upgrades version
 *i* → *i+1*; `migrate()` runs every entry above the DB's `PRAGMA user_version`, each in its own
 transaction together with its version bump. Never edit a shipped entry — add a new one.
-Migrations run at open, *before* `check_listed` and `reconcile`. **Baseline (D38):** an *existing* DB opens only at
+Migrations run at open, after `check_listed` (which reads the file through a read-only
+connection before any migration) and before `reconcile`. **Baseline (D38):** an *existing* DB opens only at
 `BASELINE_VERSION` = **8** or later — older and newer ones are refused untouched
 ([Which data opens](#which-data-opens-d38)) — so an existing DB runs at most the v9 to v16 steps (the
 previous version's v8 → v9 → v10 → v11 → v12 → v13 → v14 → v15 → v16), and the earlier steps only ever run in full, on a new DB. Before 1.0 they are squashed into one baseline schema
@@ -402,25 +405,27 @@ an extra filter. It is kept by:
    mark, written only when it changes, and if it can't be written the save is refused) → save
    the vault atomically → purge the marked wallets still absent from the config (and
    `lightning::store::forget` when no node remains) → clear the mark once both purges succeeded.
-   A failed vault write (or a crash before it) restores the earlier mark and deletes nothing —
-   no label is lost. A purge
-   that fails, or a crash between the vault write and the mark clear, leaves the mark and the
-   new vault over the remaining rows, which step 4 finishes at the next unlock (only what the
-   mark names).
+   A failed vault write puts the earlier mark back and deletes nothing — no label is lost. A
+   crash leaves the new mark: beside the old vault the next unlock keeps everything and clears
+   it; beside the new vault a purge that fails, or a crash before the mark clear, leaves the
+   mark over the remaining rows, which step 4 finishes at the next unlock (only what the mark
+   names).
 4. **Finish marked removals, refuse any other unlisted history at unlock**
    (`access::check_listed`, `ownership::reconcile`, `lightning::store::reconcile`; the reconciles
-   also run at setup, where a fresh DB has nothing to refuse): before any reconcile,
-   `check_listed` compares the recorded wallet ids and stored Lightning rows with the decrypted
-   config and the `pending_forget` mark. Any the config lacks and the mark doesn't name — an
-   older `vault.age` beside a newer `history.db`, or a removal begun under an earlier version,
-   which has no mark — is refused unchanged (**428** `AccessError::Unlisted`: what is there,
-   that nothing changed, and to put the newer vault back or follow the guide's Backup and restore
-   steps). Then `ownership::reconcile` forgets only recorded ids the config lacks and the mark
-   names, aligns the chains (step 5) and drops orphan next-spend rows; `lightning::store::reconcile`
-   deletes the Lightning history only when no node is configured and the mark names `lightning`.
-   Both successes clear the mark. A reconcile failure is logged (`history: ownership check failed
-   …`) but doesn't block unlocking, keeps the mark, and retries at the next unlock, so the config
-   can still be fixed.
+   also run at setup, where a fresh DB has nothing to refuse): before any migration or
+   reconcile, `access::open` calls `check_listed`, which reads the recorded wallet ids, the
+   `pending_forget` mark and whether Lightning rows exist through a read-only connection (with
+   the hot-journal fallback; missing later tables are skipped). Any recorded wallet or stored
+   Lightning rows the config lacks and the mark doesn't name — an older `vault.age` beside a
+   newer `history.db`, this vault beside an older `history.db`, or a removal begun under an
+   earlier version, which has no mark — is refused unchanged (**428** `AccessError::Unlisted`:
+   what is there, that nothing changed, the three causes and the guide's Backup and restore
+   steps, including removing the wallet or node again in Settings). Then `ownership::reconcile`
+   forgets only recorded ids the config lacks and the mark names, aligns the chains (step 5) and
+   drops orphan next-spend rows; `lightning::store::reconcile` deletes the Lightning history
+   only when no node is configured and the mark names `lightning`. Both successes clear the
+   mark. A reconcile failure is logged (`history: ownership check failed …`) but doesn't block
+   unlocking, keeps the mark, and retries at the next unlock, so the config can still be fixed.
 5. **A wallet's chain follows its marker** (D49, `ownership::align_chains`): a single-path
    wallet's addresses all sit on its one chain, numbered by `Wallet::chains` (its `chain`
    marker, absent = 0). When a save changes the marker — the node's change wallet marked

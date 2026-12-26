@@ -197,6 +197,86 @@ async fn activity_resets_the_timer_and_gets_do_not() {
     assert_eq!(*locked(&state.last_activity), old);
 }
 
+// A failed ownership reconcile keeps the removal mark for the next unlock; the retry finishes
+// the purge and clears it.
+#[test]
+fn a_failed_wallet_reconcile_keeps_the_mark_for_the_next_unlock() {
+    let path = TempPath::db("main_failed_reconcile_mark");
+    let mut db = storage::store::open(&path, &storage::db_key::DbKey::test()).unwrap();
+    let mut cfg = demo_config("127.0.0.1:9".into());
+    cfg.wallets.truncate(1);
+    storage::store::record_addresses(
+        &mut db,
+        &[storage::store::OwnedAddress {
+            address: "d1".into(),
+            wallet_id: "dropped1".into(),
+            chain: 0,
+            index: 0,
+        }],
+    )
+    .unwrap();
+    storage::store::set_pending_forget(
+        &db,
+        &std::collections::BTreeSet::from(["dropped1".to_string()]),
+    )
+    .unwrap();
+    db.execute_batch(
+        "CREATE TEMP TRIGGER no_purge BEFORE DELETE ON addresses \
+         BEGIN SELECT RAISE(ABORT, 'forced'); END;",
+    )
+    .unwrap();
+    reconcile_ownership(&mut db, &cfg);
+    assert!(
+        storage::store::pending_forget(&db)
+            .unwrap()
+            .contains("dropped1"),
+        "a failed reconcile must keep the mark"
+    );
+    db.execute_batch("DROP TRIGGER no_purge").unwrap();
+    reconcile_ownership(&mut db, &cfg);
+    assert!(storage::store::recorded_wallet_ids(&db).unwrap().is_empty());
+    assert!(storage::store::pending_forget(&db).unwrap().is_empty());
+}
+
+// A failed Lightning reconcile keeps its mark for the next unlock; the retry deletes the rows
+// and clears it.
+#[test]
+fn a_failed_lightning_reconcile_keeps_the_mark_for_the_next_unlock() {
+    let path = TempPath::db("main_failed_ln_reconcile_mark");
+    let mut db = storage::store::open(&path, &storage::db_key::DbKey::test()).unwrap();
+    let cfg = demo_config("127.0.0.1:9".into());
+    db.execute(
+        "INSERT INTO ln_payments (node_pubkey, idx, payment_hash, amount_msat, fee_msat, \
+         status, created) VALUES ('02aa', 1, 'ab', 1000, 0, 'succeeded', 1700000000)",
+        [],
+    )
+    .unwrap();
+    storage::store::set_pending_forget(
+        &db,
+        &std::collections::BTreeSet::from([storage::store::FORGET_LIGHTNING.to_string()]),
+    )
+    .unwrap();
+    db.execute_batch(
+        "CREATE TEMP TRIGGER no_ln_purge BEFORE DELETE ON ln_payments \
+         BEGIN SELECT RAISE(ABORT, 'forced'); END;",
+    )
+    .unwrap();
+    reconcile_ownership(&mut db, &cfg);
+    assert!(
+        storage::store::pending_forget(&db)
+            .unwrap()
+            .contains(storage::store::FORGET_LIGHTNING),
+        "a failed Lightning reconcile must keep the mark"
+    );
+    db.execute_batch("DROP TRIGGER no_ln_purge").unwrap();
+    reconcile_ownership(&mut db, &cfg);
+    let left: i64 = db
+        .query_row("SELECT COUNT(*) FROM ln_payments", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+    assert!(storage::store::pending_forget(&db).unwrap().is_empty());
+}
+
 // D49: a wallet recorded as chain 0 before its marker → the unlock reconcile fixes it too
 // (a save whose rewrite failed is finished there); aligned, nothing changes.
 #[test]

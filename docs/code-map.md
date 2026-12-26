@@ -50,7 +50,8 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 
 - `store.rs` — the SQLCipher history DB: `open`, `insert_tx_atomic`, `apply_changes`,
   `current_utxos`, `spent_outputs` (`SPENT_OUTPUTS_MAX`), `forget_wallets`, `pending_forget`,
-  `set_pending_forget`, `FORGET_LIGHTNING`, `BASELINE_VERSION`.
+  `set_pending_forget`, `FORGET_LIGHTNING`, `listing_at`, `listing_in`, `Listing`,
+  `BASELINE_VERSION`.
 - `store/migrations.rs` — `MIGRATIONS`, the schema, in order.
 - `vault.rs` — `VaultContents`, `save`, `load`, `encrypt_with_work_factor`, `VAULT_WORK_FACTOR`,
   `MAX_VAULT_BYTES`.

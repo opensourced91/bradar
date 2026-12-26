@@ -1111,3 +1111,62 @@ fn apply_changes_is_all_or_nothing() {
     assert_eq!(address_statuses(&conn).unwrap()["bc1qa"], None);
     drop(conn);
 }
+
+// A history at schema 15 (older than this app) with an unlisted wallet is refused before any
+// migration: `user_version` stays 15 and the file is byte-identical. With the wallet listed it
+// opens and migrates to the latest schema.
+#[test]
+fn the_refusal_leaves_an_older_schema_unchanged() {
+    use crate::storage::{access, paths::Paths, vault};
+    use crate::testing::fake_electrum as fake;
+    use crate::wallet::config::{Config, Wallet};
+
+    fn schema_15_db(paths: &Paths, key: &DbKey, wallet_id: &str) {
+        let conn = connect(&paths.db).unwrap();
+        apply_raw_key(&conn, None, key).unwrap();
+        for (i, sql) in MIGRATIONS.iter().enumerate().take(15) {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", i as i64 + 1)
+                .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO addresses (address, wallet_id, chain, addr_index) \
+             VALUES ('x', ?1, 0, 0)",
+            [wallet_id],
+        )
+        .unwrap();
+    }
+
+    let pass = "correct horse battery";
+    let cfg = Config::for_tests(vec![Wallet::new("A", fake::taproot_descriptor())]);
+    let key = DbKey::test();
+    let dir = crate::util::TempPath::dir("refused_old_schema");
+    let paths = Paths::in_dir(dir.to_path_buf());
+    vault::save(
+        &paths.vault,
+        &vault::VaultContents::new(cfg.clone(), key.clone()),
+        pass,
+    )
+    .unwrap();
+    schema_15_db(&paths, &key, "aaaaaaaa");
+    let before = std::fs::read(&paths.db).unwrap();
+    let err = access::open(&paths, pass).err().unwrap();
+    assert!(
+        matches!(err, access::AccessError::Unlisted(_)),
+        "expected the unlisted-history refusal, got {err:?}"
+    );
+    assert_eq!(std::fs::read(&paths.db).unwrap(), before);
+
+    let dir = crate::util::TempPath::dir("listed_old_schema");
+    let paths = Paths::in_dir(dir.to_path_buf());
+    vault::save(
+        &paths.vault,
+        &vault::VaultContents::new(cfg.clone(), key.clone()),
+        pass,
+    )
+    .unwrap();
+    let listed = cfg.wallets[0].id().unwrap();
+    schema_15_db(&paths, &key, &listed);
+    let (_, conn) = access::open(&paths, pass).unwrap();
+    assert_eq!(user_version(&conn), latest_version());
+}

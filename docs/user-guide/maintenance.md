@@ -158,15 +158,18 @@ flowchart LR
 ```
 
 > [!WARNING]
-> **Put an older `vault.age` back only together with the `history.db` of the same backup.** Next
-> to a newer `history.db`, unlocking refuses and changes nothing: the history holds wallets (with
-> their labels), or a Lightning history, that the older vault doesn't list. Put the newer
-> `vault.age` back to use everything as it is — nothing was deleted.
+> **Put an older `vault.age` or `history.db` back only from the same backup.** Unlocking refuses
+> and changes nothing when the history holds wallets (with their labels) or a Lightning history
+> that the vault doesn't list: an older `vault.age` beside a newer `history.db`, this vault
+> beside an older `history.db`, or a removal begun under an earlier version that didn't finish.
 >
-> If the older vault is all you have: stop the app, move `history.db` (and any `history.db-…`
-> file) aside, start and unlock. Add the missing wallets and your Lightning node again in
-> Settings. Stop the app, delete the new `history.db` (and any `history.db-…` file), put the one
-> you moved aside back, then start and unlock — every label is still there.
+> To use the history as it is, put back the `vault.age` or `history.db` from the same moment
+> as the other file. To keep this history with this vault — or to finish a removal begun under
+> an earlier version — stop the app, move `history.db` (and any `history.db-…` file) aside,
+> start the app and unlock, add the missing wallets and your Lightning node again in Settings,
+> stop the app, delete the new `history.db` (and any `history.db-…` file), put the old
+> `history.db` back, start the app and unlock. Every label is still there. If you removed a
+> wallet or Lightning node yourself, remove it again in Settings afterwards.
 
 **Restore on a new machine:** start the app once (it creates the data directory), stop it, then
 replace that directory with the **whole data folder from one stopped-app backup**. `history.db`
@@ -184,9 +187,9 @@ next start shows the Setup page.
 > [!NOTE]
 > **After you change your passphrase**, an *older* backup of `vault.age` still opens with the
 > passphrase that was current when it was made, and an encrypted labels export still opens with
-> the passphrase you gave when you exported it. Use an older vault only together with the
-> `history.db` of the same backup (see above). Keep that in mind, or re-export your labels
-> with the current passphrase so one passphrase opens every backup.
+> the passphrase you gave when you exported it. Keep that in mind, or re-export your labels
+> with the current passphrase so one passphrase opens every backup. Use an older vault only
+> together with the `history.db` of the same backup (see above).
 
 > [!CAUTION]
 > **Never commit or share these files.** They are encrypted, but they describe your whole
@@ -227,7 +230,7 @@ next start shows the Setup page.
 | **A vault already exists — unlock it instead.** | Setup was submitted while a vault exists; the app never overwrites one. | Reload to get the Unlock page. To start over, see [Backup and restore](#backup-and-restore). |
 | *The data folder already holds a history.db, but no vault.age to open it. Nothing was changed. …* (setup) | A `history.db` without its vault is still in the data directory; without that vault nobody can open it. | Put back the `vault.age` it belongs to and unlock — read [Backup and restore](#backup-and-restore) first if that vault is from an older backup — or move `history.db` (and any `history.db-…` file next to it) out of the data directory and run setup again. |
 | *the vault opened but the history database didn't: …* (unlock) | `history.db` was made by a different setup (another vault, with another key) or is damaged, so this vault's key can't read it. Backups of the same setup share `history.db`'s key. | Stop the app, move `history.db` away (it holds your labels — keep it), start and unlock, then import your labels export. |
-| *The history holds data this vault.age doesn't list: … Nothing was changed. …* (unlock) | An older `vault.age` was put back beside a newer `history.db`, or a removal started under an earlier version didn't finish; the history holds a wallet (with its labels) or a Lightning history this vault doesn't list. | Put back the newer `vault.age` — everything is still there. Or follow the steps in [Backup and restore](#backup-and-restore) to keep this history with this vault. |
+| *The history holds data this vault.age doesn't list: … Nothing was changed. …* (unlock) | An older `vault.age` was put back beside a newer `history.db`, this vault beside an older `history.db`, or a removal started under an earlier version didn't finish; the history holds a wallet (with its labels) or a Lightning history this vault doesn't list. | Put back the `vault.age` or `history.db` from the same moment as the other file — everything is still there. Or follow the steps in [Backup and restore](#backup-and-restore) to keep this history with this vault; if you removed a wallet or node yourself, remove it again in Settings afterwards. |
 | *could not save the vault: …* (Settings) | The vault file couldn't be written, e.g. disk full. | The previous settings stay in force and nothing was deleted. Free some space and save again. |
 | **the save failed unexpectedly; unlock again to continue** (Settings) | An internal error interrupted the save; the app locked itself to be safe. | Unlock: the settings shown are the ones the vault holds. Check them and save again if needed. |
 | *This vault needs more work to open than this app allows … Nothing was changed, and the passphrase was not checked. …* (unlock) | The vault's encryption asks for far more computing than any version of this app writes — it wasn't made by this app, or is damaged. | Move `vault.age` and `history.db` aside (keep them) and set up again with your descriptors — the history rebuilds from your node; your labels come back only from a labels export — or put back a `vault.age` from your backup, reading [Backup and restore](#backup-and-restore) first if it is older than `history.db`. |

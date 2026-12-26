@@ -365,6 +365,43 @@ fn binding_another_node_purges_and_forget_clears_everything() {
     assert_eq!(count(&conn, "ln_payments"), 0);
 }
 
+// `has_rows` (used by a save to decide whether Lightning goes into the pending-removal mark)
+// must see every Lightning table, not only payments: invoices, channel transactions and open
+// payment parts are history too.
+#[test]
+fn has_rows_sees_every_lightning_table() {
+    let inserts = [
+        (
+            "payments",
+            "INSERT INTO ln_payments (node_pubkey, idx, payment_hash, amount_msat, fee_msat, \
+             status, created) VALUES ('02aa', 1, 'ab', 1000, 0, 'succeeded', 1700000000)",
+        ),
+        (
+            "invoices",
+            "INSERT INTO ln_invoices (node_pubkey, idx, payment_hash, amount_msat, status, \
+             created, expires, keysend) VALUES ('02aa', 1, 'ab', 1000, 'open', 1700000000, \
+             1700003600, 0)",
+        ),
+        (
+            "channel_txs",
+            "INSERT INTO ln_channel_txs (node_pubkey, txid, role, channel_point, peer_pubkey, \
+             capacity) VALUES ('02aa', 'ab', 'open', 'ab:0', '03aa', 1000)",
+        ),
+        (
+            "parts",
+            "INSERT INTO ln_payment_parts (node_pubkey, payment_hash, groupid, idx, amount_msat, \
+             fee_msat, status, created) VALUES ('02aa', 'ab', '1', 1, 1000, 0, 'in_flight', \
+             1700000000)",
+        ),
+    ];
+    for (tag, sql) in inserts {
+        let (_p, conn) = open(&format!("has_rows_{tag}"));
+        assert!(!has_rows(&conn).unwrap(), "{tag}: empty");
+        conn.execute(sql, []).unwrap();
+        assert!(has_rows(&conn).unwrap(), "{tag}: stored");
+    }
+}
+
 /// A mixed history: sent, received, to yourself (one row, the invoice's memo), a failed
 /// payment hidden unless asked, a canceled and an open invoice never listed.
 fn mixed(conn: &mut Connection) {

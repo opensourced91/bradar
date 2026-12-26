@@ -79,7 +79,8 @@ pub(super) async fn setup(
 /// succeed the pending-removal mark is cleared.
 pub(super) fn reconcile_ownership(db: &mut Connection, config: &Config) {
     let mut done = true;
-    // D46: no node configured → no Lightning history (finishes a removal whose purge failed).
+    // D46: no node configured → no Lightning history (finishes a removal whose purge failed;
+    // `lightning::store::reconcile` purges only when the pending mark names `lightning`).
     if let Err(e) = lightning::store::reconcile(db, config.lightning.is_some()) {
         done = false;
         eprintln!("history: the Lightning history could not be checked yet: {e}");
@@ -107,12 +108,13 @@ pub(super) struct UnlockForm {
 }
 
 /// Decrypt the vault and open the DB with the key it holds (`storage::access::open`) — or refuse
-/// data this app doesn't open, unchanged, with a 409 saying what to do (D38). Then
-/// [`storage::access::check_listed`] refuses unchanged (428) a history that holds wallets or
-/// Lightning rows the vault doesn't list and no pending-removal mark explains, before
-/// [`reconcile_ownership`] finishes marked removals. Right passphrase → 200 with the session
-/// cookie and the page key in the body ([`SessionKey`], D44); wrong → 401 after a 1 s throttle;
-/// another passphrase operation in progress → 429.
+/// data this app doesn't open, unchanged, with a 409 saying what to do (D38). `open` checks
+/// through a read-only connection before any migration that the history holds no wallets or
+/// Lightning rows the vault doesn't list unless a pending-removal mark explains them, and
+/// refuses unchanged (428) otherwise; then [`reconcile_ownership`] finishes marked removals.
+/// Right passphrase → 200 with the session cookie and the page key in the body
+/// ([`SessionKey`], D44); wrong → 401 after a 1 s throttle; another passphrase operation in
+/// progress → 429.
 pub(super) async fn unlock(
     State(state): State<Arc<AppState>>,
     jar: CookieJar,
@@ -124,7 +126,6 @@ pub(super) async fn unlock(
     let paths = state.paths.clone();
     let (opened, permit) = run_blocking(permit, move || {
         let (config, mut db) = storage::access::open(&paths, &passphrase)?;
-        storage::access::check_listed(&mut db, &config)?;
         reconcile_ownership(&mut db, &config);
         Ok::<_, AccessError>((config, db))
     })

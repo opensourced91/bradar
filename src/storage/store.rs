@@ -763,6 +763,75 @@ pub fn set_pending_forget(
     Ok(())
 }
 
+/// What an existing `history.db` holds about ownership, read before any migration (D21, D38):
+/// its recorded wallet ids, its pending-removal mark and whether any Lightning history rows are
+/// stored. Tables added by later schemas may be missing.
+#[derive(Debug, Default, PartialEq)]
+pub struct Listing {
+    /// Every wallet id that owns at least one recorded address.
+    pub wallet_ids: Vec<String>,
+    /// The pending-removal mark ([`pending_forget`]).
+    pub pending_forget: std::collections::BTreeSet<String>,
+    /// Whether any Lightning history row (payment, invoice, channel transaction or open payment
+    /// part) is stored.
+    pub lightning_rows: bool,
+}
+
+/// Read the [`Listing`] of an existing `history.db` at `path` **before** any migration (D21,
+/// D38), through a read-only connection keyed with `key`, with the same hot-journal fallback as
+/// [`check_version`]. Returns `None` when the file is missing, is a version-0 file (no committed
+/// data), or is outside the schemas this version opens (the normal [`SchemaRefusal`] handles
+/// that); nothing is written before the answer is yes.
+pub fn listing_at(path: &Path, key: &DbKey) -> Result<Option<Listing>, Box<dyn Error>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let read = |flags| -> Result<Option<Listing>, Box<dyn Error>> {
+        let conn = Connection::open_with_flags(path, flags)?;
+        apply_raw_key(&conn, None, key)?;
+        let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let known = latest_version();
+        if found == 0 || found < BASELINE_VERSION || found > known {
+            return Ok(None);
+        }
+        Ok(Some(listing_in(&conn)?))
+    };
+    match read(OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Err(e) if needs_rollback(e.as_ref()) => read(OpenFlags::SQLITE_OPEN_READ_WRITE),
+        other => other,
+    }
+}
+
+/// Read a [`Listing`] through an open connection (any schema that has `addresses` and `meta`).
+/// Tables later schemas add are looked up first, so a schema-8 to schema-15 file reads too.
+pub fn listing_in(conn: &Connection) -> Result<Listing, Box<dyn Error>> {
+    let mut lightning_rows = false;
+    for table in [
+        "ln_payments",
+        "ln_invoices",
+        "ln_channel_txs",
+        "ln_payment_parts",
+    ] {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |r| r.get(0),
+        )?;
+        if exists
+            && conn.query_row(&format!("SELECT EXISTS (SELECT 1 FROM {table})"), [], |r| {
+                r.get::<_, bool>(0)
+            })?
+        {
+            lightning_rows = true;
+        }
+    }
+    Ok(Listing {
+        wallet_ids: recorded_wallet_ids(conn)?,
+        pending_forget: pending_forget(conn)?,
+        lightning_rows,
+    })
+}
+
 /// The garbage-collection step shared by every purge: delete each stored tx that no longer
 /// touches an owned address (see [`TOUCHED_TXIDS`]), then the outputs and inputs left
 /// without their tx. Runs inside the caller's SQL transaction; returns how many txs went.

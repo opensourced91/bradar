@@ -76,7 +76,7 @@ Refresh](sync.md#the-retired-refresh-d30)). Every error body is plain text the p
 | `GET /unlock` | — | The unlock page whenever a vault exists, even with a valid cookie: where a dashboard without a page key goes (D44). No vault → `setup.html`. |
 | `GET /app.js`, `/app.css`, `/setup.js`, `/unlock.js`, `/auth.css` | — (Host guard, headers) | The static assets (D32), compiled in with `include_str!` (the `ASSETS` table; `/app.js` is `APP_JS`, its parts joined by `concat!`, D56) and served with their exact `Content-Type` (`text/javascript; charset=utf-8`, `text/css; charset=utf-8`). No session needed — they hold no data — but the Host guard and every security header apply, `no-store` included. |
 | `POST /setup` (JSON, ≤ 256 KiB) | Origin; KDF slot | Refuses with **409** if a vault exists **before** parsing anything (D44: no session is needed here, so a local process can't make it do work); parses and validates **on the blocking pool** (**400**: config — ≤ 50 wallets, descriptors ≤ 4,096 bytes —, passphrase < 12 chars, `auto_lock_minutes` ∉ 1..=720 — absent = 15, `dust_threshold_sats` ∉ 1..=100 000 — absent = 1 000), then — all-or-nothing, inside the KDF slot — refuses with **409** if a vault exists (checked again: the slot makes it race-free), or if a `history.db` is already there without one (`ORPHAN_DB_MSG`, nothing touched, D38), generates a random DB key, writes the vault, creates the history DB under that key (on failure the new vault is deleted → 500), opens a session — answering `{key}`, the page key — and **starts the live engine** (D27). Counts as activity (D28). **429** if busy. |
-| `POST /unlock` (form-encoded, sent by `fetch`) | Origin; KDF slot | Decrypts the vault and opens the DB with the key it holds, checks that the history holds nothing the vault doesn't list unless a pending-removal mark explains it (`check_listed`; **428** `AccessError::Unlisted` with what to do, nothing changed), then `reconcile` and **starts the live engine**: **200** + cookie + `{key}` (the page key, D44); wrong passphrase → **401** after a 1 s throttle; data this app doesn't open (an old-format vault, a vault asking for more scrypt work than 2^22, a stored config with a non-mainnet descriptor key or breaking D29, a `history.db` outside the schemas it opens) → **409** with what to do, nothing changed (D38); **429** if busy. Counts as activity. |
+| `POST /unlock` (form-encoded, sent by `fetch`) | Origin; KDF slot | Decrypts the vault, checks through a read-only connection **before any migration or write** that the history holds nothing the vault doesn't list unless a pending-removal mark explains it (`check_listed`; **428** `AccessError::Unlisted` with what to do, `history.db` unchanged), then opens the DB with the key it holds, runs any pending migration, `reconcile`s and **starts the live engine**: **200** + cookie + `{key}` (the page key, D44); wrong passphrase → **401** after a 1 s throttle; data this app doesn't open (an old-format vault, a vault asking for more scrypt work than 2^22, a stored config with a non-mainnet descriptor key or breaking D29, a `history.db` outside the schemas it opens) → **409** with what to do, nothing changed (D38); **429** if busy. Counts as activity. |
 | `POST /logout` | Origin; session | **The Lock path** (`lock_session`, shared with auto-lock): takes the session out — dropping its `alive` signal first, so its event streams send `locked` and end at once — stops the engine (bounded wait, then detach), closes the DB, clears the cookie (the **Lock** button), then redirects (303) to `/`. Without a valid session: redirect to `/`, nothing changes. |
 | `GET /api/portfolio/stored` | session | Store-first portfolio — no network (D17); the page's only portfolio source. Each wallet carries its type label `kind` and `multisig` (D32), `node` and `receive` (D49: your node's wallet; one Receive may offer), each coin its block `time` (`null` for a pending coin — the Coins view's age). While the engine is Live: real confirmation counts from the tip, each wallet's pending sats, pending coin rows and `spending` marks (D27, D30). Each coin carries `label` (`{ text, from: coin\|address\|transaction }` or `null`, D34). |
 | `POST /rescan` | Origin; session | **Rescan from scratch** (D30; Settings → Data, and the pill's Restart): sends `Rescan` to the engine (clear every stored status, full catch-up) and answers **202** at once — the progress and outcome surface in the pill via the event stream. **409** while a config save restarts the engine or an earlier rescan is unanswered. Counts as activity. |
@@ -236,15 +236,16 @@ sequenceDiagram
   failed. **The removal mark comes before the vault write, and the purge after (D44):** the save
   writes what it is removing into `meta.pending_forget` first (the forgotten wallet ids, and
   `lightning` when no node remains and rows are stored; only when it changes; if the mark can't
-  be written the save is refused and nothing changes), and a failed (or crashed) vault write
-  puts the earlier mark back
-  and has deleted nothing — above all no label, the one thing a rescan can't bring back. A purge
-  that fails after the vault write doesn't fail the save: it is logged, the mark stays, and the
-  next unlock finishes only what the mark names (`ownership::reconcile`,
+  be written the save is refused and nothing changes). A failed vault write puts the earlier
+  mark back and has deleted nothing — above all no label, the one thing a rescan can't bring
+  back; a crash leaves the new mark (beside the old vault the next unlock keeps everything and
+  clears it). A purge that fails after the vault write doesn't fail the save: it is logged, the
+  mark stays, and the next unlock finishes only what the mark names (`ownership::reconcile`,
   `lightning::store::reconcile`) and then clears it; an unlisted history no mark explains is
-  refused there by `access::check_listed` (428, nothing changed). `VACUUM` is best effort
-  (logged): `secure_delete` already overwrote the rows. An engine is restarted for the config in
-  force either way (`Engine::start` can't fail; a connection problem shows in its phase).
+  refused before any migration by `access::check_listed` (428, nothing changed). `VACUUM` is
+  best effort (logged): `secure_delete` already overwrote the rows. An engine is restarted for
+  the config in force either way (`Engine::start` can't fail; a connection problem shows in its
+  phase).
 - **The Lightning node (D45, D62).** `GET /api/config` never returns the credential (macaroon
   or rune) or the certificate, so a save can't send them back: `lightning` absent from the body =
   **keep** the node of the config in force; present = the Lightning section's change
