@@ -251,7 +251,8 @@ async fn the_event_stream_nudges_on_lightning_changes() {
         };
         if field(&event, "event") == Some("lightning") {
             nudges.push(field(&event, "data").unwrap().to_string());
-            if lightning_json(&state, &creds).await["state"] == "connected" {
+            let v = lightning_json(&state, &creds).await;
+            if v["state"] == "connected" && v["history"].is_object() {
                 break;
             }
         }
@@ -305,7 +306,16 @@ async fn the_page_fixture_matches_the_lightning_view() {
     let fake = FakeLnd::start(Mode::Normal).await;
     let dir = TempPath::dir("main_ln_fixture");
     let (state, creds, _paths) = node_session(&fake, &dir).await;
-    let live = wait_lightning(&state, &creds, "connected").await;
+    let mut live = Value::Null;
+    for _ in 0..1000 {
+        live = lightning_json(&state, &creds).await;
+        if live["state"] == "connected" && live["history"].is_object() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(live["state"], "connected");
+    assert!(live["history"].is_object());
     let fixture: Value =
         serde_json::from_str(include_str!("../../../tests/page/fixtures/lightning.json")).unwrap();
     fn keys(v: &Value, path: &str, out: &mut Vec<String>) {

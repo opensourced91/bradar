@@ -1034,6 +1034,7 @@ async fn the_history_lists_page_forward_and_group_parts() {
             absence_is_canceled: false,
             absence_marks_deleted: true,
             grouped_payments: true,
+            invoice_page_max: history::CLN_INVOICE_PAGE_MAX,
         }
     );
     // Reversed paging is refused by the client itself, with no request.
@@ -1362,6 +1363,7 @@ async fn a_full_reread_page_does_not_compact_a_fresh_mpp_group() {
                 absence_is_canceled: false,
                 absence_marks_deleted: true,
                 grouped_payments: true,
+                invoice_page_max: history::CLN_INVOICE_PAGE_MAX,
             }
         }
         async fn info(&self) -> Result<NodeInfo, NodeError> {
@@ -2334,6 +2336,274 @@ fn test_db(
     let path = crate::util::TempPath::db(&format!("cln_{tag}"));
     let conn = crate::storage::store::open(&path, &crate::storage::db_key::DbKey::test()).unwrap();
     (path, Arc::new(std::sync::Mutex::new(conn)))
+}
+
+/// Put `count` paid invoices (and no payments) in the fake's ledger, so the invoice list
+/// dominates the first sync.
+fn ledger_invoices(fake: &FakeCln, count: u64) {
+    fake.ledger().invoices = (1..=count)
+        .map(|i| {
+            invoice_json(
+                i,
+                "paid",
+                Some(1_000 * i),
+                "Order",
+                1_790_000_000 + i,
+                3_600,
+                (i % 250) as u8,
+                false,
+                1,
+            )
+        })
+        .collect();
+    fake.ledger().payments.clear();
+}
+
+/// How many requests to `path` the fake has logged.
+fn path_requests(fake: &FakeCln, path: &str) -> usize {
+    fake.requests().iter().filter(|r| r.path == path).count()
+}
+
+/// How many invoice rows the encrypted history holds.
+fn stored_invoices(db: &Arc<Mutex<Connection>>) -> i64 {
+    db.lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM ln_invoices", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Spawn a poll task over the real Core Lightning client and `fake`, with a chosen
+/// per-request timeout and retry backoff.
+fn poll_fake(
+    fake: &FakeCln,
+    db: &Arc<Mutex<Connection>>,
+    hub: &Arc<Hub>,
+    request_timeout: std::time::Duration,
+    backoff: std::time::Duration,
+) -> tokio::task::JoinHandle<()> {
+    let (node, allowed) = Cln::new(&config(fake, None), &fake.proxy()).unwrap();
+    let node = node.with_request_timeout(request_timeout);
+    let generation = hub.reset(State::Connecting);
+    let timing = Timing {
+        refresh: std::time::Duration::from_millis(30),
+        backoff_min: backoff,
+        backoff_max: backoff,
+        refused_retry: std::time::Duration::from_millis(50),
+        catch_up: std::time::Duration::from_millis(5),
+    };
+    tokio::spawn(
+        Poll {
+            node,
+            allowed,
+            hub: Arc::clone(hub),
+            generation,
+            timing,
+            db: HistoryDb::new(Arc::clone(db), Arc::clone(hub), generation),
+            fresh: false,
+        }
+        .run(),
+    )
+}
+
+/// The node, its channels and its balance show while the first invoice decode is still
+/// running, before the first history summary exists.
+#[tokio::test]
+async fn channels_and_balance_are_visible_before_the_last_invoice_is_decoded() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    ledger_invoices(&fake, 100);
+    fake.slow(30, 0);
+    let (_path, db) = test_db("visible_before_decode");
+    let hub = Arc::new(Hub::new());
+    let task = poll_fake(
+        &fake,
+        &db,
+        &hub,
+        std::time::Duration::from_secs(30),
+        std::time::Duration::from_millis(30),
+    );
+    let mut seen = None;
+    let started = tokio::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(2) {
+        let v = hub.view();
+        if path_requests(&fake, "/v1/decode") >= 1 && v.channels.is_some() && v.balance.is_some() {
+            seen = Some((v, path_requests(&fake, "/v1/decode")));
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+    task.abort();
+    let Some((view, decodes)) = seen else {
+        panic!(
+            "channels and balance never showed before the last decode: {:?}",
+            hub.view()
+        );
+    };
+    assert_eq!(view.state, State::Connected);
+    assert!(view.node.is_some());
+    assert!(view.balance.is_some() && view.channels.is_some());
+    assert!(
+        view.history.is_none() && view.latest.is_empty(),
+        "the first sync has not produced a history summary yet"
+    );
+    assert!(
+        (1..100).contains(&decodes),
+        "the view showed while {decodes} of 100 invoices had been decoded"
+    );
+}
+
+/// One decode that fails ends the round offline, but the node, channels and balance that
+/// were already shown stay visible, and no history is reported as synced.
+#[tokio::test]
+async fn channels_and_balance_stay_visible_when_the_history_sync_fails() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    ledger_invoices(&fake, 3);
+    fake.slow(0, 1);
+    let (_path, db) = test_db("failing_decode_keeps_snapshot");
+    let hub = Arc::new(Hub::new());
+    let task = poll_fake(
+        &fake,
+        &db,
+        &hub,
+        std::time::Duration::from_secs(1),
+        std::time::Duration::from_secs(30),
+    );
+    let mut offline = None;
+    for _ in 0..2000 {
+        let v = hub.view();
+        if v.state == State::Offline {
+            offline = Some(v);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    task.abort();
+    let view = offline.expect("the failing decode never showed the node offline");
+    assert!(
+        view.error
+            .as_deref()
+            .is_some_and(|e| e.contains("didn't answer")),
+        "{:?}",
+        view.error
+    );
+    assert!(view.node.is_some());
+    assert_eq!(view.channels.as_ref().map(Vec::len), Some(3));
+    assert_eq!(
+        view.balance.as_ref().map(|b| b.local),
+        Some(1_880_000),
+        "the balance stays shown"
+    );
+    assert!(
+        view.history.is_none() && view.latest.is_empty(),
+        "the failed sync is never reported as a synced history"
+    );
+}
+
+/// Core Lightning reads invoices in pages of 50 even with the default sync state, and one
+/// round still stops after 5 pages (250 invoices): every invoice is decoded once and the
+/// catch-up bound is unchanged.
+#[tokio::test]
+async fn core_lightning_invoice_pages_start_at_fifty_and_keep_five_pages_a_round() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    ledger_invoices(&fake, 300);
+    let (_path, db, writer) = history_setup("small_invoice_pages");
+    let node = cln(&fake, None);
+    let mut state = SyncState::default();
+    let synced = history::sync(&node, Allowed::all(), &writer, &demo_pubkey(), &mut state)
+        .await
+        .unwrap();
+    let bodies: Vec<String> = fake
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/v1/listinvoices")
+        .map(|r| r.body)
+        .collect();
+    assert_eq!(
+        bodies.len(),
+        history::CATCH_UP_PAGES,
+        "5 pages a round: {bodies:?}"
+    );
+    assert!(
+        bodies
+            .iter()
+            .all(|b| b.contains("\"limit\":50") && b.contains("\"index\":\"created\"")),
+        "Core Lightning's invoice pages ask for 50: {bodies:?}"
+    );
+    assert_eq!(path_requests(&fake, "/v1/decode"), 250);
+    let summary = synced.summary.expect("a summary");
+    assert!(summary.loading && synced.more, "more invoices remain");
+    assert_eq!((summary.payments, summary.invoices), (0, 250));
+    assert_eq!(stored_invoices(&db), 250);
+}
+
+/// A Lock during Core Lightning's first sync keeps the complete 50-invoice pages already
+/// stored; the next session continues from them and decodes only the invoices not stored yet
+/// (the Lock loses at most the current page's 49 decodes).
+#[tokio::test]
+async fn a_lock_in_the_middle_of_the_first_sync_keeps_the_pages_already_read() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    ledger_invoices(&fake, 120);
+    fake.slow(5, 0);
+    let (_path, db) = test_db("lock_keeps_invoice_pages");
+    let hub = Arc::new(Hub::new());
+    let task = poll_fake(
+        &fake,
+        &db,
+        &hub,
+        std::time::Duration::from_secs(30),
+        std::time::Duration::from_millis(30),
+    );
+    let started = tokio::time::Instant::now();
+    while path_requests(&fake, "/v1/decode") < 60 {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "timed out waiting for 60 decodes: {:?}",
+            hub.view()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    let before = path_requests(&fake, "/v1/decode");
+    hub.regenerate(); // Lock: the write gate closes, then the task is aborted
+    task.abort();
+    let _ = task.await;
+    assert_eq!(
+        stored_invoices(&db),
+        50,
+        "the first complete page of 50 survives the Lock"
+    );
+
+    let hub2 = Arc::new(Hub::new());
+    let task2 = poll_fake(
+        &fake,
+        &db,
+        &hub2,
+        std::time::Duration::from_secs(30),
+        std::time::Duration::from_millis(30),
+    );
+    let started = tokio::time::Instant::now();
+    loop {
+        let view = hub2.view();
+        if view
+            .history
+            .as_ref()
+            .is_some_and(|h| h.invoices == 120 && !h.loading)
+        {
+            break;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "timed out waiting for the restarted sync: {view:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+    task2.abort();
+    let _ = task2.await;
+    let after = path_requests(&fake, "/v1/decode");
+    assert_eq!(
+        after - before,
+        70,
+        "the restart decodes only the 70 invoices not already stored"
+    );
+    assert_eq!(stored_invoices(&db), 120);
 }
 
 /// The poll loop over the real client: the snapshot lands in the view, the node's identity and

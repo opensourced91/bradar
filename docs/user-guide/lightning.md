@@ -137,10 +137,12 @@ several parts is one row with the summed amount and fee:
   exact amount or fee, so it isn't listed; the page says *some payments have no exact amount
   and aren't listed*.
 
-**The first time** the app copies your whole history, a page at a time:
-*Loading your history from your node… N payments and M invoices so far* — with many payments
-over Tor it can take a few minutes. Locking pauses it; at the next unlock it resumes from the
-progress stored in `history.db`. Then new and still-open ones are read. With LND, the latest canceled
+**The first time** the app copies your whole history, a page at a time. Your channels and
+balance appear as soon as the node answers; the history loads behind them, and the Lightning
+tab says *Loading your history from your node…*; once the first pages are stored and more
+remain, the line continues *… N payments and M invoices so far* — with many payments over Tor
+it can take a few minutes. Locking pauses it; at the next unlock it resumes from the progress
+stored in `history.db`. Then new and still-open ones are read. With LND, the latest canceled
 invoice is checked too, so a payment to a different invoice that reuses
 its number is included. Core Lightning has no reverse paging, so its first catch-up reads
 forward from the first entry, keeping the newest payments and invoices as the cap trims older

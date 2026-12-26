@@ -611,3 +611,40 @@ sends `amount_msat: null` and the page leaves the amount blank, never 0. A real 
 part of 0 msat) stays a known 0. The stored `ln_payments.amount_msat` stays `NOT NULL` and holds
 0 only as the placeholder the list maps to `None` from the head's status, group id and
 pending-part presence; there is no schema change and no new node request.
+
+**2026-12-26 — Core Lightning shows its channels and balance before its history sync.**
+`Poll::run` publishes the snapshot (node, balance, channels, pending, closed) after the snapshot
+reads and `store_channel_txs`, before calling `history::sync`; the history summary and latest
+movements keep the previous round's values (absent before the first sync) until the sync returns,
+and the history-unavailable reasons stay until then. The snapshot update uses the same
+generation gate as the final update, so a stale task publishes neither. If the sync then fails
+(unreachable or refused), the state becomes `offline` or `refused` and the snapshot stays shown,
+without reporting the history as synced. While a connected or syncing node has no history
+summary yet and at least one history list is available, the page shows the existing
+*Loading your history from your node…* line without counts; a summary's loading line adds the
+counts. This changes when the page says `connected`, not the requests of the snapshot or the
+sync.
+
+**2026-12-26 — Core Lightning reads invoices in pages of 50.**
+For §4, `HistoryMode` adds `invoice_page_max`: LND and every payment list keep `PAGE_MAX` = 500,
+while Core Lightning's invoice sync starts at `CLN_INVOICE_PAGE_MAX` = 50 because it decodes each
+new invoice with its own request; an answer over 2 MiB is still halved to `PAGE_MIN` = 25, and
+`CATCH_UP_PAGES` = 5 stays the round bound. A Lock or task restart loses at most the current
+page's 49 decoded invoices (instead of up to 499), and a catch-up round covers at most 250 new
+invoices (5 × 50). Every new invoice is still decoded once; one `listinvoices` request per 50
+instead of per 500 (plus the short closing page) adds about 2% to the first sync's requests (300
+invoices: 307 against 301 over the rounds; 600: 613 against 602), and payments keep their 500-entry
+pages. In steady state a stored invoice is not decoded; a node with up to 50 open invoices rereads
+them in one page a minute (1,440 requests a day, as before, each covering at most 50 entries),
+while more open invoices take `ceil(N/50)` pages a minute (100 open: 2 pages, 2,880 a day, each
+about half the bytes; bounded by `REREAD_PAGES` = 5 pages a round). The page-size change adds no
+node request type and no schema change.
+
+**2026-12-26 — Core Lightning payment-head lookups use the hash index.**
+Choice 5's `store::cln_head` query orders by `+idx` instead of `idx`: the unary plus stops SQLite
+from preferring the `(node_pubkey, idx)` primary key's order, so it searches
+`idx_ln_payments_hash (node_pubkey, payment_hash, groupid)` for the exact group. The selected
+row and the grouping behaviour are unchanged; no schema migration and no new node request. On
+20,000 ordinary payments, a debug build's first-sync database time drops from about 29 s to
+1.5 s and the slowest 500-entry page from 1.4 s to 45 ms. A query-plan test next to the invoice
+memo-index check pins the index choice.
