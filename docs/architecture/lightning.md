@@ -238,19 +238,28 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
 - **`poll`** (generic over `N: LightningNode`): the node's `info` first: LND accepts exactly
   `chains[0].network = "mainnet"`, Core Lightning `getinfo.network = "bitcoin"`; a missing, empty
   or other value is `Invalid`, ending the round before any balance/channel call,
-  `store::bind_node` or history sync. Then each
-  allowed call runs in turn; success → `connected` (or `syncing` while `synced_to_chain` is
-  false), next fetch in 60 s; unreachable or an unsupported network → `offline` with `retry_at`,
-  backoff 15 s → 5 min, the last data kept; refused by the node → `refused`, retried after 10 min.
+  `store::bind_node` or history sync. Then each allowed call runs in turn, its channel
+  transactions are stored, and the snapshot (node, balance, channels, pending, closed) is
+  published before `history::sync`; `history` and `latest` keep the last sync's values (absent
+  before the first). The sync then publishes the history summary, latest movements and the
+  history-unavailable reasons (keeping snapshot reasons). Success → `connected` (or `syncing`
+  while `synced_to_chain` is false), next fetch in 60 s; unreachable or an unsupported network →
+  `offline` with `retry_at`, backoff 15 s → 5 min, the last data kept (the snapshot published in
+  this round stays visible, and a failed sync never marks the history synced); refused by the
+  node → `refused`, retried after 10 min. The snapshot update is generation-gated like the final
+  one, so a stale task publishes neither.
 - **The page** (`app.js`): `loadLightning()` at start, on `event: lightning`, after a
   reconnection and after a Lightning save; `lightningHTML` / `lightningCardHTML` /
   `lnStatusModel` are pure and follow the view's `kind` for kind-specific words (`Macaroon
-  refused` for LND, `Rune refused` for Core Lightning). Settings → Node offers LND and Core
-  Lightning; the form and its summary follow that kind (LND's lndconnect link, macaroon steps and
-  `tls.cert`; Core Lightning's rune create command, rune field and `server.pem`). Missing calls
-  name the kind's own advice in Activity (`lncli bakemacaroon` or `lightning-cli createrune`),
-  and the unavailable on-chain wallet phrase is plain information, never a missing permission.
-  The Overview total is on-chain + `balance.local`.
+  refused` for LND, `Rune refused` for Core Lightning). While a connected or syncing node has no
+  history summary yet and at least one history list is available, the Lightning tab says
+  *Loading your history from your node…*; once a summary exists its loading line adds the payment
+  and invoice counts so far. Settings → Node offers LND and Core Lightning; the form and its
+  summary follow that kind (LND's lndconnect link, macaroon steps and `tls.cert`; Core
+  Lightning's rune create command, rune field and `server.pem`). Missing calls name the kind's
+  own advice in Activity (`lncli bakemacaroon` or `lightning-cli createrune`), and the
+  unavailable on-chain wallet phrase is plain information, never a missing permission. The
+  Overview total is on-chain + `balance.local`.
 - **Lock** drops the session's `Lightning`: its generation moves on, queued history writes become
   stale and the poll task is aborted. The snapshot and its DB handle are freed once any step already
   inside its DB closure finishes; that one step may commit, but no later step starts.
@@ -334,7 +343,9 @@ flowchart TD
 - ① + ② take at most `CATCH_UP_PAGES` (5) pages a round; when more is left, the next round
   comes after `Timing::catch_up` (2 s) instead of a minute, and the view says
   `history.loading` with the counts so far. A Lock interrupts nothing that matters: the next
-  session continues from what is stored.
+  session continues from what is stored. The snapshot is published before this sync starts, so
+  a new node's channels and balance show while the first pages are still coming; the history
+  summary and latest movements are published only when `history::sync` returns.
 - Starting with ② (from the newest) means a history above `MAX_ROWS` keeps its **newest**
   100,000 rows; ① then adds new ones and the lowest indexes go (`lightning::store::store`'s cap).
 - A page answered over 2 MiB (`NodeError::TooLarge`) is asked again at half the size, down to

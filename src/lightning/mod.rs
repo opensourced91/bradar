@@ -25,9 +25,11 @@
 //!   ([`Unavailable`]). The eighth, `Accounts`, is not the poll loop's: it is asked only when you
 //!   choose to watch the node's on-chain wallet ([`accounts`], D48).
 //! - **The snapshot in memory, the history on disk.** The node, its channels and balances live
-//!   in the session's [`Hub`]; Lock drops them. Payments, invoices and channel transactions are
-//!   stored in the encrypted `history.db` ([`history`], `crate::lightning::store`), so Activity
-//!   reads them locally.
+//!   in the session's [`Hub`]; Lock drops them. A poll publishes the snapshot as soon as the
+//!   node reads finish, before the history sync; the history summary and latest movements follow
+//!   when the sync returns, and a failed sync leaves the snapshot shown. Payments, invoices and
+//!   channel transactions are stored in the encrypted `history.db` ([`history`],
+//!   `crate::lightning::store`), so Activity reads them locally.
 //! - **A write gate.** Every task carries the hub's generation; a config save, a rescan or dropping
 //!   [`Lightning`] (Lock, session replacement) moves it on. A stale task's late publish — or a DB
 //!   step still queued in [`history::HistoryDb`] — is dropped. The one step that already passed the
@@ -809,11 +811,19 @@ pub struct Poll<N: LightningNode> {
     pub fresh: bool,
 }
 
+/// Whether an unavailable feature is one of the history lists (replaced by each history sync).
+fn is_history_feature(feature: &str) -> bool {
+    history::Kind::ALL.iter().any(|k| k.name() == feature)
+}
+
 impl<N: LightningNode> Poll<N> {
     /// The poll loop: fetch at once, then every [`Timing::refresh`] (every
     /// [`Timing::catch_up`] while the payment history is still coming); offline → retry with
     /// backoff (the last data stays); the node refusing the credential → "refused", retried
-    /// slowly. Ends only when its task is aborted (a config save, a rescan, Lock). Generic over
+    /// slowly. A round publishes the node, channels and balance as soon as the snapshot is
+    /// fetched, before the history sync starts, then publishes the history summary and latest
+    /// movements when that sync returns; a failed sync keeps the snapshot and shows offline or
+    /// refused. Ends only when its task is aborted (a config save, a rescan, Lock). Generic over
     /// the node: see [`LightningNode`].
     ///
     /// Ownership: `run` takes `self` by value — the task owns its node, its hub handle and its
@@ -841,11 +851,42 @@ impl<N: LightningNode> Poll<N> {
         loop {
             let round = async {
                 let fetched = fetch_all(&node, allowed).await?;
-                let synced = match history::check_pubkey(&fetched.node.pubkey) {
-                    Ok(pubkey) => {
-                        store_channel_txs(&db, &pubkey, &fetched).await;
-                        history::sync(&node, allowed, &db, &pubkey, &mut sync).await?
-                    }
+                let pubkey = history::check_pubkey(&fetched.node.pubkey);
+                if let Ok(pubkey) = &pubkey {
+                    store_channel_txs(&db, pubkey, &fetched).await;
+                }
+                let Fetched {
+                    node: info,
+                    balance,
+                    channels,
+                    pending,
+                    closed,
+                    unavailable,
+                } = fetched;
+                // Publish the snapshot before the history sync: the first sync can take
+                // minutes, and the page already handles `history` and `latest` being absent
+                // or from the previous round.
+                hub.update(generation, |v| {
+                    v.state = if info.synced_to_chain {
+                        State::Connected
+                    } else {
+                        State::Syncing
+                    };
+                    v.error = None;
+                    v.retry_at = None;
+                    v.last_contact = Some(crate::chain::provider::unix_now());
+                    v.node = Some(info);
+                    v.balance = balance;
+                    v.channels = channels;
+                    v.pending = pending;
+                    v.closed = closed;
+                    // Snapshot-unavailable reasons replace the last round's; history reasons
+                    // stay until this round's sync replaces them.
+                    v.unavailable.retain(|u| is_history_feature(u.feature));
+                    v.unavailable.splice(0..0, unavailable);
+                });
+                let synced = match pubkey {
+                    Ok(pubkey) => history::sync(&node, allowed, &db, &pubkey, &mut sync).await?,
                     Err(e) => history::Synced {
                         summary: None,
                         latest: Vec::new(),
@@ -856,10 +897,10 @@ impl<N: LightningNode> Poll<N> {
                         more: false,
                     },
                 };
-                Ok::<_, NodeError>((fetched, synced))
+                Ok::<_, NodeError>(synced)
             };
             let wait = match round.await {
-                Ok((f, synced)) => {
+                Ok(synced) => {
                     backoff = timing.backoff_min;
                     let wait = if synced.more {
                         timing.catch_up
@@ -867,22 +908,10 @@ impl<N: LightningNode> Poll<N> {
                         timing.refresh
                     };
                     hub.update(generation, |v| {
-                        v.state = if f.node.synced_to_chain {
-                            State::Connected
-                        } else {
-                            State::Syncing
-                        };
-                        v.error = None;
-                        v.retry_at = None;
                         v.last_contact = Some(crate::chain::provider::unix_now());
-                        v.node = Some(f.node);
-                        v.balance = f.balance;
-                        v.channels = f.channels;
-                        v.pending = f.pending;
-                        v.closed = f.closed;
                         v.history = synced.summary;
                         v.latest = synced.latest;
-                        v.unavailable = f.unavailable;
+                        v.unavailable.retain(|u| !is_history_feature(u.feature));
                         v.unavailable.extend(synced.unavailable);
                     });
                     wait

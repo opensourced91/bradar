@@ -1280,6 +1280,15 @@ struct Log {
     seen: tokio::sync::Notify,
     targets: Mutex<Vec<String>>,
     ledger: Mutex<Ledger>,
+    /// Test-only: milliseconds to delay each answer before it is prepared (`slow`).
+    #[cfg(test)]
+    delay_ms: std::sync::atomic::AtomicU64,
+    /// Test-only: the 1-based `/v1/decode` request that never answers (0 = none).
+    #[cfg(test)]
+    drop_decode: std::sync::atomic::AtomicU64,
+    /// Test-only: how many `/v1/decode` requests have been answered or dropped so far.
+    #[cfg(test)]
+    decodes: std::sync::atomic::AtomicU64,
     /// Answers given instead of the demo's, by route (`/v1/getinfo`, …).
     answers: Mutex<std::collections::HashMap<String, Value>>,
 }
@@ -1441,6 +1450,16 @@ impl FakeCln {
     pub fn set_answer(&self, route: &str, body: Value) {
         lock(&self.log.answers).insert(route.to_string(), body);
     }
+
+    /// Test-only: make every answer wait `delay_ms` milliseconds, and never answer the
+    /// `drop_decode`th `/v1/decode` request (1-based; 0 = none). A test can therefore observe
+    /// what the app shows while an invoice decode is slow or has stopped answering.
+    #[cfg(test)]
+    pub fn slow(&self, delay_ms: u64, drop_decode: u64) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.log.delay_ms.store(delay_ms, SeqCst);
+        self.log.drop_decode.store(drop_decode, SeqCst);
+    }
 }
 
 fn json_response(status: StatusCode, body: String) -> Response<String> {
@@ -1596,6 +1615,19 @@ async fn answer(
     );
     if mode == Mode::Silent {
         std::future::pending::<()>().await;
+    }
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::SeqCst;
+        let delay = log.delay_ms.load(SeqCst);
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
+        if path == "/v1/decode"
+            && log.decodes.fetch_add(1, SeqCst) + 1 == log.drop_decode.load(SeqCst)
+        {
+            std::future::pending::<()>().await;
+        }
     }
 
     let Some(rpc_method) = path.strip_prefix("/v1/") else {

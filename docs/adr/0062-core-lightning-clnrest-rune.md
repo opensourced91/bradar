@@ -611,3 +611,16 @@ sends `amount_msat: null` and the page leaves the amount blank, never 0. A real 
 part of 0 msat) stays a known 0. The stored `ln_payments.amount_msat` stays `NOT NULL` and holds
 0 only as the placeholder the list maps to `None` from the head's status, group id and
 pending-part presence; there is no schema change and no new node request.
+
+**2026-12-26 — Core Lightning shows its channels and balance before its history sync.**
+`Poll::run` publishes the snapshot (node, balance, channels, pending, closed) after the snapshot
+reads and `store_channel_txs`, before calling `history::sync`; the history summary and latest
+movements keep the previous round's values (absent before the first sync) until the sync returns,
+and the history-unavailable reasons stay until then. The snapshot update uses the same
+generation gate as the final update, so a stale task publishes neither. If the sync then fails
+(unreachable or refused), the state becomes `offline` or `refused` and the snapshot stays shown,
+without reporting the history as synced. While a connected or syncing node has no history
+summary yet and at least one history list is available, the page shows the existing
+*Loading your history from your node…* line without counts; a summary's loading line adds the
+counts. This changes when the page says `connected`, not the requests of the snapshot or the
+sync.

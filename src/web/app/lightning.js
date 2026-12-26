@@ -119,8 +119,12 @@
   // the copy of your node's history is.
   function lnPaymentsLineHTML(v) {
     const h = v && v.history;
+    const waiting = v && !h && v.node && (v.state === "connected" || v.state === "syncing") &&
+      !(UNAVAILABLE(v, "payments") && UNAVAILABLE(v, "invoices"));
     const progress = h && h.loading
-      ? `<p class="stat-line pending" role="status">Loading your history from your node… ${fmtNum(h.payments)} payment${h.payments === 1 ? "" : "s"} and ${fmtNum(h.invoices)} invoice${h.invoices === 1 ? "" : "s"} so far</p>` : "";
+      ? `<p class="stat-line pending" role="status">Loading your history from your node… ${fmtNum(h.payments)} payment${h.payments === 1 ? "" : "s"} and ${fmtNum(h.invoices)} invoice${h.invoices === 1 ? "" : "s"} so far</p>`
+      : waiting
+      ? `<p class="stat-line pending" role="status">Loading your history from your node…</p>` : "";
     const capped = h && h.capped
       ? `<p class="hint">Only your newest 100,000 payments and 100,000 invoices are kept here; older ones aren't shown.</p>` : "";
     const inexact = h && h.payments_inexact

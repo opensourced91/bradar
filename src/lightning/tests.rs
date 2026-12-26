@@ -270,7 +270,10 @@ async fn the_loop_fetches_marks_denied_features_and_goes_offline_and_back() {
     let node = Arc::new(MemoryNode::new());
     let hub = Arc::new(Hub::new());
     let task = spawn_poll(&node, &hub, &db, Allowed::all(), false);
-    let v = wait_for(&hub, "connected", |v| v.state == State::Connected).await;
+    let v = wait_for(&hub, "connected", |v| {
+        v.state == State::Connected && v.history.is_some()
+    })
+    .await;
     assert_eq!(v.node.as_ref().unwrap().alias, "fake-node");
     assert_eq!(v.channels.as_ref().unwrap().len(), 3);
     assert!(v.closed.is_none());
@@ -328,7 +331,12 @@ async fn a_five_call_macaroon_reads_no_payments_and_says_so() {
     locked(&node.payments).push(payment(1, PaymentStatus::Succeeded));
     let hub = Arc::new(Hub::new());
     let task = spawn_poll(&node, &hub, &db, allowed, false);
-    let v = wait_for(&hub, "connected", |v| v.state == State::Connected).await;
+    let v = wait_for(&hub, "connected", |v| {
+        v.state == State::Connected
+            && v.unavailable.iter().any(|u| u.feature == "payments")
+            && v.unavailable.iter().any(|u| u.feature == "invoices")
+    })
+    .await;
     task.abort();
     assert!(node.pages().is_empty(), "no ListPayments / ListInvoices");
     assert!(v.history.is_none() && v.channels.is_some());
