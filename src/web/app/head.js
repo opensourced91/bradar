@@ -132,7 +132,7 @@
     labelSources: { names: null, loading: false, failed: false },
     // The long lists' open folds (format.js foldMore / foldRuns, D58): ids, kept across renders.
     fold: new Set(),
-    labels: { counts: null, fmt: "age", file: null, fileName: "", age: false, preview: null },
+    labels: { counts: null, fmt: "age", file: null, fileName: "", age: false, preview: null, exportWarn: "" },
     bake: "lncli",        // Settings → Node: the bake command shown (lncli / umbrel)
     // Settings: `change` = the Node forms opened by Change (c: Electrum, ln: Lightning); `ask`
     // = the open passphrase confirm (settings.js openAsk).

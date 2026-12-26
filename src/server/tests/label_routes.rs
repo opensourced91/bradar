@@ -395,6 +395,141 @@ async fn confirm(state: &Arc<AppState>, jar: &Creds, token: &str) -> Result<u64,
         .map_err(|AppError(code, _)| code)
 }
 
+// The labels' routes: saving, inheriting and searching labels, export and import, their guards and bounds.
+/// `txid` made from a number (test data).
+fn bulk_txid(n: usize) -> String {
+    format!("{:064x}", 0xabc0_0000_0000usize + n)
+}
+
+/// Seed `n` stored txs paying 1,000 derived addresses of the segwit wallet, each with a label.
+fn seed_many_labelled_txs(conn: &mut Connection, n: usize) {
+    use bitcoin::secp256k1::Secp256k1;
+    use miniscript::{Descriptor, DescriptorPublicKey};
+    use std::str::FromStr;
+    let descriptor = fake::segwit_descriptor();
+    let parsed = Descriptor::<DescriptorPublicKey>::from_str(&descriptor).unwrap();
+    let single = parsed.into_single_descriptors().unwrap().remove(0);
+    let secp = Secp256k1::new();
+    let addrs: Vec<String> = (0..1_000u32)
+        .map(|i| {
+            crate::wallet::derivation::descriptor_address(&single, &secp, i)
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    let wallet_id = crate::wallet::config::wallet_id(&descriptor).unwrap();
+    let sql = conn.transaction().unwrap();
+    for (i, a) in addrs.iter().enumerate() {
+        sql.execute(
+            "INSERT OR IGNORE INTO addresses (address, wallet_id, chain, addr_index) \
+             VALUES (?1, ?2, 0, ?3)",
+            rusqlite::params![a, wallet_id, i as i64],
+        )
+        .unwrap();
+    }
+    for i in 0..n {
+        let txid = bulk_txid(i);
+        let address = &addrs[i % addrs.len()];
+        sql.execute(
+            "INSERT INTO txs (txid, height, block_time, fee, vsize, version, locktime) \
+             VALUES (?1, ?2, ?3, 4321, 141, 2, 0)",
+            rusqlite::params![txid, 700_000 + i as i64, 1_630_000_000 + i as i64 * 600],
+        )
+        .unwrap();
+        sql.execute(
+            "INSERT INTO outputs (txid, vout, value, address) VALUES (?1, 0, ?2, ?3)",
+            rusqlite::params![txid, 1_234_567 + i as i64, address],
+        )
+        .unwrap();
+        sql.execute(
+            "INSERT INTO inputs (txid, vin, prev_txid, prev_vout, value, address, sequence) \
+             VALUES (?1, 0, ?2, 0, ?3, 'bc1qstranger', 0)",
+            rusqlite::params![txid, "ee".repeat(32), 1_234_567 + i as i64 + 4321],
+        )
+        .unwrap();
+        sql.execute(
+            "INSERT INTO labels (type, ref, label) VALUES ('tx', ?1, ?2)",
+            rusqlite::params![txid, format!("Invoice 2024-{i:05} Acme")],
+        )
+        .unwrap();
+    }
+    sql.commit().unwrap();
+}
+
+// 60,000 labels export to more than the old 10 MB import limit; after the raise they import
+// back plain and encrypted, with no warning on the export.
+#[tokio::test]
+async fn labels_export_at_the_raised_limit_imports_back_plain_and_encrypted() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let dir = TempPath::dir("main_labels_big_round_trip");
+    let (state, jar, _paths) = vault_session(&node, &dir).await;
+    let db = Arc::clone(&locked(&state.unlocked).as_ref().unwrap().db);
+    seed_many_labelled_txs(&mut locked(&db), 60_000);
+    for format in ["jsonl", "age"] {
+        let (code, headers, bytes) = export(&state, &jar, PASS, format).await;
+        assert_eq!(code, StatusCode::OK, "{format}");
+        assert!(
+            !headers.contains_key("x-labels-export-warning"),
+            "{format}: within the import limits, no warning"
+        );
+        assert!(
+            bytes.len() > 10 * 1024 * 1024,
+            "{format}: over the old 10 MB limit ({} bytes)",
+            bytes.len()
+        );
+        let p = preview(&state, &jar, bytes, (format == "age").then_some(PASS))
+            .await
+            .unwrap_or_else(|e| panic!("{format}: {e:?}"));
+        assert_eq!(p["new"], json!(0), "{format}");
+        assert_eq!(p["replace"], json!(0), "{format}");
+        assert_eq!(p["ignored"], json!(0), "{format}");
+        assert_eq!(
+            p["details"].as_u64().unwrap() + p["unchanged"].as_u64().unwrap(),
+            60_000,
+            "{format}: all 60,000 labels accepted"
+        );
+    }
+    lock_session(&state).await;
+    wait_no_clients(&node).await;
+}
+
+// An export over the import line limit still downloads, with the warning header.
+#[tokio::test]
+async fn labels_export_over_the_import_limit_still_downloads_with_a_warning() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let dir = TempPath::dir("main_labels_export_over_limit");
+    let (state, jar, _paths) = vault_session(&node, &dir).await;
+    let db = Arc::clone(&locked(&state.unlocked).as_ref().unwrap().db);
+    {
+        let mut conn = locked(&db);
+        let sql = conn.transaction().unwrap();
+        let mut stmt = sql
+            .prepare("INSERT INTO labels (type, ref, label) VALUES ('xpub', ?1, 'L')")
+            .unwrap();
+        for i in 0..labels::bip329::MAX_IMPORT_LINES {
+            stmt.execute(rusqlite::params![format!("k{i}")]).unwrap();
+        }
+        drop(stmt);
+        sql.commit().unwrap();
+    }
+    let (code, headers, bytes) = export(&state, &jar, PASS, "jsonl").await;
+    assert_eq!(code, StatusCode::OK, "an export is never refused");
+    assert!(!bytes.is_empty());
+    assert!(
+        bytes.split(|&b| b == b'\n').count() > labels::bip329::MAX_IMPORT_LINES,
+        "over the line limit as the import counts it (the trailing newline leaves a last line)"
+    );
+    assert_eq!(
+        headers
+            .get("x-labels-export-warning")
+            .and_then(|v| v.to_str().ok()),
+        Some("1"),
+        "the download carries the warning"
+    );
+    lock_session(&state).await;
+    wait_no_clients(&node).await;
+}
+
 // Export: passphrase required (wrong → 403), plain and age, a download that is never
 // cached; the age file decrypts with the passphrase to the same records. Import: preview
 // (counts, replacements), confirm once, refusals (no/wrong passphrase, too much scrypt

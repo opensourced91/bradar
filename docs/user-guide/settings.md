@@ -397,6 +397,9 @@ passphrase:
 | **Plain text (BIP329)** | `bradar-labels-YYYY-MM-DD.jsonl` | Importing into another wallet. |
 
 The date is today's in UTC. The app writes nothing to disk: the download is the only copy.
+An export over the import limits (64 MB or 500,000 lines) still downloads in full, with a
+warning on the page: keep it, and to import it back with this app, decrypt it if it is
+encrypted and split it into files under the limits.
 
 > [!WARNING]
 > **Anyone who gets a plain-text export can read it.** It lists your transactions, addresses and
@@ -431,8 +434,10 @@ here, or not for your wallets.*
   pause); an encrypted file you import asks for its own.
 - Besides each label, an export holds what BIP329 suggests and the app knows: the wallet's
   *origin* (script type and key origin, no key), the block height (only at 6+ confirmations
-  and only while Live), time, fee and amount, an address's derivation path and the heights it
-  was used at.
+  and only while Live), time, fee and amount, an address's derivation path (the descriptor's own
+  path steps; left out when a multisig's keys take different steps) and the heights it was used
+  at (only at 6+ confirmations, and left out while the app isn't Live because an empty list
+  means the address is unused).
 - A preview is valid for 10 minutes and once only; locking or saving your settings drops it.
 - A record without a label leaves your label alone (BIP329's rule); on an item you already have,
   its origin still applies and is written back at the next export. An origin-only record for an
@@ -440,8 +445,10 @@ here, or not for your wallets.*
   kept and written back too, though not shown. When a file has several lines for the same item,
   they are merged field by field: a later label, origin or spendable value replaces an earlier
   one, while an omitted field leaves the earlier value.
-- Limits: **10 MB** and **100,000 lines** per file. A line that isn't valid BIP329 JSON stops
+- Limits: **64 MB** and **500,000 lines** per file. A line that isn't valid BIP329 JSON stops
   the import with its number (*line 12: not valid JSON*); nothing is imported.
+- An export that exceeds those limits still downloads in full, with a warning telling you to
+  split it into smaller files (after decrypting it, if it is encrypted) to import it back.
 - An encrypted file set to more decryption work than an `age -p` file (2¹⁸) is refused —
   re-encrypt it with `age -p`, or import it as plain text.
 

@@ -24,11 +24,16 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt;
 
-/// Largest import the server reads, in bytes (plain or `.age`).
-pub const MAX_IMPORT_BYTES: usize = 10 * 1024 * 1024;
+/// Largest import the server reads, in bytes (plain or `.age`). The whole file is read into
+/// memory before it can be checked; a 53 MB file with 250,005 labels took 6.2 s to read and
+/// about 170 MB more memory while it ran, so 64 MiB (67,108,864 bytes) leaves about 1.27× room
+/// over that measured case.
+pub const MAX_IMPORT_BYTES: usize = 64 * 1024 * 1024;
 
-/// Most lines an import may have (blank ones included).
-pub const MAX_IMPORT_LINES: usize = 100_000;
+/// Most lines an import may have (blank ones included). The same 250,005-label file took 6.2 s
+/// to read; 500,000 lines leaves about 2× room over it and bounds parsing the whole file in
+/// memory.
+pub const MAX_IMPORT_LINES: usize = 500_000;
 
 /// Longest `origin` kept, in bytes: an abbreviated descriptor is short; anything longer is
 /// dropped (the label itself is still imported).
@@ -210,10 +215,12 @@ pub struct ExportRecord<'a> {
     /// `tx`: signed sats entering the wallet(s); `input`/`output`: the coin's sats.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<i64>,
-    /// `addr`/`input`/`output`: `/chain/index` below the `origin`.
+    /// `addr`/`input`/`output`: the descriptor's own path steps and the address index, below
+    /// the `origin`; absent when a multisig's keys take different steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keypath: Option<String>,
-    /// `addr`: confirmed heights with activity on the address.
+    /// `addr`: settled heights (≥ 6 confirmations) with activity on the address; absent when
+    /// the tip is unknown (an empty list means "unused").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heights: Option<Vec<u32>>,
 }
@@ -339,6 +346,19 @@ fn script_type_only(full: &str) -> String {
     }
     out.extend(std::iter::repeat_n(')', depth));
     out
+}
+
+/// The derivation path steps every key of a single-path descriptor takes below its xkey,
+/// before the address index, with a leading `/` (`/1` for `…/1/*`; empty for `…/*`). `None`
+/// when its keys take different steps or a key is not an extended public key.
+pub fn child_path(single: &Descriptor<DescriptorPublicKey>) -> Option<String> {
+    let mut paths = single.iter_pk().map(|key| match key {
+        DescriptorPublicKey::XPub(k) if k.derivation_path.is_empty() => Some(String::new()),
+        DescriptorPublicKey::XPub(k) => Some(format!("/{}", k.derivation_path)),
+        _ => None,
+    });
+    let first = paths.next()??;
+    paths.all(|p| p.as_ref() == Some(&first)).then_some(first)
 }
 
 /// The extended public keys in a descriptor, in their standard form — what an `xpub` record

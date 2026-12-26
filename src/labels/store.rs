@@ -526,16 +526,16 @@ fn split_outpoint(reference: &str) -> Result<(&str, u32), Box<dyn Error>> {
 
 // ---------- export ----------
 
-/// A tx's height for BIP329: only once it has at least 6 confirmations, which needs the tip
-/// (known only while the app is live).
+/// A tx's or an address activity's height for BIP329: only once it has at least 6
+/// confirmations, which needs the tip (known only while the app is live).
 fn settled_height(height: u32, tip: Option<u32>) -> Option<u32> {
     tip.filter(|&t| height > 0 && t >= height.saturating_add(5))
         .map(|_| height)
 }
 
 /// Every stored label as BIP329 JSON Lines, with the optional fields this app knows (module
-/// docs of [`crate::labels::bip329`]); `tip` = the chain tip when live (for `height`). Built in a
-/// buffer scrubbed on drop: it is your whole labelled history.
+/// docs of [`crate::labels::bip329`]); `tip` = the chain tip when live (for `height` and an
+/// address's `heights`). Built in a buffer scrubbed on drop: it is your whole labelled history.
 pub fn export(
     conn: &Connection,
     config: &Config,
@@ -548,6 +548,21 @@ pub fn export(
             origins.insert(id, bip329::abbreviated_origin(&parsed));
         }
     }
+    let mut steps: HashMap<String, HashMap<u32, String>> = HashMap::new();
+    for wallet in &config.wallets {
+        let Ok(id) = wallet.id() else {
+            continue;
+        };
+        for (chain, single) in wallet.chains()? {
+            if let Some(path) = bip329::child_path(&single) {
+                steps.entry(id.clone()).or_default().insert(chain, path);
+            }
+        }
+    }
+    let keypath = |wallet: &str, chain: u32, index: u32| {
+        let step = steps.get(wallet)?.get(&chain)?;
+        Some(format!("{step}/{index}"))
+    };
     let rows = all(conn)?;
     let needs_derivation = rows.iter().any(|r| r.kind == LabelType::Addr);
     let owned = Ownership::new(conn, config, &[], needs_derivation)?;
@@ -577,7 +592,7 @@ pub fn export(
             }
             LabelType::Addr => {
                 if let Some((w, chain, index)) = owned.address(&r.reference) {
-                    rec.keypath = Some(format!("/{chain}/{index}"));
+                    rec.keypath = keypath(w, *chain, *index);
                     wallet = Some(w.clone());
                 }
                 let mut stmt = conn.prepare_cached(&format!(
@@ -588,7 +603,12 @@ pub fn export(
                 let heights = stmt
                     .query_map([&r.reference], |row| row.get::<_, u32>(0))?
                     .collect::<Result<Vec<_>, _>>()?;
-                rec.heights = Some(heights);
+                rec.heights = tip.map(|_| {
+                    heights
+                        .into_iter()
+                        .filter(|&h| settled_height(h, tip).is_some())
+                        .collect()
+                });
             }
             LabelType::Output | LabelType::Input => {
                 let (txid, index) = split_outpoint(&r.reference)?;
@@ -621,7 +641,7 @@ pub fn export(
                     if let Some((w, chain, index)) =
                         address.as_deref().and_then(|a| owned.address(a))
                     {
-                        rec.keypath = Some(format!("/{chain}/{index}"));
+                        rec.keypath = keypath(w, *chain, *index);
                         wallet = Some(w.clone());
                     }
                 }
