@@ -434,8 +434,9 @@ here, or not for your wallets.*
   pause); an encrypted file you import asks for its own.
 - Besides each label, an export holds what BIP329 suggests and the app knows: the wallet's
   *origin* (script type and key origin, no key), the block height (only at 6+ confirmations
-  and only while Live), time, fee and amount, an address's derivation path and the heights it
-  was used at.
+  and only while Live), time, fee and amount, an address's derivation path (the descriptor's own
+  path steps; left out when a multisig's keys take different steps) and the heights it was used
+  at.
 - A preview is valid for 10 minutes and once only; locking or saving your settings drops it.
 - A record without a label leaves your label alone (BIP329's rule); on an item you already have,
   its origin still applies and is written back at the next export. An origin-only record for an

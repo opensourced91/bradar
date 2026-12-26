@@ -548,6 +548,21 @@ pub fn export(
             origins.insert(id, bip329::abbreviated_origin(&parsed));
         }
     }
+    let mut steps: HashMap<String, HashMap<u32, String>> = HashMap::new();
+    for wallet in &config.wallets {
+        let Ok(id) = wallet.id() else {
+            continue;
+        };
+        for (chain, single) in wallet.chains()? {
+            if let Some(path) = bip329::child_path(&single) {
+                steps.entry(id.clone()).or_default().insert(chain, path);
+            }
+        }
+    }
+    let keypath = |wallet: &str, chain: u32, index: u32| {
+        let step = steps.get(wallet)?.get(&chain)?;
+        Some(format!("{step}/{index}"))
+    };
     let rows = all(conn)?;
     let needs_derivation = rows.iter().any(|r| r.kind == LabelType::Addr);
     let owned = Ownership::new(conn, config, &[], needs_derivation)?;
@@ -577,7 +592,7 @@ pub fn export(
             }
             LabelType::Addr => {
                 if let Some((w, chain, index)) = owned.address(&r.reference) {
-                    rec.keypath = Some(format!("/{chain}/{index}"));
+                    rec.keypath = keypath(w, *chain, *index);
                     wallet = Some(w.clone());
                 }
                 let mut stmt = conn.prepare_cached(&format!(
@@ -621,7 +636,7 @@ pub fn export(
                     if let Some((w, chain, index)) =
                         address.as_deref().and_then(|a| owned.address(a))
                     {
-                        rec.keypath = Some(format!("/{chain}/{index}"));
+                        rec.keypath = keypath(w, *chain, *index);
                         wallet = Some(w.clone());
                     }
                 }
