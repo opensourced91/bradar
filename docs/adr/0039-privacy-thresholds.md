@@ -76,3 +76,12 @@ writes the sentences from a kind and its data.
   fingerprint, deposits and close-in-time analysis see it.
 - **2026-12-25 — A join of one denomination plus change is recognised by ownership; the rule is
   D52's (see its same-date amendment).**
+- **2026-12-27 — The change of a move between your own wallets counts.** Moving part of a coin
+  to another of your wallets produces the same transaction bytes as a payment to a stranger, so
+  an observer can pick the change the same way. When every output is yours and there are at
+  least two, the single output on the change chain is the real change for `change_identifiable`:
+  the change is linked to your inputs and carries the same notes as a payment's change (the KYC
+  link included). The other output — the coin that arrived in your other wallet — stays unlinked:
+  an observer takes it for someone else's. `real_change` stays unchanged: the next-spend
+  questions to your server and the change-position habit keep using it, so self-transfers still
+  skip both; a single-output spend is still a sweep or consolidation, not a change.
