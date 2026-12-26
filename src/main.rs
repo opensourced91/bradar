@@ -30,7 +30,7 @@ use crate::cli::{Cli, Options};
 use crate::server::blocking::MAX_HISTORY_WORK;
 use crate::server::events::SSE_TIMING;
 use crate::server::gate::{Loopback, cookie_name};
-use crate::server::session::auto_lock_task;
+use crate::server::session::{Moment, auto_lock_task};
 use crate::server::{AppState, router, serve};
 use crate::storage::paths::{DirMove, LockError, Paths};
 use crate::wallet::config::Config;
@@ -38,7 +38,6 @@ use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 use tokio::sync::Semaphore;
 
 /// Where the dashboard listens: loopback only (D14). Only the port is configurable (`--port`).
@@ -112,7 +111,7 @@ async fn main() {
         kdf: Arc::new(Semaphore::new(1)),
         history_work: Arc::new(Semaphore::new(MAX_HISTORY_WORK)),
         paths,
-        last_activity: Mutex::new(Instant::now()),
+        last_activity: Mutex::new(Moment::now()),
         streams: Arc::new(AtomicUsize::new(0)),
         sse: SSE_TIMING,
         cookie_name: cookie_name(port),

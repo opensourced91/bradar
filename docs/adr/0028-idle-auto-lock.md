@@ -37,3 +37,15 @@ requests cannot keep it unlocked, and a 1-minute setting still gives a typist th
 lock is checked every 30 s once the grace has expired. The page learns of the lock on its next
 request (401 → the unlock screen), and after D30 at once through its event stream (`event:
 locked`).
+
+## Amendments
+
+- **2026-12-26 — time asleep counts.** Idle time is the larger of the uptime clock (`Instant`)
+  and the wall clock (`SystemTime`), recorded together as `Moment`: `Instant` stops while the
+  computer sleeps on macOS and Linux, so after a night with the lid closed a 15-minute setting
+  could still be unlocked. `SystemTime` counts sleep but can be set by hand; a wall clock set
+  back counts as zero, so the uptime clock decides then. The 30 s task alone was not enough: the
+  page's heartbeat uses `Date.now()`, so the first mouse move posts `/api/activity` at once on
+  wake and renewed the overdue session. The same check now also runs in `require_session`,
+  before every gated route's handler, through the same Lock path. A clock moved far forward can
+  lock once early; that fails safe.

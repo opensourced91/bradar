@@ -691,7 +691,7 @@ async fn run(tier: Tier, sync_only: bool, http_only: bool) -> AnyResult<()> {
         kdf: Arc::new(Semaphore::new(1)),
         history_work: Arc::new(Semaphore::new(server::blocking::MAX_HISTORY_WORK)),
         paths,
-        last_activity: Mutex::new(Instant::now()),
+        last_activity: Mutex::new(server::session::Moment::now()),
         streams: Arc::new(AtomicUsize::new(0)),
         sse: server::events::SSE_TIMING,
         cookie_name: cookie_name.clone(),

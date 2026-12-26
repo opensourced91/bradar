@@ -26,7 +26,7 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `blocking.rs` — `read_db`, `run_blocking`, `run_history`, `kdf_permit`,
   `throttle`, `MAX_HISTORY_WORK`.
 - `session.rs` — `setup`, `unlock`, `logout`, `lock_session`, `restart_engine`,
-  `reconcile_ownership`, `auto_lock_task`.
+  `reconcile_ownership`, `auto_lock_task`, `Moment`.
 - `events.rs` — `events` (the SSE stream, D30), `StreamSlot`, `MAX_STREAMS_PER_SESSION`.
 - `assets.rs` — `ASSETS`, `APP_JS` (the parts of `web/app/` joined), `SECURITY_HEADERS`.
 - Tests: `server/tests/` — `mod.rs` the shared helpers, one file per area (`gate.rs`,
