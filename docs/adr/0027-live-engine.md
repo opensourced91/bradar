@@ -93,5 +93,3 @@ cannot write after a stop.
   limit); Refresh (`scan.rs`) kept its own short-lived connection. D30 retired both, along with the
   network single-flight slot (its only users); a rescan is single-flighted inside
   `Engine::rescan`.
-- **2026-12-26.** Every connection now waits for the `server.version` reply before catch-up
-  (protocol 1.6), so a connect can take up to ~250 s over Tor instead of ~130 s.

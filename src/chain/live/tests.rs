@@ -1588,6 +1588,7 @@ fn a_closed_write_gate_writes_nothing() {
     let path = TempPath::db("live_gate");
     let db = open_db(&path);
     let mut client = ElectrumClient::connect(&node.proxy(), ONION, 50001).unwrap();
+    client.identify().unwrap();
     let address = fake::address(&seg(), 0, 1);
     let history = client
         .histories(std::slice::from_ref(&address), &mut ReplyBudget::batch())
@@ -1630,6 +1631,7 @@ fn catch_up_reply_budget_fails_the_whole_round_without_writing() {
     let path = TempPath::db("live_round_reply_budget");
     let db = open_db(&path);
     let mut client = ElectrumClient::connect(&node.proxy(), ONION, 50001).unwrap();
+    client.identify().unwrap();
     let address = fake::address(&seg(), 0, 1);
     let history = client
         .histories(std::slice::from_ref(&address), &mut ReplyBudget::batch())
@@ -1668,6 +1670,7 @@ fn parents_count_toward_the_pending_refresh_reply_budget() {
     let path = TempPath::db("live_pending_parent_budget");
     let db = open_db(&path);
     let mut client = ElectrumClient::connect(&node.proxy(), ONION, 50001).unwrap();
+    client.identify().unwrap();
     let ids = vec![funding(&data, 0, 4).to_string()];
     let mut budget = ReplyBudget::new("pending test", 1024 * 1024, 1);
     let txs = sync::fetch_txs(&mut client, &ids, &mut budget).unwrap();
@@ -1824,6 +1827,51 @@ fn a_version_error_ends_as_an_ordinary_offline_with_the_servers_words() {
     assert_eq!(node.requests(), 1);
     assert_eq!(node.requests_of(HEADERS), 0);
     assert!(engine.pending_reader().snapshot().is_none());
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// A server that answers the version with an error still counts as the last contact.
+#[test]
+fn a_refused_version_is_still_a_contact() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    node.refuse_version("unsupported protocol version: 1.4");
+    let path = TempPath::db("live_version_contact");
+    let db = open_db(&path);
+    let started = unix_now();
+    let engine = start(
+        &node,
+        &db,
+        Timing {
+            backoff_min: Duration::from_secs(30),
+            backoff_max: Duration::from_secs(30),
+            ..timing()
+        },
+    );
+    let view = engine.wait_for("offline", |v| v.phase == "offline");
+    assert!(view.last_contact >= Some(started), "{view:?}");
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// The version reply is bound by the engine's own call deadline, not the 120 s constant.
+#[test]
+fn the_version_reply_obeys_the_engine_deadline() {
+    let mut chain = fake::demo_chain();
+    chain.trickle(Duration::from_millis(50)); // the version reply takes over 3 s
+    let node = FakeElectrum::start(chain).unwrap();
+    let path = TempPath::db("live_version_deadline");
+    let db = open_db(&path);
+    let engine = start(
+        &node,
+        &db,
+        Timing {
+            call_deadline: Duration::from_millis(300),
+            backoff_min: Duration::from_secs(30),
+            backoff_max: Duration::from_secs(30),
+            ..timing()
+        },
+    );
+    engine.wait_for("offline", |v| v.phase == "offline");
+    assert_eq!(node.requests_of(HEADERS), 0);
     assert!(engine.stop(Duration::from_secs(5)));
 }
 
@@ -2163,6 +2211,7 @@ fn mempool_payments_and_spends_become_classified_pending_txs() {
 /// The tx the fake serves under `txid`.
 fn node_tx(node: &FakeElectrum, txid: bitcoin::Txid) -> Transaction {
     let mut client = ElectrumClient::connect(&node.proxy(), ONION, 50001).unwrap();
+    client.identify().unwrap();
     let hex = client
         .transactions_hex(&[txid.to_string()], &mut ReplyBudget::batch())
         .unwrap()

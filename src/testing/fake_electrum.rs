@@ -12,7 +12,8 @@
 //!    must start with `server.version`: the fake refuses any other first message with
 //!    `use server.version to identify client` and closes the connection, and refuses a second
 //!    `server.version` with `server.version already sent` (protocol 1.4).
-//!    [`FakeElectrum::refuse_version`] makes `server.version` itself answer with an error.
+//!    [`FakeElectrum::refuse_version`] makes `server.version` itself answer with an error and
+//!    close the connection.
 //!
 //! The data comes from a [`FakeChain`]: a list of REAL `bitcoin::Transaction`s with heights
 //! (0 = mempool). Everything the server answers is derived from it — `get_history`,
@@ -879,7 +880,8 @@ impl FakeElectrum {
         deliver(pushes);
     }
 
-    /// Hostile: answer `server.version` with an error reply carrying `message`.
+    /// Hostile: answer `server.version` with an error reply carrying `message`, then close the
+    /// connection (as ElectrumX does).
     pub fn refuse_version(&self, message: &str) {
         lock(&self.shared.node).version_error = Some(message.to_string());
     }
@@ -1047,7 +1049,9 @@ fn serve(stream: TcpStream, shared: &Shared) -> io::Result<()> {
                 } else {
                     None
                 };
-                (answer, chatter, node.index.trickle, false)
+                // A refused `server.version` is an error reply and a disconnect (ElectrumX).
+                let close = method == "server.version" && node.version_error.is_some();
+                (answer, chatter, node.index.trickle, close)
             }
         };
         let reply = match answer {
@@ -1249,6 +1253,32 @@ mod tests {
             json!({"id": 2, "method": "blockchain.headers.subscribe", "params": []}),
         );
         assert_eq!(reply["result"]["height"], 140);
+    }
+
+    // `refuse_version`: an error reply to `server.version`, then the connection closes.
+    #[test]
+    fn refuse_version_answers_with_an_error_and_closes() {
+        let fake = FakeElectrum::start(demo_chain()).unwrap();
+        fake.refuse_version("unsupported protocol version: 1.4");
+        let (mut s, mut r) = raw_client(&fake);
+        let reply = rpc(
+            &mut s,
+            &mut r,
+            json!({"id": 1, "method": "server.version", "params": ["", "1.4"]}),
+        );
+        assert_eq!(
+            reply["error"]["message"],
+            "unsupported protocol version: 1.4"
+        );
+        r.get_ref()
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let mut rest = String::new();
+        assert_eq!(
+            r.read_line(&mut rest).unwrap(),
+            0,
+            "the refused connection was not closed"
+        );
     }
 
     // The served data is real Bitcoin data: tx hex hashes to its txid; headers parse with the

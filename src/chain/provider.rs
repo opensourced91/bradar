@@ -13,11 +13,12 @@
 //! [`ElectrumClient::block_times`]): requests are pipelined in chunks of 100 per round-trip,
 //! because on Tor latency — not bandwidth — dominates.
 //!
-//! **Version identification (protocol 1.6).** Every connection starts with
-//! `server.version("", "1.4")`, before any other request and never pipelined: ElectrumX 1.19
-//! and later refuses a client whose first message is anything else. The empty client name leaves
-//! no app name or version in the server's log, protocol 1.4 keeps the `blockchain.scripthash.*`
-//! methods this client uses (1.7 replaces them), and the server's version text is not checked.
+//! **Version identification (protocol 1.6).** Every connection must be identified first with
+//! [`ElectrumClient::identify`] — `server.version("", "1.4")`, before any other request and never
+//! pipelined: ElectrumX 1.19 and later refuses a client whose first message is anything else.
+//! The empty client name leaves no app name or version in the server's log, protocol 1.4 keeps
+//! the `blockchain.scripthash.*` methods this client uses (1.7 replaces them), and the server's
+//! version text is not checked.
 //!
 //! **Notification routing (D24c, D27).** Once we subscribe (the live engine, `crate::chain::live`), the
 //! node pushes *notifications* on the same connection, interleaved with replies. Every incoming
@@ -394,11 +395,11 @@ pub struct ElectrumClient {
 }
 
 impl ElectrumClient {
-    /// Open a Tor connection to `onion:port` via the SOCKS5 `proxy`, then identify this client
-    /// with `server.version("", "1.4")` — the connection's first message. Both the TCP connect
-    /// to the proxy and the whole handshake (incl. Tor's circuit build) are time-bounded.
-    /// Fails if Tor isn't running, the proxy address is wrong, the hidden service is unreachable,
-    /// or the server refuses `server.version`.
+    /// Open a Tor connection to `onion:port` via the SOCKS5 `proxy`. Both the TCP connect to the
+    /// proxy and the whole handshake (incl. Tor's circuit build) are time-bounded.
+    /// Fails if Tor isn't running, the proxy address is wrong, or the hidden service is unreachable.
+    /// Call [`ElectrumClient::identify`] before any other request: it must be the connection's
+    /// first message.
     // An *associated function* (no `self`) — like a constructor / classmethod.
     // `Self` is shorthand for the type we're impl-ing (ElectrumClient).
     pub fn connect(
@@ -416,9 +417,7 @@ impl ElectrumClient {
         );
         socks5::handshake(&mut stream, onion, port)
             .map_err(|e| format!("tor: could not reach the Electrum onion service: {e}"))?;
-        let mut client = Self::from_stream(stream, CALL_DEADLINE);
-        client.identify()?;
-        Ok(client)
+        Ok(Self::from_stream(stream, CALL_DEADLINE))
     }
 
     /// Name this connection to the server (`server.version`), the first message on every
@@ -426,7 +425,7 @@ impl ElectrumClient {
     /// stays empty so the server's log learns no app name or version; protocol 1.4 keeps the
     /// `blockchain.scripthash.*` methods this client uses (1.7 replaces them). The server's
     /// version text is not checked. Not pipelined: this reply is awaited before anything else.
-    fn identify(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn identify(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         self.call("server.version", json!(["", "1.4"]))?;
         Ok(())
     }

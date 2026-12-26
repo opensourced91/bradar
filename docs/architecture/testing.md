@@ -73,7 +73,7 @@ the app.
   hashing to its txid), `block.header` (valid 80-byte headers stamped `block_time(h)`) and
   `headers.subscribe` all derive from it. Hostile switches: `substitute(asked, served)`,
   `trickle(delay)`, and on the handle `refuse_version(message)` (an error answer to
-  `server.version`).
+  `server.version`, then the connection closes).
 - **A live fake** (D27). The chain can change while clients are connected — `pay(address, sats)`
   (a mempool tx, signalling RBF like every mempool tx the fake builds), `pay_many(address, sats,
   n)` (in one change), `spend_coin(address)` (a mempool tx spending a coin there, D30),

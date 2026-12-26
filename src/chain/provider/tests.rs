@@ -117,11 +117,11 @@ fn read_capped_line_reads_a_normal_line() {
 
 // ---- Hostile-server limits, against a fake Electrum server on loopback ----
 
-// Protocol 1.6 (ElectrumX 1.19 and later): every connection starts with `server.version` —
-// before anything else, not pipelined — with an empty client name and protocol 1.4. The server's
-// version text is not checked.
+// Protocol 1.6 (ElectrumX 1.19 and later): `identify` sends `server.version` — before anything
+// else, not pipelined — with an empty client name and protocol 1.4. The server's version text
+// is not checked.
 #[test]
-fn connect_identifies_with_server_version_before_anything_else() {
+fn identify_sends_server_version_before_anything_else() {
     use crate::testing::fake_electrum::FAKE_ONION;
     use std::sync::{Arc, Mutex};
 
@@ -175,6 +175,7 @@ fn connect_identifies_with_server_version_before_anything_else() {
     });
 
     let mut client = ElectrumClient::connect(&addr.to_string(), FAKE_ONION, 50001).unwrap();
+    client.identify().unwrap();
     client.ping().unwrap();
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen[0]["method"], "server.version", "{seen:?}");
