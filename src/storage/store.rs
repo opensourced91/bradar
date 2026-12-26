@@ -24,6 +24,12 @@
 //! your own words — the one thing a rescan can't rebuild. Its queries live in
 //! `crate::labels::store`; a reorg or a rescan never touches it, and forgetting a wallet deletes
 //! that wallet's labels together with its history, in the same transaction.
+//!
+//! **What a removal is allowed to purge (D21, D44).** `meta.pending_forget` marks what a config
+//! save is removing (wallet ids and/or `lightning`): written before the vault write, cleared
+//! after the purge. Unlock purges only unlisted wallets and Lightning rows the mark names
+//! ([`pending_forget`]); anything else unlisted is refused unchanged by
+//! `crate::storage::access::check_listed`.
 
 use crate::storage::db_key::DbKey;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -706,6 +712,55 @@ pub fn recorded_wallet_ids(conn: &Connection) -> Result<Vec<String>, Box<dyn Err
         .query_map([], |r| r.get(0))?
         .collect::<Result<Vec<String>, _>>()?;
     Ok(ids)
+}
+
+/// The `meta` key naming what a config save is removing: wallet ids, and [`FORGET_LIGHTNING`]
+/// for the Lightning history, space-separated. Written **before** the vault write and cleared
+/// after the purge, so an unlock can tell a removal the user confirmed from a vault older than
+/// this history (D21, D44).
+const PENDING_FORGET: &str = "pending_forget";
+
+/// Stands for the Lightning history in the pending-removal mark (never a wallet id: those have
+/// 8 characters).
+pub const FORGET_LIGHTNING: &str = "lightning";
+
+/// What a config save began to remove and may not have finished ([`PENDING_FORGET`]).
+pub fn pending_forget(
+    conn: &Connection,
+) -> Result<std::collections::BTreeSet<String>, Box<dyn Error>> {
+    let found: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [PENDING_FORGET],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(found
+        .iter()
+        .flat_map(|v| v.split_whitespace())
+        .map(str::to_string)
+        .collect())
+}
+
+/// Replace the pending-removal mark ([`pending_forget`]); an empty set removes it.
+pub fn set_pending_forget(
+    conn: &Connection,
+    what: &std::collections::BTreeSet<String>,
+) -> Result<(), Box<dyn Error>> {
+    if what.is_empty() {
+        conn.execute("DELETE FROM meta WHERE key = ?1", [PENDING_FORGET])?;
+    } else {
+        let list = what
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            [PENDING_FORGET, &list],
+        )?;
+    }
+    Ok(())
 }
 
 /// The garbage-collection step shared by every purge: delete each stored tx that no longer

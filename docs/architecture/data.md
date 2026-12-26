@@ -168,8 +168,13 @@ sequenceDiagram
       H-->>P: 409 with what to do — history.db unchanged
     else v8 (up to v16)
       A->>S: open read-write, run any pending migration (v8 → v9 → v10 → v11 → v12 → v13 → v14 → v15 → v16)
-      H->>H: reconcile, open the session, start the live engine
-      H-->>P: 200 + session cookie
+      H->>H: check_listed — recorded wallets or Lightning rows the config doesn't list, with no pending-removal mark explaining them?
+      alt unlisted history no mark explains
+        H-->>P: 428 AccessError::Unlisted with what to do — history.db unchanged
+      else
+        H->>H: reconcile the marked removals, clear the mark, open the session, start the live engine
+        H-->>P: 200 + session cookie
+      end
     end
   end
   Note over P,S: Change passphrase — POST /passphrase
@@ -181,15 +186,17 @@ sequenceDiagram
 
 #### Which data opens (D38)
 
-Unlock (`access::open`) and Setup (`access::create`) open only what this version can use as
-it is; everything else is answered with **409** and a message saying what to do, and the files
-are only **read** — byte-identical afterwards (tested: SHA-256, size, mode and mtime of every
-file in the data dir).
+Unlock (`access::open`, then `access::check_listed`) and Setup (`access::create`) open only what
+this version can use as it is; everything else is answered with **409** (or **428** for an
+unlisted history, `AccessError::Unlisted`) and a message saying what to do, and the files are
+only **read** — byte-identical afterwards (tested: SHA-256, size, mode and mtime of every file in
+the data dir).
 
 | Found | Answer |
 |---|---|
 | A current vault (format 2, flag off) whose descriptors have mainnet extended keys and whose config passes the onion/proxy rules, over a `history.db` at schema **8** (`store::BASELINE_VERSION`) up to the latest | Opens; any pending migration runs |
 | A current vault and **no** `history.db` | Opens; a new DB is created through every migration |
+| The vault's config doesn't list recorded wallets or stored Lightning rows, and no pending-removal mark (`meta.pending_forget`) explains them | 428 `AccessError::Unlisted` from `access::check_listed`: what is there, that nothing changed, and to put back the newer `vault.age` or follow the guide's Backup and restore steps |
 | `vault.age` in the old format (`vault::OldFormat`) | 409 `OLD_VAULT_MSG`: move `vault.age` and `history.db` aside, set up again |
 | A stored descriptor with a non-mainnet extended key | 409: move both aside, set up again with mainnet descriptors |
 | A stored config that breaks D29 | 409: move both aside, set up again with an onion host, an Electrum port from 1 to 65535 and a local proxy |
@@ -310,7 +317,7 @@ erDiagram
 | `outputs` | (`txid`, `vout`) PK, `value`, `address` | **Every** output of a stored tx. Whether it is ours is never stored (D21). Index on `address` (**v3**, the ownership JOIN). **v4** dropped the legacy positional stamps `wallet`/`chain`/`addr_index` and their index. |
 | `inputs` | (`txid`, `vin`) PK, `prev_txid`, `prev_vout`, **v2:** `value`, `address` | The spent outpoint plus its resolved value/address (both `NULL` for a coinbase; `address` alone `NULL` for a non-standard script); the API reads any other `NULL` as unknown. Index on (`prev_txid`, `prev_vout`); **v7:** on `address` ("which stored txs spend from this address?"). **v9:** `sequence` (`nSequence`, a `u32` in an INTEGER) and `low_r` (1 = every ECDSA signature low-R, 0 = not, `NULL` = Taproot, unknown script, unparseable, or stored before v9 — `privacy::fingerprint::low_r`, D43). |
 | **v3** `addresses` | `address` PK, `wallet_id`, `chain`, `addr_index`, **v7:** `status` | Every **used** address of every configured wallet, under the wallet's id. The ownership source of truth. Index on (`wallet_id`, `chain`, `addr_index`). `status` = the Electrum status of the history the store last mirrored for it (`NULL` = not processed yet, or cleared by a rescan); saved only together with the store changes it stands for (D27). An address whose history becomes empty (every tx it had vanished in a reorg) has its row removed — it is unused again. |
-| **v3** `meta` | `key` PK, `value` | Key/value flags. `rescan_refetch` = a rescan from scratch began (written with `clear_statuses`, in one transaction) and its catch-up hasn't completed; removed when it does (D44). `ln_node` = the node pubkey the Lightning rows belong to; `ln_older_payments` / `ln_older_invoices` = `done` or `capped` once the older entries were all fetched (D46); **v16:** `ln_cln_payments_seen` = the highest Core Lightning created index ever processed, in or out of storage (D62). All `ln_` keys and the part rows are purged together with the node's rows. |
+| **v3** `meta` | `key` PK, `value` | Key/value flags. `pending_forget` = what a config save is removing: space-separated wallet ids and/or `lightning`; written before the vault write and cleared after the purge (D21/D44), so an unlock can finish a confirmed removal and refuse any other unlisted history. `rescan_refetch` = a rescan from scratch began (written with `clear_statuses`, in one transaction) and its catch-up hasn't completed; removed when it does (D44). `ln_node` = the node pubkey the Lightning rows belong to; `ln_older_payments` / `ln_older_invoices` = `done` or `capped` once the older entries were all fetched (D46); **v16:** `ln_cln_payments_seen` = the highest Core Lightning created index ever processed, in or out of storage (D62). All `ln_` keys and the part rows are purged together with the node's rows. |
 | **v10** `ln_payments` | (`node_pubkey`, `idx`) PK, `payment_hash`, `amount_msat`, `fee_msat`, `status`, `created`, `settled`, `destination`, **v16:** `groupid`, `compacted`, `sealed_upto` | Your node's payments (D46): `idx` = LND's `payment_index` (for a Core Lightning head, its first part's created index); `status` `in_flight` \| `succeeded` \| `failed`, plus the internal `not_stored` tombstone for a Core Lightning group that became not stored (filtered from every list, count and summary; **v16**, D62); `destination` = the last hop of the succeeded attempt. **v16** (D62): `groupid` = Core Lightning's 64-bit group id as decimal text (`NULL` = LND row), `compacted` = 1 once a Core Lightning head is final and its parts are gone (0 for LND rows), `sealed_upto` = a failed Core Lightning group's `ln_cln_payments_seen` at the seal (`NULL` otherwise). Indexes on (`node_pubkey`, `created`, `idx`), (`node_pubkey`, `status`, `idx`), and **v16:** (`node_pubkey`, `payment_hash`, `groupid`) for the head lookup. See [Lightning payments](lightning.md#lightning-payments-d46). |
 | **v10** `ln_invoices` | (`node_pubkey`, `idx`) PK, `payment_hash`, `amount_msat`, `status`, `created`, `settled`, `expires`, `memo`, `keysend`, **v13:** `route_hints` | Your node's invoices: `idx` = `add_index` (for Core Lightning, `created_index`); `status` `open` \| `settled` \| `canceled`, plus **v16** `deleted_unknown` (D62 choice 6: an open Core Lightning invoice a checked reread proved absent — its final state is unknown, never canceled); `amount_msat` = paid when settled, asked otherwise; `memo` ≤ 1,024 bytes, `NULL` for keysend / AMP; `route_hints` = how many route hints it carried (`NULL` = stored before v13, refilled by a rescan from scratch, D50). Indexes on (`node_pubkey`, `settled`, `idx`), **v11:** (`node_pubkey`, `payment_hash`, `idx`) — the hash lookups, the Payments memo in `idx` order —, (`node_pubkey`, `status`, `idx`). |
 | **v16** `ln_payment_parts` | (`node_pubkey`, `payment_hash`, `groupid`, `idx`) PK, `amount_msat`, `fee_msat`, `status`, `created`, `settled`, `destination` | Core Lightning's live sendpay attempt / MPP parts while a payment group is open (D62 choice 5): every lookup is by (`node_pubkey`, `payment_hash`, `groupid`) and each part row carries its hash; `idx` = `created_index`; `groupid` is decimal text. Parts are deleted when their group compacts or is tombstoned and purged with the node's rows. Bounds: `CLN_PARTS_PER_GROUP` live parts per group, `CLN_MAX_PART_ROWS` rows in all ([Lightning payments](lightning.md#core-lightnings-grouped-payments-d62-choice-5)). |
@@ -321,7 +328,7 @@ erDiagram
 **Migrations** are an append-only array `MIGRATIONS` in `storage/store/migrations.rs`: entry *i* upgrades version
 *i* → *i+1*; `migrate()` runs every entry above the DB's `PRAGMA user_version`, each in its own
 transaction together with its version bump. Never edit a shipped entry — add a new one.
-Migrations run at open, *before* `reconcile`. **Baseline (D38):** an *existing* DB opens only at
+Migrations run at open, *before* `check_listed` and `reconcile`. **Baseline (D38):** an *existing* DB opens only at
 `BASELINE_VERSION` = **8** or later — older and newer ones are refused untouched
 ([Which data opens](#which-data-opens-d38)) — so an existing DB runs at most the v9 to v16 steps (the
 previous version's v8 → v9 → v10 → v11 → v12 → v13 → v14 → v15 → v16), and the earlier steps only ever run in full, on a new DB. Before 1.0 they are squashed into one baseline schema
@@ -382,20 +389,38 @@ an extra filter. It is kept by:
    `AddressConflict`, which sync turns into an error naming both wallets (the overlap backstop
    beyond index 20).
 3. **Forget on remove** (`store::forget_wallets`), on `/config` save for every id in the old
-   config but not the new one (editing a descriptor = remove + add). ONE transaction: delete
+   config but not the new one (editing a descriptor = remove + add), and any id a previous save
+   left in the pending-removal mark (`meta.pending_forget`). ONE transaction: delete
    those wallets' `addresses` rows, then every tx that no longer touches a remaining owned
    address — no output paying an owned address, no input whose `address` is owned, and no input
    whose `(prev_txid, prev_vout)` leads to a stored output paying an owned address (the path
    for an input row with a `NULL` `address`) — with its outputs and inputs, and the labels
    that go with them (`LabelPurge`, D34). Txs shared with a remaining wallet stay. Then `VACUUM`
    outside the transaction (best effort, D44). **Order** in `/config` (D44): verify the
-   passphrase → save the vault atomically → purge. A failed vault write (or a crash before it)
-   deletes nothing — no label is lost; a purge that fails, or a crash between the two, leaves
-   the new vault over stale rows, which step 4 forgets at the next unlock.
-4. **Self-healing at unlock** (`ownership::reconcile`, also at setup): forget every `wallet_id`
-   in `addresses` that isn't in the decrypted config, then align the chains (step 5). A reconcile failure is logged
-   (`history: ownership check failed …`) but doesn't block unlocking, so the config can still be
-   fixed; it retries at the next unlock.
+   passphrase → record what is removed in the pending-removal mark in `meta` (the forgotten
+   wallet ids, and `lightning` when no node remains and rows are stored; joining any earlier
+   mark, written only when it changes, and if it can't be written the save is refused) → save
+   the vault atomically → purge the marked wallets still absent from the config (and
+   `lightning::store::forget` when no node remains) → clear the mark once both purges succeeded.
+   A failed vault write (or a crash before it) restores the earlier mark and deletes nothing —
+   no label is lost. A purge
+   that fails, or a crash between the vault write and the mark clear, leaves the mark and the
+   new vault over the remaining rows, which step 4 finishes at the next unlock (only what the
+   mark names).
+4. **Finish marked removals, refuse any other unlisted history at unlock**
+   (`access::check_listed`, `ownership::reconcile`, `lightning::store::reconcile`; the reconciles
+   also run at setup, where a fresh DB has nothing to refuse): before any reconcile,
+   `check_listed` compares the recorded wallet ids and stored Lightning rows with the decrypted
+   config and the `pending_forget` mark. Any the config lacks and the mark doesn't name — an
+   older `vault.age` beside a newer `history.db`, or a removal begun under an earlier version,
+   which has no mark — is refused unchanged (**428** `AccessError::Unlisted`: what is there,
+   that nothing changed, and to put the newer vault back or follow the guide's Backup and restore
+   steps). Then `ownership::reconcile` forgets only recorded ids the config lacks and the mark
+   names, aligns the chains (step 5) and drops orphan next-spend rows; `lightning::store::reconcile`
+   deletes the Lightning history only when no node is configured and the mark names `lightning`.
+   Both successes clear the mark. A reconcile failure is logged (`history: ownership check failed
+   …`) but doesn't block unlocking, keeps the mark, and retries at the next unlock, so the config
+   can still be fixed.
 5. **A wallet's chain follows its marker** (D49, `ownership::align_chains`): a single-path
    wallet's addresses all sit on its one chain, numbered by `Wallet::chains` (its `chain`
    marker, absent = 0). When a save changes the marker — the node's change wallet marked

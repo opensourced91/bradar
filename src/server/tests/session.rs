@@ -380,3 +380,323 @@ async fn setup_refuses_an_existing_vault_first_and_caps_its_body() {
 }
 
 // ---- Lightning (D45): settings through the config route, the gated view, the nudge ----
+
+// An older vault.age (same DB key) put back beside a newer history.db unlocks with a refusal
+// that changes nothing — history, labels and Lightning rows stay — and says what to do; the
+// newer vault opens everything again.
+#[tokio::test]
+async fn unlocking_with_an_older_vault_changes_nothing_and_says_what_to_do() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let lnd = testing::fake_lnd::FakeLnd::start(testing::fake_lnd::Mode::Normal).await;
+    node.forward(testing::fake_lnd::LND_PORT, lnd.server());
+    let dir = TempPath::dir("older_vault_unlock");
+    let paths = Paths::in_dir(dir.to_path_buf());
+    let state = Arc::new(AppState {
+        paths: paths.clone(),
+        ..test_state()
+    });
+    // Setup with wallet A (Taproot) only; keep a copy of the vault from that moment.
+    let mut cfg = demo_config(node.proxy());
+    let segwit = cfg.wallets.remove(0);
+    let (config, db) = storage::access::create(&paths, cfg.clone(), PASS)
+        .ok()
+        .unwrap();
+    let old_vault = std::fs::read(&paths.vault).unwrap();
+    let creds = test_session(&state, config, db);
+    wait_view(&state, "live", |v| v.phase == "live").await;
+    // Later: wallet B (Segwit) and a Lightning node are added through the real config save.
+    let mut wallets = cfg.wallets.clone();
+    wallets.push(segwit);
+    let body = serde_json::json!({
+        "passphrase": PASS,
+        "wallets": wallets,
+        "tor_proxy": cfg.tor_proxy,
+        "electrum_onion": cfg.electrum_onion,
+        "electrum_port": cfg.electrum_port,
+        "gap_limit": cfg.gap_limit,
+        "lightning": {
+            "onion": fake::FAKE_ONION,
+            "port": testing::fake_lnd::LND_PORT,
+            "macaroon": lnd.macaroon_hex(),
+        },
+    });
+    let saved = save_config_current(
+        State(Arc::clone(&state)),
+        creds.clone(),
+        Json(serde_json::from_value(body).unwrap()),
+    )
+    .await;
+    assert_eq!(status(saved), StatusCode::OK);
+    let count = |paths: &Paths, sql: &str| -> i64 {
+        let key = storage::vault::load(&paths.vault, PASS).unwrap().db_key;
+        let conn = storage::store::open(&paths.db, &key).unwrap();
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    const LN: &str = "SELECT (SELECT COUNT(*) FROM ln_payments) + (SELECT COUNT(*) FROM \
+                      ln_invoices) + (SELECT COUNT(*) FROM ln_channel_txs)";
+    for _ in 0..1000 {
+        if count(&paths, LN) >= 22 && count(&paths, "SELECT COUNT(*) FROM txs") >= 5 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let a = fake::address(&fake::taproot_descriptor(), 0, 2).to_string();
+    let b = fake::address(&fake::segwit_descriptor(), 0, 1).to_string();
+    for (address, label) in [(&a, "label of A"), (&b, "label of B")] {
+        let body = serde_json::json!({"type": "addr", "ref": address, "label": label});
+        let r = server::routes::labels::save(
+            State(Arc::clone(&state)),
+            creds.clone(),
+            Ok(Json(serde_json::from_value(body).unwrap())),
+        )
+        .await;
+        assert!(r.is_ok());
+    }
+    lock_session(&state).await;
+    let new_vault = std::fs::read(&paths.vault).unwrap();
+    let show = || {
+        (
+            count(&paths, "SELECT COUNT(DISTINCT wallet_id) FROM addresses"),
+            count(&paths, "SELECT COUNT(*) FROM txs"),
+            count(&paths, "SELECT COUNT(*) FROM labels"),
+            count(&paths, LN),
+        )
+    };
+    let before = show();
+    assert_eq!(before, (2, 5, 2, 22));
+    let history_before = std::fs::read(&paths.db).unwrap();
+    // Only the old vault is put back; the node is stopped, so nothing could be refetched.
+    std::fs::write(&paths.vault, &old_vault).unwrap();
+    drop(node);
+    let addr = serve(Arc::clone(&state)).await;
+    let host = format!("127.0.0.1:{}", addr.port());
+    let form = format!("passphrase={}", PASS.replace(' ', "+"));
+    let request = format!(
+        "POST /unlock HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{form}",
+        form.len()
+    );
+    let answer = http(addr, &request, "\"key\"").await;
+    assert_eq!(
+        show(),
+        before,
+        "unlocking with the older vault changed the history"
+    );
+    assert_eq!(
+        std::fs::read(&paths.db).unwrap(),
+        history_before,
+        "the refusal changed history.db"
+    );
+    assert!(locked(&state.unlocked).is_none(), "no session may open");
+    assert!(
+        answer.starts_with("HTTP/1.1 428"),
+        "expected a refusal, got: {answer}"
+    );
+    let body = answer.split("\r\n\r\n").nth(1).unwrap_or("");
+    assert!(body.contains("Nothing was changed"), "{body}");
+    assert!(body.contains("Backup and restore"), "{body}");
+    assert!(body.contains("1 wallet"), "{body}");
+    assert!(body.contains("Lightning history"), "{body}");
+    // Put the newer vault back: everything is still there and unlocks.
+    std::fs::write(&paths.vault, &new_vault).unwrap();
+    let form = Form(UnlockForm {
+        passphrase: PASS.into(),
+    });
+    let opened = unlock(State(Arc::clone(&state)), CookieJar::new(), form).await;
+    assert!(opened.is_ok(), "the newer vault did not unlock");
+    assert_eq!(show(), before, "the data must still be there");
+    lock_session(&state).await;
+}
+
+// A confirmed removal whose save was interrupted after the vault write is finished at the next
+// unlock without a question, and its mark is cleared.
+#[tokio::test]
+async fn an_interrupted_removal_is_finished_at_the_next_unlock_and_its_mark_cleared() {
+    let dir = TempPath::dir("interrupted_removal_unlock");
+    let paths = Paths::in_dir(dir.to_path_buf());
+    let old = demo_config("127.0.0.1:9".into());
+    let keep = old.wallets[0].clone();
+    let drop_me = old.wallets[1].clone();
+    let drop_id = drop_me.id().unwrap();
+    let keep_id = keep.id().unwrap();
+    let (_, mut conn) = storage::access::create(&paths, old.clone(), PASS)
+        .ok()
+        .unwrap();
+    let owned = |address: &str, w: &Wallet| storage::store::OwnedAddress {
+        address: address.into(),
+        wallet_id: w.id().unwrap(),
+        chain: 0,
+        index: 0,
+    };
+    storage::store::record_addresses(&mut conn, &[owned("k1", &keep), owned("d1", &drop_me)])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO labels (type, ref, label, wallet_id) VALUES \
+         ('addr', 'k1', 'kept', ?1), ('addr', 'd1', 'dropped', ?2)",
+        [&keep_id, &drop_id],
+    )
+    .unwrap();
+    let key = storage::vault::load(&paths.vault, PASS).unwrap().db_key;
+    let mut new = old;
+    new.wallets.truncate(1);
+    storage::vault::save(
+        &paths.vault,
+        &storage::vault::VaultContents::new(new, key.clone()),
+        PASS,
+    )
+    .unwrap();
+    storage::store::set_pending_forget(&conn, &std::collections::BTreeSet::from([drop_id.clone()]))
+        .unwrap();
+    drop(conn);
+    let state = Arc::new(AppState {
+        paths: paths.clone(),
+        ..test_state()
+    });
+    let opened = unlock(
+        State(Arc::clone(&state)),
+        CookieJar::new(),
+        Form(UnlockForm {
+            passphrase: PASS.into(),
+        }),
+    )
+    .await;
+    assert!(opened.is_ok(), "an interrupted removal must not be refused");
+    lock_session(&state).await;
+    let conn = storage::store::open(&paths.db, &key).unwrap();
+    assert_eq!(
+        storage::store::recorded_wallet_ids(&conn).unwrap(),
+        vec![keep_id]
+    );
+    let left: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM labels WHERE label = 'dropped'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+    assert!(storage::store::pending_forget(&conn).unwrap().is_empty());
+}
+
+// A mark written before a vault write that never happened names a wallet the vault still lists:
+// unlock keeps everything, purges nothing, and clears the mark.
+#[tokio::test]
+async fn a_mark_before_the_vault_write_is_cleared_at_unlock_without_a_purge() {
+    let dir = TempPath::dir("unlock_mark_before_vault");
+    let paths = Paths::in_dir(dir.to_path_buf());
+    let old = demo_config("127.0.0.1:9".into());
+    let keep = old.wallets[0].clone();
+    let drop_me = old.wallets[1].clone();
+    let keep_id = keep.id().unwrap();
+    let drop_id = drop_me.id().unwrap();
+    let (_, mut conn) = storage::access::create(&paths, old, PASS).ok().unwrap();
+    let owned = |address: &str, w: &Wallet| storage::store::OwnedAddress {
+        address: address.into(),
+        wallet_id: w.id().unwrap(),
+        chain: 0,
+        index: 0,
+    };
+    storage::store::record_addresses(&mut conn, &[owned("k1", &keep), owned("d1", &drop_me)])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO labels (type, ref, label, wallet_id) VALUES \
+         ('addr', 'k1', 'kept', ?1), ('addr', 'd1', 'dropped', ?2)",
+        [&keep_id, &drop_id],
+    )
+    .unwrap();
+    storage::store::set_pending_forget(&conn, &std::collections::BTreeSet::from([drop_id.clone()]))
+        .unwrap();
+    let key = storage::vault::load(&paths.vault, PASS).unwrap().db_key;
+    drop(conn);
+    let state = Arc::new(AppState {
+        paths: paths.clone(),
+        ..test_state()
+    });
+    let opened = unlock(
+        State(Arc::clone(&state)),
+        CookieJar::new(),
+        Form(UnlockForm {
+            passphrase: PASS.into(),
+        }),
+    )
+    .await;
+    assert!(opened.is_ok());
+    lock_session(&state).await;
+    let conn = storage::store::open(&paths.db, &key).unwrap();
+    let mut ids = storage::store::recorded_wallet_ids(&conn).unwrap();
+    ids.sort();
+    let mut both = vec![keep_id, drop_id];
+    both.sort();
+    assert_eq!(ids, both);
+    let labels: i64 = conn
+        .query_row("SELECT COUNT(*) FROM labels", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(labels, 2);
+    assert!(storage::store::pending_forget(&conn).unwrap().is_empty());
+}
+
+// A Lightning purge interrupted after the wallet purge committed is finished at the next
+// unlock, leaving the mark clear.
+#[tokio::test]
+async fn a_lightning_removal_left_unpurged_finishes_at_unlock() {
+    let dir = TempPath::dir("interrupted_ln_unlock");
+    let paths = Paths::in_dir(dir.to_path_buf());
+    let old = demo_config("127.0.0.1:9".into());
+    let keep = old.wallets[0].clone();
+    let keep_id = keep.id().unwrap();
+    let (_, mut conn) = storage::access::create(&paths, old.clone(), PASS)
+        .ok()
+        .unwrap();
+    storage::store::record_addresses(
+        &mut conn,
+        &[storage::store::OwnedAddress {
+            address: "k1".into(),
+            wallet_id: keep_id.clone(),
+            chain: 0,
+            index: 0,
+        }],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO ln_payments (node_pubkey, idx, payment_hash, amount_msat, fee_msat, \
+         status, created) VALUES ('02aa', 1, 'ab', 1000, 0, 'succeeded', 1700000000)",
+        [],
+    )
+    .unwrap();
+    let key = storage::vault::load(&paths.vault, PASS).unwrap().db_key;
+    let mut new = old;
+    new.wallets.truncate(1);
+    storage::vault::save(
+        &paths.vault,
+        &storage::vault::VaultContents::new(new, key.clone()),
+        PASS,
+    )
+    .unwrap();
+    storage::store::set_pending_forget(
+        &conn,
+        &std::collections::BTreeSet::from([storage::store::FORGET_LIGHTNING.to_string()]),
+    )
+    .unwrap();
+    drop(conn);
+    let state = Arc::new(AppState {
+        paths: paths.clone(),
+        ..test_state()
+    });
+    let opened = unlock(
+        State(Arc::clone(&state)),
+        CookieJar::new(),
+        Form(UnlockForm {
+            passphrase: PASS.into(),
+        }),
+    )
+    .await;
+    assert!(opened.is_ok(), "a marked Lightning removal must finish");
+    lock_session(&state).await;
+    let conn = storage::store::open(&paths.db, &key).unwrap();
+    let left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM ln_payments", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+    assert!(storage::store::pending_forget(&conn).unwrap().is_empty());
+}

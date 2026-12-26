@@ -368,7 +368,8 @@ To revoke this app's access on the node itself, delete its macaroon's root key t
 | **Busy — another passphrase check is running. Try again in a moment.** | Wait a moment and retry. |
 
 Old backups of `vault.age` still open with the **old** passphrase: see
-[Backup and restore](maintenance.md#backup-and-restore).
+[Backup and restore](maintenance.md#backup-and-restore). Put one back only together with the
+`history.db` of the same backup.
 
 </details>
 

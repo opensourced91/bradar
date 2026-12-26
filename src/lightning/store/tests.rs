@@ -348,13 +348,19 @@ fn binding_another_node_purges_and_forget_clears_everything() {
         })
         .unwrap();
     assert_eq!(ln_meta, 0);
-    // reconcile: nothing to do with a node configured; everything goes without one.
+    // reconcile: nothing to do with a node configured; without one it forgets only what a
+    // pending-removal mark names.
     put(
         &mut conn,
         Batch::Payments(vec![payment(1, 1_700_000_000, PaymentStatus::Succeeded, 1)]),
     );
     reconcile(&mut conn, true).unwrap();
     assert_eq!(count(&conn, "ln_payments"), 1);
+    reconcile(&mut conn, false).unwrap();
+    assert_eq!(count(&conn, "ln_payments"), 1, "unmarked: kept");
+    let mut marked = std::collections::BTreeSet::new();
+    marked.insert(crate::storage::store::FORGET_LIGHTNING.to_string());
+    crate::storage::store::set_pending_forget(&conn, &marked).unwrap();
     reconcile(&mut conn, false).unwrap();
     assert_eq!(count(&conn, "ln_payments"), 0);
 }

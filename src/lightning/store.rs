@@ -23,9 +23,11 @@
 //! **One node at a time.** Rows are keyed `(node_pubkey, index)` and the `meta` key
 //! [`NODE_KEY`] names the node they belong to — the pubkey the sync last saw. A sync
 //! for a different pubkey first deletes every row ([`bind_node`]); removing the node in
-//! Settings ([`forget`], after the vault write, D44's order) or finding no node configured at
-//! unlock ([`reconcile`]) deletes them all. `secure_delete` (on for every connection, see
-//! `store::open`) overwrites what is deleted.
+//! Settings ([`forget`], after the vault write and a `pending_forget` mark naming `lightning`,
+//! D44's order) or finding no node configured at unlock ([`reconcile`], only when that mark
+//! names `lightning`; an unmarked history is refused by `storage::access::check_listed`)
+//! deletes them all. `secure_delete` (on for every connection, see `store::open`) overwrites
+//! what is deleted.
 //!
 //! **What a row means** is decided here, in SQL, at read time:
 //! - *sent* — a payment (failed ones only when asked: `failed`);
@@ -1186,10 +1188,26 @@ fn compact(conn: &Connection, what: &str) {
     }
 }
 
-/// At unlock (with `ownership::reconcile`): no node configured → no Lightning rows. This
+/// Is any Lightning history stored (payments, invoices, channel transactions or open payment
+/// parts)?
+pub fn has_rows(conn: &Connection) -> Result<bool, Box<dyn Error>> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM ln_payments) OR EXISTS (SELECT 1 FROM ln_invoices) \
+             OR EXISTS (SELECT 1 FROM ln_channel_txs) OR EXISTS (SELECT 1 FROM ln_payment_parts)",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// At unlock (with `ownership::reconcile`): no node configured → forget the Lightning history
+/// only when a pending-removal mark names it ([`crate::storage::store::pending_forget`]); an
+/// unmarked history is refused earlier by [`crate::storage::access::check_listed`]. This
 /// finishes a removal whose purge failed after the vault was written (D44's order).
 pub fn reconcile(conn: &mut Connection, node_configured: bool) -> Result<(), Box<dyn Error>> {
-    if !node_configured {
+    if !node_configured
+        && crate::storage::store::pending_forget(conn)?
+            .contains(crate::storage::store::FORGET_LIGHTNING)
+    {
         let deleted = forget(conn)?;
         if deleted > 0 {
             eprintln!("history: deleted the payments of a Lightning node no longer configured");

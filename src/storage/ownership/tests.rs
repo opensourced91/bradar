@@ -72,9 +72,10 @@ fn forgotten_ids_are_removed_or_changed_wallets() {
     );
 }
 
-// Self-healing at unlock: a wallet the DB knows but the config doesn't is forgotten.
+// A confirmed removal whose mark names a wallet the config no longer has is finished by
+// reconcile; a wallet no mark names is left alone (the unlock refuses it first).
 #[test]
-fn reconcile_forgets_wallets_missing_from_the_config() {
+fn reconcile_forgets_only_wallets_the_pending_mark_names() {
     let (_path, mut conn) = open("selfheal"); // `_path`, not `_`: the guard must live to the end
     let gone = taproot().id().unwrap();
     store::record_addresses(
@@ -87,7 +88,16 @@ fn reconcile_forgets_wallets_missing_from_the_config() {
         }],
     )
     .unwrap();
-    reconcile(&mut conn, &config(vec![segwit()])).unwrap();
+    let cfg = config(vec![segwit()]);
+    reconcile(&mut conn, &cfg).unwrap();
+    assert!(
+        store::recorded_wallet_ids(&conn).unwrap().contains(&gone),
+        "an unmarked wallet is not purged"
+    );
+    let mut marked = std::collections::BTreeSet::new();
+    marked.insert(gone.clone());
+    store::set_pending_forget(&conn, &marked).unwrap();
+    reconcile(&mut conn, &cfg).unwrap();
     assert!(!store::recorded_wallet_ids(&conn).unwrap().contains(&gone));
     drop(conn);
 }

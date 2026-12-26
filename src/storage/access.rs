@@ -18,7 +18,10 @@
 //! ([`store::BASELINE_VERSION`] or later, not newer than it knows). Anything else is answered with
 //! a [`AccessError::Conflict`] that says what to do — and the files are only read, so they stay
 //! byte-identical. Setup likewise refuses a data directory that already holds a `history.db`
-//! without a vault to open it.
+//! without a vault to open it. A history that holds wallets or Lightning rows the vault doesn't
+//! list is refused too ([`check_listed`], [`AccessError::Unlisted`]) unless a pending-removal
+//! mark explains them ([`store::pending_forget`]): a vault older than `history.db`, or a removal
+//! begun under an earlier version, changes nothing and says what to do (D21, D44).
 //!
 //! Every function here is blocking (scrypt, SQLCipher); `main` runs them in `spawn_blocking`
 //! inside the KDF single-flight and maps [`AccessError`] to HTTP.
@@ -67,6 +70,10 @@ pub enum AccessError {
     /// The current state forbids it — a vault already exists, or data this app refuses to open
     /// (409). The text is shown to the user and says what to do.
     Conflict(String),
+    /// The history holds wallets or Lightning rows this vault doesn't list and no pending-removal
+    /// mark explains them (428): unlocking would delete them with their labels, so it refuses and
+    /// changes nothing. The text is shown to the user and says what to do.
+    Unlisted(String),
     /// Anything else (500).
     Failed(String),
 }
@@ -181,15 +188,18 @@ pub fn open(paths: &Paths, passphrase: &str) -> Result<(Config, Connection), Acc
 }
 
 /// `POST /config`'s blocking core, in crash-safe order (D44): prove the passphrase opens the
-/// current vault → re-encrypt the vault with the new config and the SAME DB key (taken from this
-/// decryption, never from memory) → only then forget the removed wallets in the DB, give
-/// single-path wallets the stored chain their marker says (D49,
-/// [`crate::storage::ownership::align_chains`]) — and, with no Lightning node left in the config, forget
-/// its payments and invoices (D46). The vault
-/// write is the commit point: if it fails (or the process dies before it), nothing was deleted —
-/// in particular no label, the one thing a rescan can't bring back. If a purge then fails, the
-/// save still stands (the new config is in force): the error is logged, and the next unlock
-/// finishes it ([`crate::storage::ownership::reconcile`], [`crate::lightning::store::reconcile`]).
+/// current vault → mark in `meta` what this save removes (the forgotten wallet ids, and the
+/// Lightning history when no node remains; [`store::pending_forget`]) → re-encrypt the vault with
+/// the new config and the SAME DB key (taken from this decryption, never from memory) → only
+/// then forget the removed wallets in the DB, give single-path wallets the stored chain their
+/// marker says (D49, [`crate::storage::ownership::align_chains`]) — and, with no Lightning node
+/// left in the config, forget its payments and invoices (D46) → clear the mark once both purges
+/// succeeded. The vault write is the commit point: if it fails (or the process dies before it),
+/// nothing was deleted — in particular no label, the one thing a rescan can't bring back — and
+/// the earlier mark is put back, best effort. If the mark can't be written the save is refused
+/// before anything is changed. If a purge then fails, the save still stands (the new config is
+/// in force) and the mark stays: the error is logged, and the next unlock finishes only what the
+/// mark names ([`crate::storage::ownership::reconcile`], [`crate::lightning::store::reconcile`]).
 pub fn save_config(
     paths: &Paths,
     db: &Mutex<Connection>,
@@ -199,10 +209,48 @@ pub fn save_config(
 ) -> Result<Config, AccessError> {
     let mut contents = load(paths, passphrase)?;
     contents.config = config;
-    vault::save(&paths.vault, &contents, passphrase).map_err(failed("could not save the vault"))?;
+    let ids = contents
+        .config
+        .wallet_ids()
+        .map_err(failed("could not save the settings"))?;
+    // Before the vault write: add what this save removes to the pending mark, so an unlock can
+    // finish it or tell it from an older vault. Entries already pending stay until the save
+    // succeeds and both purges finish — the vault still lacks them until then — and are only
+    // purged if the new config still lacks them (a wallet added back is left alone).
+    let (before, pending) = {
+        let conn = locked(db);
+        let marked = (|| {
+            let before = store::pending_forget(&conn)?;
+            let mut pending = before.clone();
+            pending.extend(forgotten.iter().cloned());
+            if contents.config.lightning.is_none() && crate::lightning::store::has_rows(&conn)? {
+                pending.insert(store::FORGET_LIGHTNING.into());
+            }
+            if pending != before {
+                store::set_pending_forget(&conn, &pending)?;
+            }
+            Ok::<_, Box<dyn Error>>((before, pending))
+        })();
+        marked.map_err(failed("could not prepare the removal; nothing was saved"))?
+    };
+    if let Err(e) = vault::save(&paths.vault, &contents, passphrase) {
+        // The vault still lists everything: put the earlier mark back (best effort).
+        if before != pending {
+            let _ = store::set_pending_forget(&locked(db), &before);
+        }
+        return Err(failed("could not save the vault")(e));
+    }
+    let listed: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let removing: Vec<String> = pending
+        .iter()
+        .filter(|id| id.as_str() != store::FORGET_LIGHTNING && !listed.contains(id.as_str()))
+        .cloned()
+        .collect();
     let keep = crate::labels::store::config_xpubs(&contents.config);
     let mut conn = locked(db);
-    if let Err(e) = store::forget_wallets(&mut conn, forgotten, &keep) {
+    let mut done = true;
+    if let Err(e) = store::forget_wallets(&mut conn, &removing, &keep) {
+        done = false;
         eprintln!(
             "config: saved, but the removed wallets' history could not be deleted yet \
              (retried at next unlock): {e}"
@@ -219,13 +267,74 @@ pub fn save_config(
     if contents.config.lightning.is_none()
         && let Err(e) = crate::lightning::store::forget(&mut conn)
     {
+        done = false;
         eprintln!(
             "config: saved, but the removed Lightning node's payments could not be deleted yet \
              (retried at next unlock): {e}"
         );
     }
+    if done
+        && !pending.is_empty()
+        && let Err(e) = store::set_pending_forget(&conn, &Default::default())
+    {
+        eprintln!("config: saved; the removal's mark could not be cleared yet: {e}");
+    }
     drop(conn);
     Ok(contents.config)
+}
+
+/// Refuse ([`AccessError::Unlisted`]) when the history holds wallets, or a Lightning history,
+/// that `config` doesn't list and no pending-removal mark explains ([`store::pending_forget`]):
+/// the vault is then older than the history (or a removal began under an earlier version and
+/// didn't finish), and the reconcile that follows would delete them with their labels. Deletes
+/// nothing: the preview runs in a transaction that is rolled back.
+pub fn check_listed(db: &mut Connection, config: &Config) -> Result<(), AccessError> {
+    let found = (|| {
+        let ids: std::collections::HashSet<String> = config.wallet_ids()?.into_iter().collect();
+        let pending = store::pending_forget(db)?;
+        let unlisted: Vec<String> = store::recorded_wallet_ids(db)?
+            .into_iter()
+            .filter(|id| !ids.contains(id) && !pending.contains(id))
+            .collect();
+        let lightning = config.lightning.is_none()
+            && !pending.contains(store::FORGET_LIGHTNING)
+            && crate::lightning::store::has_rows(db)?;
+        let would = if unlisted.is_empty() {
+            store::Forgotten::default()
+        } else {
+            let keep = crate::labels::store::config_xpubs(config);
+            store::forget_preview(db, &unlisted, &keep)?
+        };
+        Ok((unlisted.len(), would, lightning))
+    })()
+    .map_err(failed("could not check the history"))?;
+    let (wallets, would, lightning) = found;
+    if wallets == 0 && !lightning {
+        return Ok(());
+    }
+    let plural =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let mut what = Vec::new();
+    if wallets > 0 {
+        what.push(format!(
+            "{} with {} and {}",
+            plural(wallets, "wallet", "wallets"),
+            plural(would.txs, "transaction", "transactions"),
+            plural(would.labels, "label", "labels")
+        ));
+    }
+    if lightning {
+        what.push("a Lightning history".into());
+    }
+    Err(AccessError::Unlisted(format!(
+        "The history holds data this vault.age doesn't list: {}. Nothing was changed. This \
+         happens when an older vault.age is put back beside a newer history.db, or when a \
+         removal begun under an earlier version didn't finish. Put back the newer vault.age to \
+         use this history as it is; to keep it with this vault, follow Backup and restore in \
+         the user guide: move history.db aside, unlock, add the missing wallets and Lightning \
+         node again, then put the old history.db back.",
+        what.join(" and ")
+    )))
 }
 
 /// Check `passphrase` against the vault — it decrypts, or it is

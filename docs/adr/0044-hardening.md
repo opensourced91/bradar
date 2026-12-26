@@ -103,3 +103,18 @@ machine: another account could impersonate the Tor proxy or the dashboard's port
   address whatever the opener does. Empty or malformed keeps today's "already running"
   message and exit code; without `--open` a second start is unchanged. The lock is still taken
   before the vault or DB is touched and held for the process's life.
+- **2026-12-26 — the config save marks what it removes before the vault write; unlock finishes
+  only marked removals and refuses the rest.** "The vault before the purge" gains a mark
+  between the two: `access::save_config` writes `meta.pending_forget` (the forgotten wallet ids
+  and/or `lightning` when no node remains and rows are stored) **before** the vault write; if
+  the mark can't be written the save is refused, and a failed vault write restores the earlier
+  mark and deletes nothing. After the vault write it purges the marked wallets and Lightning
+  history, then clears the mark once both succeeded; a failed purge keeps the mark for the next
+  unlock. At unlock, `access::check_listed` refuses unchanged (428 `AccessError::Unlisted`) any
+  recorded wallet or stored Lightning rows the config lacks and no mark explains — an older
+  `vault.age` beside a newer `history.db`, or a removal begun under an earlier version, which
+  has no mark — naming what is there, that nothing changed, and the guide's Backup and restore
+  section. `ownership::reconcile` and `lightning::store::reconcile` purge only what the mark
+  names and the mark is cleared when both succeed; `setup` keeps working since a fresh database
+  has nothing to refuse. The mark lives in `history.db`, never the vault, so vault backups don't
+  carry it and a wallet removed and later added again is not purged.

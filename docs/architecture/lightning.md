@@ -440,9 +440,11 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
 - Rows are keyed `(node_pubkey, idx)`; `meta.ln_node` names the node. `bind_node` runs first
   each round: a different `GetInfo` pubkey behind the configured address deletes every row, in
   one transaction with naming the new one (`secure_delete` on; VACUUM best effort).
-- **Removing the node** (a save with no `lightning`): `access::save_config` writes the vault
-  first, then `lightning::store::forget` — D44's order; a failed purge is logged and finished by
-  `lightning::store::reconcile` at the next unlock (no node configured → no rows).
+- **Removing the node** (a save with no `lightning`): `access::save_config` marks `lightning` in
+  `meta.pending_forget` before writing the vault, then calls `lightning::store::forget` after —
+  D44's order; a failed purge is logged, the mark stays, and `lightning::store::reconcile` at
+  the next unlock deletes the rows only when the mark names `lightning`. Stored Lightning rows
+  beside a vault with no node and no mark are refused unchanged by `access::check_listed` (428).
 - **The write gate reaches the DB.** `HistoryDb::run` takes the DB lock, then checks the task's
   generation against the hub. A config save calls `Lightning::suspend` (generation + 1) before
   its vault write; a rescan and dropping `Lightning` (Lock, session replacement) advance it too. A step
