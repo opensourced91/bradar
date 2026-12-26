@@ -114,3 +114,7 @@ spend seconds in unoptimized scrypt; optimizing scrypt in the dev profile was tr
   descriptor's path steps after the xkey plus the address index, not the chain number: `/1/7`
   for `…/<0;1>/*`'s chain 1, `/3/7` for `…/<2;3>/*`, `/1/7` for `…/1/*`, `/7` for `…/*` and
   `/5/1/7` for `…/5/<0;1>/*`. A multisig whose keys take different steps writes no `keypath`.
+- **2026-12-26 — an address's `heights` holds only settled blocks and needs the tip.** Like a
+  transaction's `height`, an `addr` record's `heights` includes only blocks with at least 6
+  confirmations (BIP329 asks to omit unconfirmed transactions), and the field is omitted while
+  the tip is unknown, because BIP329's empty array means the address is unused.
