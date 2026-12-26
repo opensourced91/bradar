@@ -49,6 +49,26 @@ async fn reads_the_fake_node_through_socks_and_tls() {
     );
 }
 
+/// LND adds incoming HTLCs to `unsettled_local_balance` and outgoing ones to
+/// `unsettled_remote_balance`; the app's two fields mean out (`unsettled_local`, what you are
+/// sending) and in (`unsettled_remote`, what is arriving).
+#[tokio::test]
+async fn in_flight_htlcs_map_outgoing_and_incoming_to_the_right_sides() {
+    let fake = FakeLnd::start(Mode::Normal).await;
+    {
+        let mut ledger = fake.ledger();
+        ledger.unsettled_incoming_sat = 5_000;
+        ledger.unsettled_outgoing_sat = 7_000;
+    }
+    let balance = lnd(&fake, None).balance().await.unwrap();
+    assert_eq!(
+        (balance.unsettled_local, balance.unsettled_remote),
+        (7_000, 5_000),
+        "outgoing 7,000 sats is out; incoming 5,000 sats is in"
+    );
+    assert_eq!((balance.local, balance.remote), (1_880_000, 1_560_000));
+}
+
 #[tokio::test]
 async fn refuses_non_mainnet_or_missing_lnd_networks() {
     let fake = FakeLnd::start(Mode::Normal).await;

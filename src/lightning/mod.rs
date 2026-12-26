@@ -248,7 +248,11 @@ pub struct ChannelBalance {
     pub local: u64,
     /// Inbound: what you can receive.
     pub remote: u64,
+    /// Outgoing HTLCs in flight, in sats: what you are sending (out; both node kinds map their
+    /// outgoing direction here).
     pub unsettled_local: u64,
+    /// Incoming HTLCs in flight, in sats: what is arriving (in; both node kinds map their
+    /// incoming direction here).
     pub unsettled_remote: u64,
     pub pending_open_local: u64,
     pub pending_open_remote: u64,

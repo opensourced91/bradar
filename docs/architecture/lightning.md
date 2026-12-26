@@ -48,6 +48,13 @@ flowchart LR
   holds exactly one credential, the selected kind's (`LightningConfig`).
 - **Graph sync is optional.** `NodeInfo::synced_to_graph` is `Option<bool>`: `None` means the node
   has no such state, never invented as `true`.
+- **Balance directions.** `ChannelBalance.unsettled_local` is money in flight **out** (outgoing
+  HTLCs, what you are sending) and `unsettled_remote` is **in** (incoming HTLCs, what is
+  arriving), matching the page's *In flight: … out · … in*. Core Lightning maps
+  `htlcs[].direction` `out` → `unsettled_local` and `in` → `unsettled_remote`. LND adds
+  **incoming** HTLCs to its `unsettled_local_balance` and outgoing ones to its
+  `unsettled_remote_balance` (`rpcserver.go`, `ChannelBalance`), so `lnd.rs` swaps them into the
+  neutral fields: LND's names follow the balance side they add to, not the HTLC's direction.
 - **History per backend.** `LightningNode::history_mode()` returns a `HistoryMode`:
   `backwards` says whether older pages can be read backwards; `absence_is_canceled` says whether
   an open invoice a checked reread proves absent is marked canceled; `absence_marks_deleted` says
@@ -162,7 +169,8 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   `CHANNELD_AWAITING_SPLICE` channels (`active = peer_connected`); `pending_channels` maps the opening, cooperative-closing,
   force-closing and unknown states (`unknown` keeps the node's state name, outside the open
   channels and balance sums); `balance` sums open spendable / receivable, the HTLCs by direction
-  and opening channels' two sides when their amounts are present — a missing amount adds nothing
+  (`out` → `unsettled_local`, `in` → `unsettled_remote`) and opening channels' two sides when
+  their amounts are present — a missing amount adds nothing
   rather than refusing it. An opening entry without a funding point yet is skipped in the
   pending list and adds nothing to the balance until the funding point is known, so the Opening
   totals are the listed opening channels' sides. The field table is D62 §3. No peer alias is

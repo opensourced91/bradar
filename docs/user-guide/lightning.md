@@ -31,7 +31,8 @@ one, see [Connect your Lightning node](settings.md#connect-your-lightning-node).
   [Your Lightning node](privacy.md#your-lightning-node).
 - **Balance** — **Can send** (outbound: your side of all your channels) and **Can receive**
   (inbound: the other side), with a bar showing the split; channels still opening and payments
-  in flight are listed under it when there are any. Under it, *Payments and invoices →
+  in flight are listed under it when there are any. *In flight* splits the money in HTLCs into
+  **out** (what you are sending) and **in** (what is arriving). Under it, *Payments and invoices →
   Activity* leads to your payments and invoices in Activity; while the app copies your history
   the first time, it says how far it is.
 - **Channels** — one row per open channel: the peer's name (or its shortened key), *private*
