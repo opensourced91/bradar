@@ -639,3 +639,12 @@ them in one page a minute (1,440 requests a day, as before, each covering at mos
 while more open invoices take `ceil(N/50)` pages a minute (100 open: 2 pages, 2,880 a day, each
 about half the bytes; bounded by `REREAD_PAGES` = 5 pages a round). The page-size change adds no
 node request type and no schema change.
+
+**2026-12-26 — Core Lightning payment-head lookups use the hash index.**
+Choice 5's `store::cln_head` query orders by `+idx` instead of `idx`: the unary plus stops SQLite
+from preferring the `(node_pubkey, idx)` primary key's order, so it searches
+`idx_ln_payments_hash (node_pubkey, payment_hash, groupid)` for the exact group. The selected
+row and the grouping behaviour are unchanged; no schema migration and no new node request. On
+20,000 ordinary payments, a debug build's first-sync database time drops from about 29 s to
+1.5 s and the slowest 500-entry page from 1.4 s to 45 ms. A query-plan test next to the invoice
+memo-index check pins the index choice.

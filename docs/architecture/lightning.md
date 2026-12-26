@@ -389,7 +389,10 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
   amount or fee; a stored in-flight part that later turns failed while another failed part is
   kept has its row deleted (never left pending, so the group can seal). `idx_ln_payments_hash`
   is `(node_pubkey, payment_hash, groupid)`, never hash alone, so two hashes that reuse a small
-  group id (legacy `sendpay` / `pay` use 0) stay two payments.
+  group id (legacy `sendpay` / `pay` use 0) stay two payments. The head lookup
+  (`store::cln_head`) orders by `+idx` so SQLite searches `idx_ln_payments_hash` for that
+  `(node_pubkey, payment_hash, groupid)` instead of walking all of the node's stored payments
+  through the `(node_pubkey, idx)` primary key; a query-plan test pins the index choice.
 - The cursor is the highest created index ever processed, stored or not, written in the page's
   transaction and advanced with `max(cursor, page highest raw index)` — including entries a page
   skipped for lack of an exact amount; it never moves backwards. An entry at or below the cursor

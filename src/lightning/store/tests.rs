@@ -62,6 +62,27 @@ fn the_hash_lookups_use_the_memo_index() {
     }
 }
 
+/// A Core Lightning payment-head lookup by `(node_pubkey, payment_hash, groupid)` searches
+/// `idx_ln_payments_hash` instead of walking the node's primary key for every entry read.
+#[test]
+fn the_cln_head_lookup_uses_the_payment_hash_index() {
+    let (_path, conn) = open("cln_head_plan");
+    let steps = plan(&conn, CLN_HEAD_SQL, params![NODE, hash(1), "0"]);
+    assert!(
+        steps.iter().any(|s| s.contains(
+            "SEARCH ln_payments USING INDEX idx_ln_payments_hash \
+             (node_pubkey=? AND payment_hash=? AND groupid=?)"
+        )),
+        "the payment-head lookup should use the hash index: {steps:#?}"
+    );
+    assert!(
+        !steps
+            .iter()
+            .any(|s| s.contains("sqlite_autoindex_ln_payments")),
+        "never walk the node's primary key: {steps:#?}"
+    );
+}
+
 fn hash(tag: u64) -> String {
     format!("{tag:064x}")
 }
