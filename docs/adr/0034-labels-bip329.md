@@ -103,3 +103,10 @@ spend seconds in unoptimized scrypt; optimizing scrypt in the dev profile was tr
   stored by earlier imports are left alone. A file with 1,000 transactions in Sparrow's shape
   (50 labelled lines among 3,000) therefore offers and stores 50 labels instead of creating 3,000
   rows.
+- **2026-12-26 — higher import limits; an export over them still downloads with a warning.**
+  The import caps are 64 MiB and 500,000 lines, from a measured 53 MB file with 250,005 labels
+  (6.2 s to read, about 170 MB more memory while it ran). The whole file is still read into
+  memory before it can be checked, so a cap stays. An export that is over an import limit is
+  never refused or shortened — it is the user's only backup: it downloads in full with the
+  `X-Labels-Export-Warning: 1` response header, and the page says to split it into smaller files
+  (after decrypting it, if encrypted) to import it back.

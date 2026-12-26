@@ -16,9 +16,11 @@
 //!
 //! **Never logged, never sent on.** No label text is printed anywhere; an export is built in
 //! memory and sent as the response (`Content-Disposition: attachment`, `Cache-Control:
-//! no-store`), never written to disk by the server.
+//! no-store`), never written to disk by the server. An export over the import limits (64 MiB or
+//! 500,000 lines) still downloads in full, with [`EXPORT_WARNING_HEADER`]; the page warns and
+//! says to split it into smaller files.
 
-use crate::labels::bip329::{self, MAX_IMPORT_BYTES};
+use crate::labels::bip329::{self, MAX_IMPORT_BYTES, MAX_IMPORT_LINES};
 use crate::labels::store::{ImportOutcome, Ownership};
 use crate::labels::{self, CoinLabel, LabelIndex, LabelType};
 use crate::server::blocking::{kdf_permit, read_db, run_blocking, run_history, throttle};
@@ -33,7 +35,10 @@ use axum::{
     Json,
     body::Bytes,
     extract::{Query, State, rejection::JsonRejection, rejection::QueryRejection},
-    http::{HeaderMap, StatusCode, header},
+    http::{
+        HeaderMap, StatusCode,
+        header::{self, HeaderName, HeaderValue},
+    },
     response::{IntoResponse, Response},
 };
 use rusqlite::Connection;
@@ -63,6 +68,11 @@ pub const MAX_IMPORT_WORK_FACTOR: u8 = 18;
 /// The request header carrying the passphrase of an `.age` import, percent-encoded UTF-8 (the
 /// body is the file itself).
 pub const PASSPHRASE_HEADER: &str = "x-labels-passphrase";
+
+/// Response header present (`1`) on a labels export that is larger than an import accepts
+/// ([`MAX_IMPORT_BYTES`] or [`MAX_IMPORT_LINES`]). The file still downloads: it is the user's
+/// backup; the page shows what to do.
+pub const EXPORT_WARNING_HEADER: &str = "x-labels-export-warning";
 
 /// At most this many "old → new" lines in a preview (the counts are always complete).
 const MAX_REPLACEMENTS_SHOWN: usize = 50;
@@ -349,8 +359,18 @@ pub struct ExportBody {
 enum Exported {
     Wrong,
     Empty,
-    Done(Vec<u8>),
+    /// The file to send, and whether it is over an import limit.
+    Done {
+        bytes: Vec<u8>,
+        over_limit: bool,
+    },
     Failed(String),
+}
+
+/// Does an export of `bytes` (as sent: plain or encrypted) with `lines` plaintext lines exceed
+/// what an import accepts ([`MAX_IMPORT_BYTES`] or [`MAX_IMPORT_LINES`])?
+fn export_over_import_limits(bytes: usize, lines: usize) -> bool {
+    bytes > MAX_IMPORT_BYTES || lines > MAX_IMPORT_LINES
 }
 
 /// Encrypt `plaintext` to `passphrase` at the export's pinned [`EXPORT_WORK_FACTOR`], through
@@ -404,15 +424,22 @@ pub async fn export(
         if lines.is_empty() {
             return Exported::Empty;
         }
-        if !encrypted {
-            return Exported::Done(lines.to_vec());
-        }
-        encrypt(&passphrase, &lines)
-            .map_or_else(|e| Exported::Failed(e.to_string()), Exported::Done)
+        // As bip329::parse counts them: a trailing newline leaves an empty last line.
+        let line_count = lines.split(|&b| b == b'\n').count();
+        let bytes = if encrypted {
+            match encrypt(&passphrase, &lines) {
+                Ok(bytes) => bytes,
+                Err(e) => return Exported::Failed(e.to_string()),
+            }
+        } else {
+            lines.to_vec()
+        };
+        let over_limit = export_over_import_limits(bytes.len(), line_count);
+        Exported::Done { bytes, over_limit }
     })
     .await?;
-    let bytes = match outcome {
-        Exported::Done(bytes) => bytes,
+    let (bytes, over_limit) = match outcome {
+        Exported::Done { bytes, over_limit } => (bytes, over_limit),
         Exported::Wrong => {
             throttle(permit).await;
             return Err(AppError(StatusCode::FORBIDDEN, "wrong passphrase".into()));
@@ -436,7 +463,7 @@ pub async fn export(
             "application/jsonl; charset=utf-8",
         )
     };
-    Ok((
+    let mut response = (
         [
             (header::CONTENT_TYPE, content_type.to_string()),
             (
@@ -447,7 +474,14 @@ pub async fn export(
         ],
         bytes,
     )
-        .into_response())
+        .into_response();
+    if over_limit {
+        response.headers_mut().insert(
+            HeaderName::from_static(EXPORT_WARNING_HEADER),
+            HeaderValue::from_static("1"),
+        );
+    }
+    Ok(response)
 }
 
 // ---------- import ----------
@@ -641,7 +675,7 @@ pub fn plan_import(
     Ok((p, rows))
 }
 
-/// `POST /api/labels/import`: the body is the file (≤ 10 MB — larger is refused with 413 before
+/// `POST /api/labels/import`: the body is the file (≤ 64 MB — larger is refused with 413 before
 /// it is read), plain BIP329 or `.age` (told by its header; the passphrase it was encrypted
 /// with comes in [`PASSPHRASE_HEADER`]). Parsed strictly ([`bip329::parse`]: bad JSON → 400
 /// with the line), checked against your wallets, compared with your labels — and kept in the
@@ -693,7 +727,7 @@ async fn import_preview_inner(
     if body.len() > MAX_IMPORT_BYTES {
         return Err(AppError(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "the file is larger than 10 MB".into(),
+            "the file is larger than 64 MB".into(),
         ));
     }
     let plaintext: Zeroizing<Vec<u8>> = if bip329::is_age(&body) {

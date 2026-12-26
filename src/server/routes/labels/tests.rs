@@ -19,6 +19,20 @@ fn percent_decoding_is_strict_utf8() {
 }
 
 #[test]
+fn export_warning_follows_the_import_limits() {
+    assert_eq!(
+        (MAX_IMPORT_BYTES, MAX_IMPORT_LINES),
+        (64 * 1024 * 1024, 500_000)
+    );
+    assert!(!export_over_import_limits(
+        MAX_IMPORT_BYTES,
+        MAX_IMPORT_LINES
+    ));
+    assert!(export_over_import_limits(MAX_IMPORT_BYTES + 1, 1));
+    assert!(export_over_import_limits(1, MAX_IMPORT_LINES + 1));
+}
+
+#[test]
 fn age_round_trip_and_its_refusals() {
     let plain = b"{\"type\":\"tx\",\"ref\":\"x\"}\n";
     let file = encrypt("correct horse battery staple", plain).unwrap();

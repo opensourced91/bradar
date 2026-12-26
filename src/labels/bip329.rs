@@ -24,11 +24,16 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt;
 
-/// Largest import the server reads, in bytes (plain or `.age`).
-pub const MAX_IMPORT_BYTES: usize = 10 * 1024 * 1024;
+/// Largest import the server reads, in bytes (plain or `.age`). The whole file is read into
+/// memory before it can be checked; a 53 MB file with 250,005 labels took 6.2 s to read and
+/// about 170 MB more memory while it ran, so 64 MiB (67,108,864 bytes) leaves about 1.27× room
+/// over that measured case.
+pub const MAX_IMPORT_BYTES: usize = 64 * 1024 * 1024;
 
-/// Most lines an import may have (blank ones included).
-pub const MAX_IMPORT_LINES: usize = 100_000;
+/// Most lines an import may have (blank ones included). The same 250,005-label file took 6.2 s
+/// to read; 500,000 lines leaves about 2× room over it and bounds parsing the whole file in
+/// memory.
+pub const MAX_IMPORT_LINES: usize = 500_000;
 
 /// Longest `origin` kept, in bytes: an abbreviated descriptor is short; anything longer is
 /// dropped (the label itself is still imported).
