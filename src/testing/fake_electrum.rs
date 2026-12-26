@@ -1237,7 +1237,6 @@ mod tests {
             0,
             "the refused connection was not closed"
         );
-        assert_eq!(fake.clients(), 0);
         // Once `server.version` comes first, the same request is answered — and a second
         // `server.version` is refused without closing the connection.
         let (mut s, mut r) = identified_client(&fake);
