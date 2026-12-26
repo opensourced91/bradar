@@ -215,7 +215,8 @@ pub struct ExportRecord<'a> {
     /// `tx`: signed sats entering the wallet(s); `input`/`output`: the coin's sats.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<i64>,
-    /// `addr`/`input`/`output`: `/chain/index` below the `origin`.
+    /// `addr`/`input`/`output`: the descriptor's own path steps and the address index, below
+    /// the `origin`; absent when a multisig's keys take different steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keypath: Option<String>,
     /// `addr`: confirmed heights with activity on the address.
@@ -344,6 +345,19 @@ fn script_type_only(full: &str) -> String {
     }
     out.extend(std::iter::repeat_n(')', depth));
     out
+}
+
+/// The derivation path steps every key of a single-path descriptor takes below its xkey,
+/// before the address index, with a leading `/` (`/1` for `…/1/*`; empty for `…/*`). `None`
+/// when its keys take different steps or a key is not an extended public key.
+pub fn child_path(single: &Descriptor<DescriptorPublicKey>) -> Option<String> {
+    let mut paths = single.iter_pk().map(|key| match key {
+        DescriptorPublicKey::XPub(k) if k.derivation_path.is_empty() => Some(String::new()),
+        DescriptorPublicKey::XPub(k) => Some(format!("/{}", k.derivation_path)),
+        _ => None,
+    });
+    let first = paths.next()??;
+    paths.all(|p| p.as_ref() == Some(&first)).then_some(first)
 }
 
 /// The extended public keys in a descriptor, in their standard form — what an `xpub` record

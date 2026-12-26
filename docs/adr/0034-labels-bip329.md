@@ -110,3 +110,7 @@ spend seconds in unoptimized scrypt; optimizing scrypt in the dev profile was tr
   never refused or shortened — it is the user's only backup: it downloads in full with the
   `X-Labels-Export-Warning: 1` response header, and the page says to split it into smaller files
   (after decrypting it, if encrypted) to import it back.
+- **2026-12-26 — `keypath` follows each descriptor's own path.** BIP329's `keypath` is the
+  descriptor's path steps after the xkey plus the address index, not the chain number: `/1/7`
+  for `…/<0;1>/*`'s chain 1, `/3/7` for `…/<2;3>/*`, `/1/7` for `…/1/*`, `/7` for `…/*` and
+  `/5/1/7` for `…/5/<0;1>/*`. A multisig whose keys take different steps writes no `keypath`.
