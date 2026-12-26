@@ -255,7 +255,8 @@ async fn the_poll_loop_over_the_real_client() {
         .run(),
     );
     for _ in 0..400 {
-        if hub.view().state == State::Connected {
+        let v = hub.view();
+        if v.state == State::Connected && v.history.is_some() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;

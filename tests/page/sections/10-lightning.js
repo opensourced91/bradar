@@ -315,6 +315,17 @@
     BT = boot({ hash: "#lightning", ln: { ...lnFx, history: { payments: 1500, invoices: 20, loading: true, capped: false } } });
     await settle();
     check($("ln-body").innerHTML.includes("Loading your history from your node… 1,500 payments and 20 invoices so far"), "the first sync's progress");
+    // The snapshot can arrive before the first history summary: channels and balance show,
+    // and the page says the history is still loading, without invented counts.
+    BT = boot({ hash: "#lightning", ln: { ...lnFx, history: null, latest: [] } });
+    await settle();
+    check($("ln-body").innerHTML.includes("peer-alpha") && $("ln-body").innerHTML.includes("Loading your history from your node…") &&
+          !$("ln-body").innerHTML.includes("so far"), "snapshot before history: channels and balance show, history says it is loading");
+    // Offline before any history: the snapshot stays, and no line claims loading is under way.
+    BT = boot({ hash: "#lightning", ln: { ...lnFx, state: "offline", error: "tor: host unreachable", history: null, latest: [] } });
+    await settle();
+    check($("ln-body").innerHTML.includes("peer-alpha") && !$("ln-body").innerHTML.includes("Loading your history from your node…"),
+      "offline with no history yet: the snapshot stays, and nothing claims to be loading");
     // The stream's nudge reads the feed again only when the history changed.
     G.location.hash = "#activity"; fire("hashchange"); await settle();
     const feedReads = () => fetchLog.filter(f => /^\/api\/transactions(\?|$)/.test(f.url)).length;

@@ -2336,6 +2336,158 @@ fn test_db(
     (path, Arc::new(std::sync::Mutex::new(conn)))
 }
 
+/// Put `count` paid invoices (and no payments) in the fake's ledger, so the invoice list
+/// dominates the first sync.
+fn ledger_invoices(fake: &FakeCln, count: u64) {
+    fake.ledger().invoices = (1..=count)
+        .map(|i| {
+            invoice_json(
+                i,
+                "paid",
+                Some(1_000 * i),
+                "Order",
+                1_790_000_000 + i,
+                3_600,
+                (i % 250) as u8,
+                false,
+                1,
+            )
+        })
+        .collect();
+    fake.ledger().payments.clear();
+}
+
+/// How many requests to `path` the fake has logged.
+fn path_requests(fake: &FakeCln, path: &str) -> usize {
+    fake.requests().iter().filter(|r| r.path == path).count()
+}
+
+/// Spawn a poll task over the real Core Lightning client and `fake`, with a chosen
+/// per-request timeout and retry backoff.
+fn poll_fake(
+    fake: &FakeCln,
+    db: &Arc<Mutex<Connection>>,
+    hub: &Arc<Hub>,
+    request_timeout: std::time::Duration,
+    backoff: std::time::Duration,
+) -> tokio::task::JoinHandle<()> {
+    let (node, allowed) = Cln::new(&config(fake, None), &fake.proxy()).unwrap();
+    let node = node.with_request_timeout(request_timeout);
+    let generation = hub.reset(State::Connecting);
+    let timing = Timing {
+        refresh: std::time::Duration::from_millis(30),
+        backoff_min: backoff,
+        backoff_max: backoff,
+        refused_retry: std::time::Duration::from_millis(50),
+        catch_up: std::time::Duration::from_millis(5),
+    };
+    tokio::spawn(
+        Poll {
+            node,
+            allowed,
+            hub: Arc::clone(hub),
+            generation,
+            timing,
+            db: HistoryDb::new(Arc::clone(db), Arc::clone(hub), generation),
+            fresh: false,
+        }
+        .run(),
+    )
+}
+
+/// The node, its channels and its balance show while the first invoice decode is still
+/// running, before the first history summary exists.
+#[tokio::test]
+async fn channels_and_balance_are_visible_before_the_last_invoice_is_decoded() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    ledger_invoices(&fake, 100);
+    fake.slow(30, 0);
+    let (_path, db) = test_db("visible_before_decode");
+    let hub = Arc::new(Hub::new());
+    let task = poll_fake(
+        &fake,
+        &db,
+        &hub,
+        std::time::Duration::from_secs(30),
+        std::time::Duration::from_millis(30),
+    );
+    let mut seen = None;
+    let started = tokio::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(2) {
+        let v = hub.view();
+        if path_requests(&fake, "/v1/decode") >= 1 && v.channels.is_some() && v.balance.is_some() {
+            seen = Some((v, path_requests(&fake, "/v1/decode")));
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+    task.abort();
+    let Some((view, decodes)) = seen else {
+        panic!(
+            "channels and balance never showed before the last decode: {:?}",
+            hub.view()
+        );
+    };
+    assert_eq!(view.state, State::Connected);
+    assert!(view.node.is_some());
+    assert!(view.balance.is_some() && view.channels.is_some());
+    assert!(
+        view.history.is_none() && view.latest.is_empty(),
+        "the first sync has not produced a history summary yet"
+    );
+    assert!(
+        (1..100).contains(&decodes),
+        "the view showed while {decodes} of 100 invoices had been decoded"
+    );
+}
+
+/// One decode that fails ends the round offline, but the node, channels and balance that
+/// were already shown stay visible, and no history is reported as synced.
+#[tokio::test]
+async fn channels_and_balance_stay_visible_when_the_history_sync_fails() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    ledger_invoices(&fake, 3);
+    fake.slow(0, 1);
+    let (_path, db) = test_db("failing_decode_keeps_snapshot");
+    let hub = Arc::new(Hub::new());
+    let task = poll_fake(
+        &fake,
+        &db,
+        &hub,
+        std::time::Duration::from_secs(1),
+        std::time::Duration::from_secs(30),
+    );
+    let mut offline = None;
+    for _ in 0..2000 {
+        let v = hub.view();
+        if v.state == State::Offline {
+            offline = Some(v);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    task.abort();
+    let view = offline.expect("the failing decode never showed the node offline");
+    assert!(
+        view.error
+            .as_deref()
+            .is_some_and(|e| e.contains("didn't answer")),
+        "{:?}",
+        view.error
+    );
+    assert!(view.node.is_some());
+    assert_eq!(view.channels.as_ref().map(Vec::len), Some(3));
+    assert_eq!(
+        view.balance.as_ref().map(|b| b.local),
+        Some(1_880_000),
+        "the balance stays shown"
+    );
+    assert!(
+        view.history.is_none() && view.latest.is_empty(),
+        "the failed sync is never reported as a synced history"
+    );
+}
+
 /// The poll loop over the real client: the snapshot lands in the view, the node's identity and
 /// optional graph sync are not invented, and the Core Lightning history is read, grouped and
 /// decoded (D62): 5 payment groups and 6 invoices, with no unavailable payments or invoices.
