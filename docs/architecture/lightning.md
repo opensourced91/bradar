@@ -546,17 +546,20 @@ sequenceDiagram
   capacity ≤ 21 M BTC) or left out; `bind_node` then `store` (upsert) through the write gate,
   before `history::sync` — also with a credential that reads no payments.
 - **Activity** (`transactions::channel_of` → `lightning::channels::tag_of`): a tx's own row (open,
-  then close, then sweep), else a sweep when an input spends a close's output (a force close
-  pays a script that isn't yours, so the close itself isn't stored; its sweep is). Rows,
-  pending rows (`pending_tx::summaries` takes the tags, read under the same lock) and the detail
-  carry `channel: {role, channel_point, peer, capacity}`. The amounts are the classifier's. The
-  type filter (`TypeFilter::matches_tagged`): open = sent, close and sweep = received. The page
+  then close, then sweep), else a sweep when an input spends a close's output that isn't yours (a
+  force close pays a script that isn't yours, so the close itself isn't stored; its sweep is). An
+  output of a close that is yours — a cooperative close paying your wallet — is an ordinary coin,
+  so spending it is a payment, not a sweep: no tag, and the type filter keeps it under *Sent*.
+  Rows, pending rows (`pending_tx::summaries` takes the tags, read under the same lock) and the
+  detail carry `channel: {role, channel_point, peer, capacity}`. The amounts are the classifier's.
+  The type filter (`TypeFilter::matches_tagged`): open = sent, close and sweep = received. The page
   writes *Channel open* / *Channel close* / *Channel close · swept*, the peer's alias from the
   Lightning view (escaped) or its short key, the capacity as an amount.
 - **A coin's history** (`provenance::history(.., channels, ..)` with `lightning::channels::index`): a
-  step spending a channel point, or a close's output, is `from_channel` and the walk ends with
-  `End::Channel`; a step that funded a channel is `channel_open` (the coin is its change) and
-  the walk goes on.
+  step spending a channel point, or a close's output that isn't yours, is `from_channel` and the
+  walk ends with `End::Channel`; a step that funded a channel is `channel_open` (the coin is its
+  change) and the walk goes on, so a new channel funded with the coin of a cooperative close is a
+  channel open whose change's history goes on through the close's coin.
 - **The unified total** is unchanged: a funding output pays the channel's 2-of-2 script, never an
   address of yours, so it is never a coin (tested).
 - The privacy notes of channel coins (D50) are in [Lightning privacy](#lightning-privacy-privacylightningrs-d50).
@@ -598,9 +601,9 @@ unknown are not rewritten, and rows a channel list no longer names stay as histo
 An onion-only node is not a finding: `LightningReport.announced` lets the page say it is fine.
 The funding tx's own merge stays the common-input-ownership finding (Activity's sentence says
 *to open a Lightning channel*). "From a channel" follows the coin history's rule (D48): a tx
-spending a channel point, a close's output (a sweep), or a recorded close. The funding change is
-any coin of yours a funding tx created (the funding output is never yours) — no second change
-rule. Advice (`ln_fund_non_kyc`, `ln_onion_only` (Exposed), `ln_private_or_taproot` (Note when
+spending a channel point, a close's output that isn't yours (a sweep), or a recorded close. The
+funding change is any coin of yours a funding tx created (the funding output is never yours) — no
+second change rule. Advice (`ln_fund_non_kyc`, `ln_onion_only` (Exposed), `ln_private_or_taproot` (Note when
 only a classic close calls for it), `ln_fund_one_group` (a funding spent ≥ 2 of your coins),
 `ln_keep_change_apart`) appears only when a finding or a note makes it relevant.
 

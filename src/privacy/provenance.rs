@@ -150,7 +150,7 @@ pub enum StepKind {
         channel_point: String,
     },
     /// It brought the coin out of a channel of your node: a close spending the channel point,
-    /// or a sweep of a close's output (D48). The history stops here.
+    /// or a sweep of a close's output that isn't yours (D48). The history stops here.
     FromChannel {
         peer: String,
         capacity: u64,
@@ -469,13 +469,15 @@ impl<'a> Ctx<'_, 'a> {
 
 impl Ctx<'_, '_> {
     /// A channel step (D48), if `tx` is one: it spends a channel point, or sweeps a close's
-    /// output → *from a channel*; it funds a channel → *channel open*.
+    /// output that isn't yours → *from a channel*; it funds a channel → *channel open*.
     fn channel_kind(&self, tx: &HistoryTx<'_>) -> Option<StepKind> {
         let spends = || tx.view.inputs.iter().filter_map(|c| c.spends);
         if let Some(tag) = spends().find_map(|(t, v)| self.channels.channel_at(t, v)) {
             return Some(StepKind::from_channel(tag));
         }
-        if let Some(tag) = spends().find_map(|(t, _)| self.channels.close(t)) {
+        // A close's output that is already yours is an ordinary coin: spending it is no sweep.
+        let mut foreign = tx.view.inputs.iter().filter(|c| c.owned.is_none());
+        if let Some(tag) = foreign.find_map(|c| self.channels.close(c.spends?.0)) {
             return Some(StepKind::from_channel(tag));
         }
         if let Some(tag) = self.channels.close(tx.txid) {

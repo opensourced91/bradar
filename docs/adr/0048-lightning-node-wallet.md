@@ -94,3 +94,15 @@ them out — the known limit is closed); the hybrid change wallet is recorded as
 revised it again:** decision (3) is lifted — channel coins get privacy notes (a public channel's
 funding change or close, a classic channel's close); `ln_channel_txs` gains `public` / `taproot`
 (v13).
+
+## Amendments
+
+**2026-12-25 — a close's output that is yours is an ordinary coin.** An output of a close that is
+already yours — a cooperative close paying your wallet — can be spent like any other coin of
+yours: the payment is an ordinary payment, listed under *Sent*, its coin's history goes on
+through it (showing the other coins spent with it), and its change takes no channel note of its
+own; a new channel funded with such a coin is a *Channel open* whose change gets the funding note.
+Only an output of a close that is **not** yours — the script a force close pays, which isn't a
+wallet address — is a sweep when spent, at read time, in Activity's tag and type filter and in a
+coin's history and notes. The close itself and the coin it pays you keep their notes. The stored
+rows, the schema and the indexed lookups are unchanged.

@@ -372,6 +372,112 @@ fn a_sweep_is_out_of_a_channel_and_taproot_falls_back_to_the_node() {
     );
 }
 
+/// The coin a cooperative close paid you keeps its notes, while spending it in a payment takes
+/// no channel note on the change; a force close's sweep (a close output that isn't yours) keeps
+/// its notes too.
+#[test]
+fn spending_a_close_coin_that_is_yours_takes_no_channel_note() {
+    let paid = funding(1, 1_000_000, &addr('w', 1));
+    let open = tx(2)
+        .spend(&paid, 0)
+        .out(500_000, Some(addr('s', 2)), EXT)
+        .out(499_000, Some(addr('w', 2)), MY_CHANGE);
+    let close = tx(3)
+        .spend(&open, 0)
+        .out(400_000, Some(addr('w', 3)), MINE)
+        .out(99_000, Some(addr('w', 0x4f)), EXT);
+    let kyc = funding(6, 300_000, &addr('w', 6));
+    let pay = tx(7)
+        .spend(&close, 0)
+        .spend(&kyc, 0)
+        .out(550_000, Some(addr('w', 0xf7)), EXT)
+        .out(149_000, Some(addr('w', 7)), MY_CHANGE);
+    let force = tx(8)
+        .foreign(Some(500_000))
+        .out(300_000, Some(addr('s', 8)), EXT);
+    let sweep = tx(9)
+        .spend(&force, 0)
+        .out(299_000, Some(addr('w', 9)), MINE);
+    let rows = [paid, open.clone(), close, kyc, pay, force.clone(), sweep];
+    let point = open.at(0);
+    let force_point = format!("{}:0", "ee".repeat(32));
+    let ix = ChannelIndex::new(vec![
+        row(&open.txid, Role::Open, &point, Some(true), None),
+        row(&rows[2].txid, Role::Close, &point, Some(true), None),
+        row(&force.txid, Role::Close, &force_point, Some(true), None),
+    ]);
+    assert_eq!(
+        notes_of(&rows, 2, 0, &ix),
+        [
+            public_note(ChannelEnd::Close, true, &point),
+            close_note(&point)
+        ],
+        "the close's coin keeps its notes"
+    );
+    assert_eq!(
+        notes_of(&rows, 4, 1, &ix),
+        [],
+        "the payment's change takes no channel note"
+    );
+    assert_eq!(
+        notes_of(&rows, 6, 0, &ix),
+        [public_note(ChannelEnd::Close, true, &force_point)],
+        "a force close's sweep keeps its notes"
+    );
+}
+
+/// A new channel funded with the coin a cooperative close paid you gets the funding note on its
+/// change (not a close's note), and the keep-change-apart advice names it.
+#[test]
+fn a_channel_funded_with_a_close_coin_gets_the_funding_note_and_advice() {
+    let paid = funding(1, 1_000_000, &addr('w', 1));
+    let open = tx(2)
+        .spend(&paid, 0)
+        .out(500_000, Some(addr('s', 2)), EXT)
+        .out(499_000, Some(addr('w', 2)), MY_CHANGE);
+    let close = tx(3)
+        .spend(&open, 0)
+        .out(400_000, Some(addr('w', 3)), MINE)
+        .out(99_000, Some(addr('w', 0xf1)), EXT);
+    let reopen = tx(4)
+        .spend(&close, 0)
+        .out(300_000, Some(addr('s', 4)), EXT)
+        .out(99_000, Some(addr('w', 4)), MY_CHANGE);
+    let rows = [paid, open.clone(), close, reopen.clone()];
+    let channels = ChannelIndex::new(vec![
+        row(&open.txid, Role::Open, &open.at(0), Some(false), None),
+        row(&rows[2].txid, Role::Close, &open.at(0), Some(false), None),
+        row(&reopen.txid, Role::Open, &reopen.at(0), Some(true), None),
+    ]);
+    let change = reopen.at(1);
+    assert_eq!(
+        notes_of(&rows, 3, 1, &channels),
+        [public_note(ChannelEnd::Funding, true, &reopen.at(0))]
+    );
+    let txs = history(&rows);
+    let ix = history::coins_index(&txs, &LabelIndex::default(), &config(), &Default::default());
+    let wallets = fingerprint::profiles(&txs);
+    let r = report_with(
+        &txs,
+        &ix,
+        &settings(),
+        &channels,
+        Some(&NodeFacts::default()),
+        wallets,
+    );
+    let coins = r
+        .lightning
+        .as_ref()
+        .unwrap()
+        .advice
+        .iter()
+        .find_map(|a| match &a.kind {
+            LnAdviceKind::KeepChangeApart { coins } => Some(coins.clone()),
+            _ => None,
+        });
+    assert_eq!(coins, Some(vec![change]));
+}
+
 // ---------- the report ----------
 
 /// A history with a public channel's funding (two coins of yours merged into it) and a

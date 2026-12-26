@@ -132,9 +132,10 @@ nobody has paid yet.
   (*Confirmed*, or *1–5 confirmations* while Live) · **amount**.
 - **Your Lightning channels' transactions** (with a [Lightning node](lightning.md#lightning) connected) read
   as what they did instead of *Sent* / *Received*: **Channel open** (your node funded a
-  channel), **Channel close**, and **Channel close · swept** (the coins of a closed channel
+  channel), **Channel close**, and **Channel close · swept** (a force-closed channel's coins
   taken back into your node's wallet), with the peer's name (or shortened key) and the
-  channel's capacity. The amount is still what moved for your wallets. The **Type** filter keeps
+  channel's capacity. The amount is still what moved for your wallets. A coin a cooperative close
+  paid your wallet is an ordinary coin, so spending it is a payment. The **Type** filter keeps
   its words: a channel open counts as *Sent*, a close or a sweep as *Received*. The details add
   the **channel point** (the funding output). Pending ones are tagged too.
 
