@@ -23,7 +23,9 @@
 //! - **Catch-up** (at open, after every reconnect, after a queue overflow, and as a rescan):
 //!   subscribe to headers (the tip); walk
 //!   every chain with the shared gap walk whose probe is a batched
-//!   `blockchain.scripthash.subscribe` (status + subscription in one call); process only the
+//!   `blockchain.scripthash.subscribe` (status + subscription in one call), starting each
+//!   chain's gap window at the higher of the probed used addresses and the highest recorded
+//!   index for that wallet and chain; extend the window before processing; process only the
 //!   addresses whose status differs from the stored one (NULL stored = always); then seed the
 //!   pending overlay: one batched `get_balance` + `listunspent` over
 //!   the used addresses, and the history of each one showing mempool activity (D31).
@@ -907,7 +909,8 @@ struct ChainCursor {
     wallet_id: String,
     chain: u32,
     descriptor: Descriptor<DescriptorPublicKey>,
-    /// Highest used index seen.
+    /// Highest used index seen in this catch-up, or recorded by an earlier session: the gap
+    /// window extends `gap_limit` unused addresses past it.
     last_used: Option<u32>,
     /// First index not subscribed yet.
     next: u32,
@@ -1133,7 +1136,7 @@ impl std::fmt::Display for TooManyAddresses {
         write!(
             f,
             "your wallets need more watched addresses than this app supports ({}) — remove a \
-             wallet or lower the gap limit",
+             wallet first, or lower the gap limit",
             group_thousands(self.limit)
         )
     }

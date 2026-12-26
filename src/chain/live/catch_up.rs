@@ -4,8 +4,8 @@
 use super::*;
 
 impl Worker {
-    /// The catch-up: tip, then every chain walked with the subscribe probe, then processing of
-    /// the addresses whose status changed, and the pending overlay.
+    /// The catch-up: tip, then every chain walked with the subscribe probe and its gap window
+    /// extended, then processing of the addresses whose status changed, and the pending overlay.
     pub(super) fn catch_up(
         &mut self,
         client: &mut ElectrumClient,
@@ -37,7 +37,7 @@ impl Worker {
             for (chain, single) in wallet.chains()? {
                 let watched = watch.by_scripthash.len();
                 let mut probed: Vec<(u32, Address, Option<String>)> = Vec::new();
-                let found = {
+                {
                     let (secp, single) = (&watch.secp, &single);
                     let derive = |index: u32| -> Result<(u32, Address), Box<dyn Error>> {
                         Ok((index, descriptor_address(single, secp, index)?))
@@ -75,9 +75,19 @@ impl Worker {
                             self.update(|s| s.set_progress(Some(Progress::Walking { checked })));
                             Ok(uses)
                         };
-                    gap_walk::walk(derive, probe, config.gap_limit, WALK_WINDOW)?
-                };
+                    gap_walk::walk(derive, probe, config.gap_limit, WALK_WINDOW)?;
+                }
                 let next = probed.last().map_or(0, |(i, _, _)| i + 1);
+                // The walk stops at the first long gap, but an address already found past it (in
+                // this window, or recorded by an earlier session) holds coins we count: the
+                // cursor starts at the highest of them, and `extend` fills the window after it.
+                let probed_used = probed
+                    .iter()
+                    .rfind(|(_, _, status)| status.is_some())
+                    .map(|(index, _, _)| *index);
+                let recorded = store::used_indices(&locked(&self.db), &wallet_id, chain)?
+                    .last()
+                    .copied();
                 for (index, address, status) in probed {
                     let sh = scripthash(&address);
                     if status.is_some() {
@@ -96,11 +106,15 @@ impl Worker {
                     wallet_id: wallet_id.clone(),
                     chain,
                     descriptor: single,
-                    last_used: found.last().map(|f| f.index),
+                    last_used: probed_used.max(recorded),
                     next,
                 });
             }
         }
+        // Here, not only in `refresh`: their unchanged statuses must reach the pending seed too.
+        let further = self.extend(client, &mut watch, true)?;
+        used.extend(further.iter().filter(|(_, s)| s.is_some()).cloned());
+        targets.extend(further);
         let processed = self.refresh(client, &mut watch, targets, limited, true)?;
         self.seed_pending(client, &mut watch, &used)?;
         self.note_contact(client);
@@ -228,7 +242,7 @@ impl Worker {
                     }
                 }
             }
-            targets = self.extend(client, watch)?;
+            targets = self.extend(client, watch, false)?;
             if targets.is_empty() {
                 break;
             }
@@ -314,12 +328,15 @@ impl Worker {
     }
 
     /// Keep every chain's gap window full: subscribe addresses until `gap_limit` unused ones
-    /// follow the last used one. Returns every address subscribed here with its status (the
-    /// used ones may need processing).
+    /// follow the last used one. When `walking` (the catch-up's extension before processing),
+    /// `Walking { checked }` is published after each window with the count of watched addresses;
+    /// inside `refresh` it stays under `Processing`. Returns every address subscribed here with
+    /// its status (the used ones may need processing).
     fn extend(
         &mut self,
         client: &mut ElectrumClient,
         watch: &mut Watch,
+        walking: bool,
     ) -> Result<Vec<Target>, Box<dyn Error>> {
         let gap = self.config.gap_limit;
         let cap = self.timing.max_subscriptions;
@@ -361,9 +378,13 @@ impl Worker {
                     };
                     watch.by_scripthash.insert(sh, Watched { address, owned });
                 }
+                let checked = watch.by_scripthash.len();
                 let cursor = &mut watch.chains[ci];
                 cursor.next = end;
                 cursor.last_used = last_used;
+                if walking {
+                    self.update(|s| s.set_progress(Some(Progress::Walking { checked })));
+                }
             }
         }
         Ok(found)

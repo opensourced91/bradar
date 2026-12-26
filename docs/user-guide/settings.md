@@ -104,6 +104,7 @@ The app knows each wallet by its **descriptor**, not its name or place:
 | **Rename or reorder** | Always safe; coins stay with their wallet. |
 | **Set its origin or source** | Always safe; the coin privacy notes follow. |
 | **Add a wallet** (or raise the gap limit) | Nothing to do: after the save the app catches up and builds the new history. |
+| **Lower the gap limit** | Addresses the app has found stay watched; only unused addresses past the new window are left out. |
 | **Remove a wallet** | Deletes its stored history **and its labels** from this device (below). |
 | **Change a descriptor** | Counts as removing the old wallet and adding a new one. |
 

@@ -70,9 +70,10 @@ Pulsing stops if your system asks for reduced motion.
 - One session gets live updates in up to **4** browser tabs; a fifth shows *Reconnecting to the
   app…* until another closes.
 - The app watches at most **20,000 addresses**: every used address of every wallet, plus the
-  unused ones it checks after the last used address of each chain (receive and change). That is
-  about 19,000 used addresses with five wallets — far beyond a personal setup. Past it, syncing
-  pauses (the pill says *Sync paused*) instead of retrying.
+  unused ones it checks after the last used address of each chain (receive and change); an
+  address once found stays watched. That is about 19,000 used addresses with five wallets — far
+  beyond a personal setup. Past it, syncing pauses (the pill says *Sync paused*) instead of
+  retrying.
 
 </details>
 
@@ -240,7 +241,7 @@ next start shows the Setup page.
 |---|---|---|
 | **Offline — retrying in …** (terminal: `live: offline — retrying in N s`) | Tor isn't running, the node or Electrum server is down, or a flaky circuit. | Usually nothing: it retries by itself. **Hover the pill** for the reason (below). **Rescan from scratch** retries at once. |
 | **Sync stopped — Restart**, hover shows `internal error: …` | A bug stopped background sync. | Click **Restart**, and please report it. |
-| **Sync paused — your wallets need more than 20,000 addresses** (terminal: `live: stopped — more addresses to watch than the app supports`) | Your wallets have more used addresses than the app can watch — about 19,000 or more ([built-in limits](#the-status-pill)) — or a very high gap limit. A server reporting activity your wallets never had can cause it too. | Remove a wallet in **Settings → Wallets**, or lower the gap limit in **Settings → Node**; after the save the app catches up again by itself. What is stored stays visible meanwhile. If your wallets can't have that many addresses, check the server is yours. |
+| **Sync paused — your wallets need more than 20,000 addresses** (terminal: `live: stopped — more addresses to watch than the app supports`) | Your wallets have more used addresses than the app can watch — about 19,000 or more ([built-in limits](#the-status-pill)) — or a very high gap limit. A server reporting activity your wallets never had can cause it too. | Remove a wallet in **Settings → Wallets** first, or lower the gap limit in **Settings → Node** (addresses the app has found stay watched, so lowering the limit frees only the unused addresses after them); after the save the app catches up again by itself. What is stored stays visible meanwhile. If your wallets can't have that many addresses, check the server is yours. |
 | `wallets 'A' and 'B' share an address` | Two wallets cover the same addresses. | Remove one in **Settings → Wallets**. |
 | *A rescan is already running, or the connection is restarting after a save — watch the status at the top.* | A rescan, or the reconnect after you saved settings, is under way. | Wait for **Live**, then ask again if needed. |
 | **Reconnecting to the app…** | The app was stopped or restarted, or more than four tabs are open. | It retries every few seconds; close extra tabs. |

@@ -76,8 +76,10 @@
   function ceilingHtml(limit) {
     return `<b>Syncing is paused: your wallets need more watched addresses than this app supports
       (${fmtNum(limit)}).</b> It watches every used address and, after the last used one of each
-      chain, as many unused ones as the gap limit. What is already stored stays visible. To
-      continue, remove a wallet here or lower the gap limit in Connection.`;
+      chain, as many unused ones as the gap limit; addresses it has found stay watched. What is
+      already stored stays visible. To continue, remove a wallet here first, or lower the gap
+      limit in Settings → Node — lowering the limit frees only the unused addresses after the
+      last one found.`;
   }
   function renderCeiling() {
     const v = S.live.view;

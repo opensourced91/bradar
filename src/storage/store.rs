@@ -660,7 +660,8 @@ fn claim_address(conn: &Connection, a: &OwnedAddress) -> Result<(), Box<dyn Erro
 }
 
 /// The recorded (used) indices of one wallet's `chain`, ascending — the Receive view's "which
-/// addresses are taken" (D32). Served by `idx_addresses_wallet`.
+/// addresses are taken" (D32), and where the live engine starts the chain's gap window (D24).
+/// Served by `idx_addresses_wallet`.
 pub fn used_indices(
     conn: &Connection,
     wallet_id: &str,
