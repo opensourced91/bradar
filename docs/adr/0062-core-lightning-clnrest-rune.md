@@ -641,8 +641,8 @@ page and at most `REREAD_PAGES` = 5 reread pages of ≤ 50 entries (each entry c
 string, ordinarily 0.3–7 KB for BOLT11, bounded by `MAX_INVOICE_TEXT_BYTES` = 64 KiB; over 2 MiB
 halves to `PAGE_MIN` = 25). A reread page covers 50 consecutive entries from the lowest open
 invoice, paid and expired entries included. With `P` = the number of 50-entry pages needed to
-reach every open invoice (`ceil(N/50)` for adjacent open invoices, up to `N` when each open
-invoice is over 50 entries after the next), each open invoice is checked every `floor(P/5) + 1`
+reach every open invoice (`ceil(N/50)` for adjacent open invoices, up to `N` when consecutive
+open invoices are more than 50 entries apart), each open invoice is checked every `floor(P/5) + 1`
 minutes (the `+ 1` resets the rotation): 10 open invoices scattered every 210 entries in 2,100
 need `P` = 10 and 3 minutes; 105 open every 20th entry need `P` = 35 and 8 minutes (with
 500-entry pages, `P` = 5 and 2 minutes); 1,000 adjacent open need `P` = 20 and 5 minutes, so a

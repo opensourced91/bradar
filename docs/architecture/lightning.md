@@ -464,7 +464,7 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
   its invoice string (ordinarily 0.3–7 KB for BOLT11, bounded by `MAX_INVOICE_TEXT_BYTES` =
   64 KiB, and a page over 2 MiB is halved to `PAGE_MIN` = 25). Let `P` be the number of
   50-entry pages needed to reach every open invoice: `ceil(N/50)` for `N` adjacent open
-  invoices, and up to `N` when each open invoice is more than 50 entries after the next. Each
+  invoices, and up to `N` when consecutive open invoices are more than 50 entries apart. Each
   open invoice is checked every `floor(P/5) + 1` rounds (minutes): the `+ 1` is the round that
   finds nothing after its last position and resets the rotation. So 10 open invoices scattered
   every 210 entries in a 2,100-entry history need `P` = 10 pages and are each checked every 3
