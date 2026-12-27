@@ -199,7 +199,7 @@
     openAsk("lbl", "data", `Export your labels ${what}.`, pass => postExport(fmt, pass), "Export");
   }
   const EXPORT_WARNING_HEADER = "x-labels-export-warning";
-  const EXPORT_OVER_LIMIT = "This export is over the import limit (64 MB and 500,000 lines). Keep it; to import it back with this app, split it into smaller files (decrypt it first if it is encrypted).";
+  const EXPORT_OVER_LIMIT = "This export is over the import limit (64 MB or 500,000 lines). Keep it; to import it back with this app, split it into smaller files (decrypt it first if it is encrypted).";
   // "" when exported, else the error to show in the confirm.
   async function postExport(fmt, passphrase) {
     const r = await api("/api/labels/export", {

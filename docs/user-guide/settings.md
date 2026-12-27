@@ -447,8 +447,6 @@ here, or not for your wallets.*
   one, while an omitted field leaves the earlier value.
 - Limits: **64 MB** and **500,000 lines** per file. A line that isn't valid BIP329 JSON stops
   the import with its number (*line 12: not valid JSON*); nothing is imported.
-- An export that exceeds those limits still downloads in full, with a warning telling you to
-  split it into smaller files (after decrypting it, if it is encrypted) to import it back.
 - An encrypted file set to more decryption work than an `age -p` file (2¹⁸) is refused —
   re-encrypt it with `age -p`, or import it as plain text.
 

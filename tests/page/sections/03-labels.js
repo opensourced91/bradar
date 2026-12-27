@@ -127,6 +127,8 @@
     check($("lbl-plain-warn").hidden && $("lbl-export").textContent === "Export labels…" && $("lbl-export-warn").hidden, "encrypted export by default, no warning");
     check(dataHTML.includes("names of your sources") && dataHTML.indexOf("names of your sources") < dataHTML.indexOf('id="lbl-export"'),
           "the plain-text export warning says the file contains the names of your sources");
+    check(dataHTML.includes('class="warn t-plain" id="lbl-export-warn"'),
+          "the over-limit export warning has the section's warning spacing");
     $("lbl-fmt-plain").dispatch("change"); await settle();
     check(!$("lbl-plain-warn").hidden && $("lbl-export").textContent === "Export plain-text labels…" && $("lbl-fmt-plain-l").className === "on",
           "plain text: the warning and the button say so");
@@ -141,8 +143,7 @@
     routes.unshift(["/api/labels/export", [200, "{}", { "x-labels-export-warning": "1" }]]);
     $("lbl-export").click(); await settle();
     $("lbl-pass").value = "correct horse battery staple"; $("lbl-ok").click(); await settle();
-    check(!$("lbl-export-warn").hidden && $("lbl-export-warn").textContent.includes("64 MB") &&
-          $("lbl-export-warn").textContent.includes("500,000 lines") &&
+    check(!$("lbl-export-warn").hidden && $("lbl-export-warn").textContent.includes("64 MB or 500,000 lines") &&
           $("lbl-export-warn").textContent.includes("split it into smaller files") &&
           $("toast").textContent === "Labels exported", "an export over the import limit still downloads, with a warning saying what to do");
     const ageBytes = [..."age-encryption.org/v1\n-> scrypt"].map(c => c.charCodeAt(0));
