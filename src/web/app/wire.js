@@ -131,7 +131,9 @@
 
     $("recv-wallets").addEventListener("click", e => {
       const b = e.target.closest("[data-wallet]");
-      if (!b || b.dataset.wallet === S.recv.wallet) return;
+      if (!b) return;
+      // The wallet shown: back to its first unused address (after Next address).
+      if (b.dataset.wallet === S.recv.wallet) { if (!S.recv.editing) loadReceive(); return; }
       S.recv.wallet = b.dataset.wallet;
       S.recv.data = null;
       S.recv.error = "";

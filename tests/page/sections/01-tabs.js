@@ -248,6 +248,79 @@
     $("recv-next").click(); await settle();
     eq($("recv-error").textContent, fxText("receive_409.txt"), "at the gap limit: the server's message, as text");
 
+    // ---- 5b. receive: reload, failures and revisits ----
+    {
+      const recvAt = n => ({ ...fx("receive_seg"), index: n,
+        address: `bc1q${String(n).padStart(2, "0")}${"q".repeat(36)}`,
+        uri: `bitcoin:bc1q${String(n).padStart(2, "0")}${"q".repeat(36)}` });
+      // A reload or bookmark on #receive asks for the wallet's address, for each wallet type.
+      for (const [what, id, only, body] of [
+        ["single-sig", "3r0wrtd9", null, fx("receive_seg")],
+        ["Taproot", "8vjeplfv", "8vjeplfv", { ...recvAt(0), wallet: "8vjeplfv" }],
+        ["multisig", "sg6uwpvu", "sg6uwpvu", fx("receive_ms")],
+      ]) {
+        const p = only ? { ...portfolio, wallets: portfolio.wallets.filter(w => w.id === only) } : portfolio;
+        BT = boot({ hash: "#receive", p });
+        if (only === "8vjeplfv") routes.unshift([/^\/api\/receive\?wallet=8vjeplfv$/, [200, body]]);
+        await settle();
+        check(fetchLog.some(f => f.url.startsWith(`/api/receive?wallet=${id}`)) &&
+              $("recv-address").textContent === BT.addressGroups(body.address).join(" ") &&
+              /^blob:/.test($("recv-qr").src),
+              `receive reload (${what}): asks for its address and shows it with its QR code`);
+      }
+      // One failed request is retried on the next visit, and its error goes.
+      BT = boot({ hash: "#overview" }); await settle();
+      let recvDown = true;
+      routes.unshift([/^\/api\/receive\?wallet=3r0wrtd9$/, () => recvDown ? [500, "Load failed"] : [200, fx("receive_seg")]]);
+      G.location.hash = "#receive"; fire("hashchange"); await settle();
+      check($("recv-error").textContent === "Load failed" && $("recv-address").textContent === "",
+            "a failed Receive request shows the error, not an address");
+      G.location.hash = "#overview"; fire("hashchange"); await settle();
+      recvDown = false;
+      fetchLog.length = 0;
+      G.location.hash = "#receive"; fire("hashchange"); await settle();
+      check(fetchLog.some(f => f.url === "/api/receive?wallet=3r0wrtd9") && $("recv-error").hidden &&
+            $("recv-address").textContent === BT.addressGroups(fx("receive_seg").address).join(" "),
+            "opening Receive again after a failure asks again and clears the error");
+      // Every visit asks from the shown index; a payment while away gives the next unused one.
+      BT = boot({ hash: "#overview" }); await settle();
+      const used = new Set();
+      routes.unshift([/^\/api\/receive\?wallet=3r0wrtd9/, url => {
+        const m = /index=(\d+)/.exec(url);
+        let n = m ? Number(m[1]) : 2;
+        while (used.has(n)) n++;
+        return [200, recvAt(n)];
+      }]);
+      sources[0].emit("state", liveState); await settle();
+      G.location.hash = "#receive"; fire("hashchange"); await settle();
+      $("recv-next").click(); await settle();
+      eq(BT.S.recv.data.index, 3, "Next address reaches #3");
+      G.location.hash = "#activity"; fire("hashchange"); await settle();
+      fetchLog.length = 0;
+      G.location.hash = "#receive"; fire("hashchange"); await settle();
+      check(fetchLog.some(f => f.url === "/api/receive?wallet=3r0wrtd9&index=3") && BT.S.recv.data.index === 3,
+            "returning to Receive asks again from the shown index; an unused advanced address stays");
+      used.add(3);
+      G.location.hash = "#activity"; fire("hashchange"); await settle();
+      fetchLog.length = 0;
+      G.location.hash = "#receive"; fire("hashchange"); await settle();
+      check(fetchLog.some(f => f.url === "/api/receive?wallet=3r0wrtd9&index=3") && BT.S.recv.data.index === 4 &&
+            $("recv-index").textContent.includes("#4"),
+            "opening Receive again after a payment offers an unused address");
+      // After Next address, pressing the shown wallet's button returns to its first unused one.
+      BT = boot({ hash: "#overview" }); await settle();
+      sources[0].emit("state", liveState); await settle();
+      G.location.hash = "#receive"; fire("hashchange"); await settle();
+      $("recv-next").click(); await settle();
+      eq(BT.S.recv.data.index, fx("receive_seg").index + 1, "Next address moves on");
+      fetchLog.length = 0;
+      const same = tagsIn($("recv-wallets").innerHTML, (n, a) => n === "button" && a["data-wallet"] === "3r0wrtd9")[0];
+      $("recv-wallets").click(targetFor(same)); await settle();
+      check(fetchLog.some(f => f.url === "/api/receive?wallet=3r0wrtd9") && BT.S.recv.data.index === fx("receive_seg").index &&
+            $("recv-index").textContent.includes(`#${fx("receive_seg").index}`),
+            "pressing the shown wallet's button goes back to its first unused address");
+    }
+
     // ---- 6. hide amounts: every amount on every tab masked ----
     $("hide-toggle").click(); await settle();
     eq($("hide-toggle").getAttribute("aria-pressed"), "true", "Hide amounts is a pressed toggle");

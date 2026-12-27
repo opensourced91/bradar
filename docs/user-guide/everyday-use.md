@@ -540,7 +540,9 @@ to the payer. Open it with the orange **Receive** button of the top bar.
 
 - The wallet buttons at the top, then the wallet's **first unused receive address** (never paid,
   according to your history and, while Live, the mempool) with its **QR code** and its number
-  (*Receive address #N*).
+  (*Receive address #N*). The page asks for the address again each time you open Receive and
+  when you reload the page, so a payment that arrived meanwhile moves you to the next unused one.
+  If the request fails, the error shows by the address; open Receive again to try once more.
 - The address in **groups of four characters**, easy to read aloud and compare — on one line, or
   two balanced lines, never broken inside a group.
 - If the QR code can't be shown (the app didn't answer), its box says *The QR code couldn't be
@@ -549,7 +551,8 @@ to the payer. Open it with the orange **Receive** button of the top bar.
 **What you can do**
 
 - **Copy address**, or **Copy bitcoin: link** (a `bitcoin:…` link payment apps open directly).
-- **Next address** shows the next unused one, when you need several at once.
+- **Next address** shows the next unused one, when you need several at once. After it, press the
+  wallet's button at the top to go back to that wallet's first unused address.
 - **Add label** opens an optional field — *Who is paying you?* — to label the address, e.g.
   *Salary — November*, with the same counter, **Save label**, **Cancel** and **Remove label** as
   every label editor. It sits behind a button because the payer may see this screen; a saved

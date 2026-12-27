@@ -39,6 +39,14 @@ and `#coins/history/<txid>:<vout>`. A hash change moves focus to the view's `<h1
 the view shown carries `aria-current="page"`. The total lives on Overview only, so the Receive
 view never shows a balance.
 
+### Receive
+
+The page asks `GET /api/receive` every time Receive is opened, starting from the index shown: an
+address reached with **Next address** stays there while unused, and one paid meanwhile gives the
+next unused address. A reload on `#receive` asks once the portfolio has arrived, and a failed
+request is tried again on the next visit. Pressing the wallet's button for the wallet shown asks
+for its first unused address; a label editor being typed is not interrupted.
+
 ### Settings (D32, D58)
 
 Five sections behind the gear: Wallets · Node · Privacy · Security · Data. Each saves on its

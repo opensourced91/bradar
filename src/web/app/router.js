@@ -84,8 +84,10 @@
       if (!S.ln.view) loadLightning();
     } else if (tab === "receive") {
       renderIfStale("receive");
-      if (!S.recv.data && !S.recv.error) loadReceive();
-      else syncQr(); // back on Receive: the address shown gets its QR code again
+      syncQr(); // back on Receive: the address shown gets its QR code again
+      // Ask again on every visit, from the index shown: the address may have been paid meanwhile.
+      // A label being typed is left alone.
+      if (!S.recv.editing) loadReceive(shownReceive()?.index);
     } else if (tab === "settings") {
       renderIfStale("settings");
       if (S.stale.cfg) loadConfig();
@@ -187,6 +189,8 @@
         refresh(...Object.keys(RENDERERS).filter(v => v !== S.tab));
         S.dirty.add(S.tab);
       } else renderAll();
+      // Receive opened before the wallets were known (a reload or bookmark on #receive).
+      if (shownView() === "receive" && !S.recv.data && !S.recv.error) loadReceive();
       if (pvShown) loadPrivacy();
       if (S.hist.shown && S.hist.ref) loadCoinHistory();
     } catch (e) {
