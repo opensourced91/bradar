@@ -469,7 +469,7 @@ What the view carries beyond D27's:
 
 | Field | Meaning |
 |---|---|
-| `checked_tip` | The block up to which the store was last completely checked: the tip a catch-up ended well at, or while Live a new block's tip once `Worker::refresh` stored every changed address announced with it (or none changed); cleared when a rescan from scratch begins, kept while Offline, `None` after an unlock or a restart. The total's age uses it, never `tip`. |
+| `checked_tip` | The block up to which the store was last completely checked: the tip a catch-up ended well at, or while Live a new block's tip only once `block_settle` (30 s: ElectrumX sends the header first, then computes and sends the changed statuses within 30 s) has passed since its header and a quiet moment has no notification queued, every changed address announced before then stored; cleared when a rescan from scratch begins, kept while Offline, `None` after an unlock or a restart. The total's age uses it, never `tip`. |
 | `store_version` | The `version` at the last store write — new txs, moved or deleted rows, the end of a rescan. |
 | `pending_version` | The `version` at the last change of the pending transactions (D31). |
 | `progress` | `Walking { checked }` during the walk, `Processing { done, total }` while processing changed addresses; `None` outside a catch-up. |

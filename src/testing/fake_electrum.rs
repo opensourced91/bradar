@@ -21,7 +21,8 @@
 //! and valid 80-byte block headers with the timestamps of [`block_time`].
 //!
 //! **A live node.** The chain can change while clients are connected — [`FakeElectrum::pay`]
-//! (a mempool tx), [`FakeElectrum::mine`] (a block confirming the mempool),
+//! (a mempool tx), [`FakeElectrum::mine`] (a block confirming the mempool; [`FakeElectrum::mine_split`]
+//! pushes the header first and the changed statuses later),
 //! [`FakeElectrum::move_tx`] / [`FakeElectrum::reorg_last_block`] (a reorg re-mining txs at
 //! another height), [`FakeElectrum::remove_tx`] / [`FakeElectrum::orphan_last_block`] (a reorg —
 //! or a mempool eviction — dropping txs and every descendant), [`FakeElectrum::replace`] (RBF:
@@ -713,6 +714,33 @@ impl FakeElectrum {
             }
             tip
         })
+    }
+
+    /// Mine a block like [`FakeElectrum::mine`], but push the header at once and every changed
+    /// status `gap` later on a helper thread (ElectrumX sends the header, then computes and sends
+    /// the statuses, within 30 s). Returns the new tip at once.
+    pub fn mine_split(&self, gap: Duration) -> u32 {
+        let (tip, pushes) = {
+            let mut node = lock(&self.shared.node);
+            node.chain.tip += 1;
+            let tip = node.chain.tip;
+            for (_, height) in node.chain.txs.iter_mut().filter(|(_, h)| *h == 0) {
+                *height = tip;
+            }
+            node.index = Index::build(&node.chain);
+            (tip, self.pending_pushes(&node))
+        };
+        let (headers, statuses): (Vec<_>, Vec<_>) = pushes
+            .into_iter()
+            .partition(|(_, line)| line.contains("headers.subscribe"));
+        deliver(headers);
+        if !statuses.is_empty() {
+            std::thread::spawn(move || {
+                std::thread::sleep(gap);
+                deliver(statuses);
+            });
+        }
+        tip
     }
 
     /// Spend the first coin paying `from` that nothing spends yet, in a new **mempool** tx: its

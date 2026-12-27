@@ -14,6 +14,7 @@ pub(super) fn timing() -> Timing {
     Timing {
         poll: Duration::from_millis(30),
         coalesce: Duration::from_millis(100),
+        block_settle: Duration::from_millis(700),
         ping_after: Duration::from_secs(60),
         backoff_min: Duration::from_millis(50),
         backoff_max: Duration::from_millis(200),
@@ -1922,6 +1923,94 @@ fn a_drop_before_a_new_blocks_changes_are_stored_keeps_the_previous_checked_bloc
     assert_eq!(view.tip, Some(141), "{view:?}");
     assert_eq!(view.checked_tip, Some(140), "{view:?}");
     assert_eq!(stored(&db).len(), 5, "the block's change was not stored");
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// ElectrumX sends a new block's header first and computes and sends the changed statuses
+// afterwards (within 30 s): the checked block waits in quiet for the settle time after the
+// header, so the late change is stored before the block is named checked.
+#[test]
+fn late_statuses_after_a_header_are_stored_before_the_block_is_named_checked() {
+    let (node, _path, db, engine) = start_demo(fake::demo_chain(), "live_block_settle");
+    assert_eq!(live(&engine).checked_tip, Some(140));
+    assert_eq!(node.mine_split(Duration::from_millis(300)), 141);
+    let view = engine.wait_for("block 141 settled and checked", |v| {
+        v.phase == "live" && v.tip == Some(141) && v.checked_tip == Some(141)
+    });
+    assert_eq!(view.checked_tip, Some(141));
+    assert_eq!(
+        stored(&db).len(),
+        6,
+        "the late change was stored before block 141 was named"
+    );
+    node.drop_clients();
+    let view = engine.wait_for("offline after the settled block", |v| v.phase == "offline");
+    assert_eq!(
+        (view.tip, view.checked_tip),
+        (Some(141), Some(141)),
+        "{view:?}"
+    );
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// A drop after a block's header but before its late statuses arrive keeps the previous checked
+// block: the quiet settle time never passed, so the header named nothing.
+#[test]
+fn a_drop_before_late_statuses_arrive_keeps_the_previous_checked_block() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let path = TempPath::db("live_dropped_before_late_statuses");
+    let db = open_db(&path);
+    let mut cfg = (*one_wallet(&node, 20)).clone();
+    cfg.check_next_spends = false;
+    let engine = Engine::start_with(
+        Arc::new(cfg),
+        Arc::clone(&db),
+        Timing {
+            backoff_min: Duration::from_secs(30),
+            backoff_max: Duration::from_secs(30),
+            ..timing()
+        },
+    );
+    assert_eq!(live(&engine).checked_tip, Some(140));
+    assert_eq!(node.mine_split(Duration::from_secs(5)), 141);
+    let view = engine.wait_for("the header before the late statuses", |v| {
+        v.phase == "live" && v.tip == Some(141)
+    });
+    assert_eq!(view.checked_tip, Some(140), "{view:?}");
+    node.drop_clients();
+    let view = engine.wait_for("offline before the late statuses", |v| v.phase == "offline");
+    assert_eq!(view.tip, Some(141), "{view:?}");
+    assert_eq!(view.checked_tip, Some(140), "{view:?}");
+    assert_eq!(stored(&db).len(), 4, "block 141's change was not stored");
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// A drop while the late statuses' histories are being read keeps the previous checked block.
+#[test]
+fn a_drop_while_reading_late_statuses_keeps_the_previous_checked_block() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let path = TempPath::db("live_dropped_in_late_statuses");
+    let db = open_db(&path);
+    let mut cfg = (*one_wallet(&node, 20)).clone();
+    cfg.check_next_spends = false;
+    let engine = Engine::start_with(
+        Arc::new(cfg),
+        Arc::clone(&db),
+        Timing {
+            backoff_min: Duration::from_secs(30),
+            backoff_max: Duration::from_secs(30),
+            ..timing()
+        },
+    );
+    assert_eq!(live(&engine).checked_tip, Some(140));
+    node.drop_on(HISTORY, 1);
+    assert_eq!(node.mine_split(Duration::from_millis(400)), 141);
+    let view = engine.wait_for("offline with the late statuses lost", |v| {
+        v.phase == "offline" && v.tip == Some(141)
+    });
+    assert_eq!(view.tip, Some(141), "{view:?}");
+    assert_eq!(view.checked_tip, Some(140), "{view:?}");
+    assert_eq!(stored(&db).len(), 4, "block 141's change was not stored");
     assert!(engine.stop(Duration::from_secs(5)));
 }
 

@@ -258,6 +258,12 @@ impl Worker {
         watch: &mut Watch,
     ) -> Result<(), Box<dyn Error>> {
         let mut quiet_since = Instant::now();
+        // A new block's header may arrive before its changed statuses (ElectrumX sends the
+        // header, then computes and sends them, within 30 s). Remember the tip; only a quiet
+        // moment after `block_settle` names it checked, so a drop before or while those changes
+        // are stored keeps the previous block. Any error, overflow or rescan leaves the loop and
+        // drops it.
+        let mut settled: Option<(u32, Instant)> = None;
         // A catch-up may have changed the store: the next-spend queue is worked out again.
         self.next_spends.assessed = None;
         self.next_spends.queue.clear();
@@ -272,6 +278,15 @@ impl Worker {
                 return Ok(());
             }
             let Some(first) = client.wait_notification(self.timing.poll)? else {
+                // No notification arrived during this wait: once the block's settle time has
+                // passed in quiet, its late statuses are not still on their way, so name it as
+                // the checked block.
+                if let Some((tip, seen)) = settled
+                    && seen.elapsed() >= self.timing.block_settle
+                {
+                    settled = None;
+                    self.update(|s| s.set_checked_tip(Some(tip)));
+                }
                 if quiet_since.elapsed() >= self.timing.ping_after {
                     client.ping()?;
                     self.note_contact(client);
@@ -299,6 +314,7 @@ impl Worker {
             if let Some(tip) = batch.tip {
                 watch.tip = tip;
                 self.update(|s| s.set_tip(tip));
+                settled = Some((tip, Instant::now()));
             }
             let targets: Vec<Target> = batch
                 .statuses
@@ -311,14 +327,6 @@ impl Worker {
                 if processed > 0 {
                     eprintln!("live: {processed} address(es) changed");
                 }
-            }
-            // A new block's changes are in the store now: `refresh` stored every changed address
-            // announced with it (or none changed). A drop before this keeps the previous block;
-            // a rescan asked meanwhile clears the checked block itself.
-            if let Some(tip) = batch.tip
-                && !self.rescan_requested
-            {
-                self.update(|s| s.set_checked_tip(Some(tip)));
             }
             if changed {
                 let mut budget = self.timing.pending_budget.fresh();

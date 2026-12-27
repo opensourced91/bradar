@@ -561,10 +561,12 @@ pub struct LiveView {
     /// confirmations and the overlay).
     pub tip: Option<u32>,
     /// The block up to which the store was last completely checked: the tip a catch-up compared
-    /// every address against when it ended well; while Live, a new block's tip once
-    /// `Worker::refresh` has stored every changed address announced with it (or none changed);
-    /// cleared when a rescan from scratch begins; kept while Offline. `None` after an unlock or a
-    /// restart, until a check completes. The total's age names this block, never `tip`.
+    /// every address against when it ended well; while Live, a new block's tip only once
+    /// [`Timing::block_settle`] has passed since its header and a quiet moment has no notification
+    /// queued (every changed address announced before then is stored), because a node may send
+    /// the changed statuses after the header; cleared when a rescan from scratch begins; kept
+    /// while Offline. `None` after an unlock or a restart, until a check completes. The total's
+    /// age names this block, never `tip`.
     pub checked_tip: Option<u32>,
     /// Grows on every change.
     pub version: u64,
@@ -625,6 +627,12 @@ pub struct Timing {
     pub poll: Duration,
     /// How long notifications are gathered before processing.
     pub coalesce: Duration,
+    /// How long after a new block's header the live loop waits before naming that block as
+    /// checked: a node may send the header first and compute the changed statuses afterwards
+    /// (ElectrumX, within 30 s), so it names the block only once this long has passed since the
+    /// header and a quiet moment has no notification queued. A connection lost sooner names the
+    /// previous block, which is true.
+    pub block_settle: Duration,
     /// Silence after which the link is pinged.
     pub ping_after: Duration,
     /// First reconnect delay; doubles per failure…
@@ -674,6 +682,7 @@ impl Default for Timing {
         Timing {
             poll: Duration::from_secs(1),
             coalesce: Duration::from_secs(1),
+            block_settle: Duration::from_secs(30),
             ping_after: Duration::from_secs(60),
             backoff_min: Duration::from_secs(5),
             backoff_max: Duration::from_secs(300),
