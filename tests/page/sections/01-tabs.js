@@ -603,3 +603,26 @@
     eq(["btc_tracker.unit", "btc_tracker.hide_amounts"].filter(k => k in storage), [],
        "…and the old keys are dropped all the same");
 
+
+    // ---- 9. an opened transaction: its amount under a wallet filter ----
+    {
+      const split = JSON.parse(JSON.stringify(fx("detail_sent")));
+      split.txid = "ab".repeat(32);
+      split.net = -31000;
+      split.nets = [{ wallet: "3r0wrtd9", net: -11000 }, { wallet: "8vjeplfv", net: -20000 }];
+      BT = boot({ hash: "#activity" }); await settle();
+      routes.unshift([`/api/transactions/${split.txid}`, [200, split]]);
+      const amountShown = async wallet => {
+        $("act-wallet").value = wallet;
+        $("act-wallet").dispatch("change"); await settle();
+        G.location.hash = `#activity?tx=${split.txid}`;
+        fire("hashchange"); await settle();
+        return $("tx-focus").innerHTML;
+      };
+      const share = await amountShown("8vjeplfv");
+      check(share.includes("−0.00 020 000") && !share.includes("0.00 000 000"), "opened transaction: the filtered wallet's share");
+      const other = await amountShown("sg6uwpvu");
+      check(other.includes("−0.00 031 000") && !other.includes("0.00 000 000"), "opened transaction: a wallet with no share falls back to the transaction's own net");
+      const all = await amountShown("");
+      check(all.includes("−0.00 031 000"), "opened transaction: no wallet filter shows the transaction's own net");
+    }

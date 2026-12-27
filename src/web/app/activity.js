@@ -633,7 +633,7 @@
     let body;
     if (f.detail) {
       const d = f.detail;
-      const net = $("act-wallet").value ? (d.nets.find(n => n.wallet === $("act-wallet").value)?.net ?? 0) : d.net;
+      const net = $("act-wallet").value ? (d.nets.find(n => n.wallet === $("act-wallet").value)?.net ?? d.net) : d.net;
       const row = { ...d, net, pendingRow: !!d.pending, first_seen: d.first_seen };
       body = `<ul class="txs">${txRowHTML(row, "focus", true, detailHTML(d, "focus"))}</ul>`;
     } else {

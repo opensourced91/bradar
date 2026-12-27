@@ -198,7 +198,8 @@ snapshot (`pending: true`; an input's `value`/`address`/`owner` `null` where unr
 `listunspent`'s `tx_hash`/`tx_pos`, checked to be a canonical txid and a `u32`) and each wallet's
 `id` (for the filter). The Coins view links every coin — pending ones too — to
 `#activity?tx=<txid>`, which fetches that detail directly (stored, else pending), so it works
-whether or not the list page holding it was ever loaded.
+whether or not the list page holding it was ever loaded. Under a wallet filter the opened row
+shows that wallet's net share; a transaction the wallet has no share in keeps its own net.
 
 **Frontend.** `app.js` builds each row as a `<button aria-expanded aria-controls>` over a lazily
 filled detail region (keyboard: Tab + Enter/Space, visible focus ring), fetches a row's detail on
