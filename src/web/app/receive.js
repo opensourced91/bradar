@@ -166,7 +166,8 @@
   // unused one, the shown address was just paid — keep it there with the new gap limit and say so.
   // Without it (a visit, Next address, the wallet button, Live arriving from unchecked) the fresh
   // answer replaces it, except while an on-screen label editor keeps the address and text and lets
-  // the warning or notice tell the truth. `replace` is an explicit request for a new address (Next
+  // the warning or notice tell the truth. An answer confirming the same address keeps the editor,
+  // hidden or not, and its typed text. `replace` is an explicit request for a new address (Next
   // address, a wallet switch/button): it replaces even over an open editor.
   async function loadReceive(index, { keepIfUsed = false, replace = false } = {}) {
     const w = receiveWallet();
@@ -195,41 +196,31 @@
       const shownNow = shownReceive();
       const open = !replace && receiveEditorOpen();
       const used = !!shownNow && !!d && shownNow.wallet === d.wallet && d.index !== shownNow.index;
-      if (open && used) {
-        if (S.recv.checked) {
-          // Checked while Live before: the address just got paid. Keep it and take the new limit.
-          shownNow.max_index = d.max_index;
-          S.recv.paid = true;
-          S.recv.checked = true;
-          S.recv.pendingCheck = false;
-          S.recv.error = "";
-          S.recv.stale = false;
-        } else {
-          // Unchecked: keep the warning and the editor; replacement waits for it to close.
-          S.recv.checked = false;
-          S.recv.pendingCheck = true;
-          S.recv.error = "";
-        }
-      } else if (used && keepIfUsed && S.recv.checked) {
-        // A live recheck found the shown address paid: keep it and take the server's new limit.
+      const confirmed = !!shownNow && !!d && !used;
+      if (used && S.recv.checked && (open || keepIfUsed)) {
+        // Paid and kept: checked while Live before, so keep the address, take the new limit and
+        // show the notice instead of changing an address that may be copied or shown.
         shownNow.max_index = d.max_index;
         S.recv.paid = true;
         S.recv.checked = true;
         S.recv.pendingCheck = false;
-        S.recv.error = "";
         S.recv.stale = false;
-      } else if (open) {
-        // Same address, still unused: keep the editor and its typed text (and object identity,
-        // so a label save in flight still updates the shown answer).
+      } else if (used && open) {
+        // Used while unchecked with the editor on screen: keep the warning and the editor;
+        // replacement waits until the editor closes.
+        S.recv.checked = false;
+        S.recv.pendingCheck = true;
+      } else if (confirmed) {
+        // The same address is still unused: keep the editor (hidden or not) and its typed text,
+        // and update the answer in place so a label save in flight still updates it.
         Object.assign(shownNow, d);
-        S.recv.error = "";
         S.recv.paid = false;
         S.recv.checked = askedLive && livePhase() === "live";
         S.recv.pendingCheck = false;
         S.recv.stale = false;
       } else {
+        // A new address replaces the shown one and closes any editor.
         S.recv.data = d;
-        S.recv.error = "";
         S.recv.editing = false;
         S.recv.paid = false;
         S.recv.checked = askedLive && livePhase() === "live";

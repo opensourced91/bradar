@@ -498,6 +498,16 @@
       check(BT.S.recv.data.index === 3, "hidden editor: the wallet's button works without reopening first: " + say());
       $("hide-toggle").click(); await settle();
 
+      const draft = async () => {
+        $("recv-lbl-add").click(); await settle();
+        $("recv-lbl-input").value = "draft"; $("recv-lbl-input").dispatch("input");
+      };
+      const kept = () => !$("recv-lbl-edit").hidden && $("recv-lbl-input").value === "draft";
+      await start(); await draft(); $("hide-toggle").click(); await settle(); await change(); $("hide-toggle").click(); await settle();
+      check(kept(), "hidden editor, address still unused, a live change: the typing is kept: " + say());
+      await start(); await draft(); $("hide-toggle").click(); await settle(); await go("activity"); await go("receive"); $("hide-toggle").click(); await settle();
+      check(kept(), "hidden editor, address still unused, leave and come back: the typing is kept: " + say());
+
       await start(); $("recv-lbl-add").click(); await settle();
       $("recv-lbl-input").value = "left open"; $("recv-lbl-input").dispatch("input");
       await go("activity");
