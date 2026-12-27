@@ -740,6 +740,26 @@
         ["Bought #kyc", "11 / 255", false, "exchange-a"],
         "a reread restores the editor's text, counter and Source field");
       check(document.activeElement === $("lbl-edit-source"), "…and keeps focus in the Source field");
+      // A reread keeps the editor's refused-save message with its unsaved text.
+      await openPending();
+      const editBtn3 = tagsIn($("tx-focus").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "edit")[0];
+      $("tx-focus").click(targetFor(editBtn3)); await settle();
+      $("lbl-edit-input").value = "Unsaved";
+      $("lbl-edit-input").dispatch("input");
+      routes.unshift(["/api/labels", [500, "database is locked"]]);
+      $("tx-focus").click(targetFor(tagsIn($("tx-focus").innerHTML,
+        (n, a) => n === "button" && a["data-label-act"] === "save")[0])); await settle();
+      check($("lbl-edit-error").textContent.includes("database is locked"),
+        "a refused save shows its message in the editor");
+      const errBox = $("tx-focus");
+      const errDesc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(errBox), "innerHTML");
+      Object.defineProperty(errBox, "innerHTML", { configurable: true,
+        get() { return errDesc.get.call(this); },
+        set(v) { errDesc.set.call(this, v); $("lbl-edit-error").textContent = ""; $("lbl-edit-error").hidden = true; } });
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(11)); await settle();
+      eq([$("lbl-edit-input").value, $("lbl-edit-error").textContent, $("lbl-edit-error").hidden],
+        ["Unsaved", "database is locked", false], "a reread keeps the refused-save message with the editor's text");
       // Switching to another label's editor opens that label's own text.
       const other = JSON.parse(JSON.stringify(fx("detail_sent")));
       other.txid = "cd".repeat(32);
@@ -766,6 +786,31 @@
       BT.onState(nextState(11)); await settle();
       check(G.scrollX === 15 && G.scrollY === 240, "a reread restores the scroll position");
       G.scrollX = 0; G.scrollY = 0;
+    }
+
+    // ---- a reread sent before a label save answers after it ----
+    {
+      const d = JSON.parse(JSON.stringify(fx("detail_sent"))); d.txid = "ab".repeat(32);
+      const named = t => ({ ...d, labels: { ...(d.labels || {}), tx: t,
+        inputs: d.labels?.inputs ?? d.inputs.map(() => null), outputs: d.labels?.outputs ?? d.outputs.map(() => null) } });
+      const url = `/api/transactions/${d.txid}`;
+      const btn = act => tagsIn($("tx-focus").innerHTML,
+        (n, a) => n === "button" && a["data-label-act"] === act && a["data-kind"] === "tx")[0];
+      BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
+      routes.unshift([url, [200, named("Old name")]]);
+      routes.unshift(["/api/labels", (u, o) => [200, { label: JSON.parse(o.body).label }]]);
+      G.location.hash = `#activity?tx=${d.txid}`; fire("hashchange"); await settle();
+      $("tx-focus").click(targetFor(btn("edit"))); await settle();
+      const held = [];
+      routes.unshift([url, () => new Promise(ok => held.push(ok))]);
+      BT.onState({ ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 }); await settle();
+      check(held.length === 1, "a reread is on its way when the label is saved");
+      routes.unshift([url, [200, named("New name")]]);
+      $("lbl-edit-input").value = "New name";
+      $("tx-focus").click(targetFor(btn("save"))); await settle();
+      if (held[0]) { held[0]([200, named("Old name")]); await settle(); }
+      check($("tx-focus").innerHTML.includes("New name") && !$("tx-focus").innerHTML.includes("Old name"),
+        "the saved label stays when an older reread answers last");
     }
 
     // ---- 11. Overview loads: the chart and recent list keep the newer answer ----

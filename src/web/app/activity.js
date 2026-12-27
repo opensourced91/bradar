@@ -672,12 +672,15 @@
     const inBox = active && active !== box && (typeof box.contains === "function"
       ? box.contains(active) : !!active.id && old.includes(`id="${active.id}"`));
     const fields = {};
+    let error = "";
     if (editor) {
       for (const id of EDITOR_FIELDS) {
         if (!old.includes(`id="${id}"`)) continue;
         const el = document.getElementById(id);
         if (el) fields[id] = el.value;
       }
+      const el = document.getElementById("lbl-edit-error");
+      if (el) error = el.textContent;
     }
     let where = null;
     if (inBox) {
@@ -689,7 +692,7 @@
       }
     }
     return {
-      editor, where, value: inBox ? active.value : undefined,
+      editor, error, where, value: inBox ? active.value : undefined,
       selection: inBox && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null,
       fields, scroll: typeof window.scrollY === "number" ? [window.scrollX, window.scrollY] : null,
     };
@@ -713,6 +716,7 @@
         source.value = place.fields["lbl-edit-source"];
         checkSourceInput(source, "lbl-edit");
       }
+      showError("lbl-edit-error", place.error);
     }
     let el = null;
     if (place.where?.id) {
