@@ -395,7 +395,6 @@ async fn confirm(state: &Arc<AppState>, jar: &Creds, token: &str) -> Result<u64,
         .map_err(|AppError(code, _)| code)
 }
 
-// The labels' routes: saving, inheriting and searching labels, export and import, their guards and bounds.
 /// `txid` made from a number (test data).
 fn bulk_txid(n: usize) -> String {
     format!("{:064x}", 0xabc0_0000_0000usize + n)
@@ -456,10 +455,10 @@ fn seed_many_labelled_txs(conn: &mut Connection, n: usize) {
     sql.commit().unwrap();
 }
 
-// 60,000 labels export to more than the old 10 MB import limit; after the raise they import
-// back plain and encrypted, with no warning on the export.
+// 60,000 labels export to more than the old 10 MB import limit; they import back plain and
+// encrypted, with no warning on the export.
 #[tokio::test]
-async fn labels_export_at_the_raised_limit_imports_back_plain_and_encrypted() {
+async fn labels_export_over_the_old_limit_imports_back_plain_and_encrypted() {
     let node = FakeElectrum::start(fake::demo_chain()).unwrap();
     let dir = TempPath::dir("main_labels_big_round_trip");
     let (state, jar, _paths) = vault_session(&node, &dir).await;
@@ -493,38 +492,178 @@ async fn labels_export_at_the_raised_limit_imports_back_plain_and_encrypted() {
     wait_no_clients(&node).await;
 }
 
-// An export over the import line limit still downloads, with the warning header.
+// 499,999 exported records stay within the line cap (the trailing newline leaves a final
+// empty line) and import; a 500,000th record warns on export and is refused by the import.
 #[tokio::test]
-async fn labels_export_over_the_import_limit_still_downloads_with_a_warning() {
+async fn labels_export_and_import_at_the_line_limit() {
     let node = FakeElectrum::start(fake::demo_chain()).unwrap();
-    let dir = TempPath::dir("main_labels_export_over_limit");
+    let dir = TempPath::dir("main_labels_line_limit");
     let (state, jar, _paths) = vault_session(&node, &dir).await;
     let db = Arc::clone(&locked(&state.unlocked).as_ref().unwrap().db);
+    let under = labels::bip329::MAX_IMPORT_LINES - 1;
     {
         let mut conn = locked(&db);
         let sql = conn.transaction().unwrap();
         let mut stmt = sql
-            .prepare("INSERT INTO labels (type, ref, label) VALUES ('xpub', ?1, 'L')")
+            .prepare("INSERT INTO labels (type, ref, label) VALUES ('pubkey', ?1, 'L')")
             .unwrap();
-        for i in 0..labels::bip329::MAX_IMPORT_LINES {
-            stmt.execute(rusqlite::params![format!("k{i}")]).unwrap();
+        for i in 0..under {
+            stmt.execute(rusqlite::params![format!("x{i}")]).unwrap();
         }
         drop(stmt);
         sql.commit().unwrap();
     }
     let (code, headers, bytes) = export(&state, &jar, PASS, "jsonl").await;
-    assert_eq!(code, StatusCode::OK, "an export is never refused");
-    assert!(!bytes.is_empty());
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(
+        bytes.split(|&b| b == b'\n').count(),
+        labels::bip329::MAX_IMPORT_LINES,
+        "499,999 records leave exactly the allowed last empty line"
+    );
     assert!(
-        bytes.split(|&b| b == b'\n').count() > labels::bip329::MAX_IMPORT_LINES,
-        "over the line limit as the import counts it (the trailing newline leaves a last line)"
+        !headers.contains_key("x-labels-export-warning"),
+        "499,999 records: no warning"
+    );
+    let p = preview(&state, &jar, bytes, None).await.unwrap();
+    assert_eq!(
+        p["ignored"],
+        json!(under),
+        "499,999 records: accepted (unknown refs ignored)"
+    );
+
+    locked(&db)
+        .execute(
+            "INSERT INTO labels (type, ref, label) VALUES ('pubkey', ?1, 'L')",
+            rusqlite::params![format!("x{under}")],
+        )
+        .unwrap();
+    let (code, headers, bytes) = export(&state, &jar, PASS, "jsonl").await;
+    assert_eq!(code, StatusCode::OK, "an export is never refused");
+    assert_eq!(
+        bytes.split(|&b| b == b'\n').count(),
+        labels::bip329::MAX_IMPORT_LINES + 1
     );
     assert_eq!(
         headers
             .get("x-labels-export-warning")
             .and_then(|v| v.to_str().ok()),
         Some("1"),
-        "the download carries the warning"
+        "500,000 records: the download carries the warning"
+    );
+    let (code, why) = preview(&state, &jar, bytes, None).await.unwrap_err();
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{why}");
+    assert!(why.contains("too many lines"), "{why}");
+    lock_session(&state).await;
+    wait_no_clients(&node).await;
+}
+
+/// Replace the stored labels with 4,000 `pubkey` records whose exported lines total
+/// `total_bytes` exactly (cheap rows whose refs are ignored on import).
+fn seed_labels_of_total_export_bytes(conn: &mut Connection, total_bytes: usize) -> usize {
+    let rows = 4_000usize;
+    let base = labels::bip329::to_line(&labels::bip329::ExportRecord {
+        kind: "pubkey",
+        reference: "r00000",
+        label: Some(""),
+        ..Default::default()
+    })
+    .unwrap()
+    .len();
+    let label_bytes = total_bytes - rows * base;
+    let per = label_bytes / rows;
+    let rem = label_bytes % rows;
+    let sql = conn.transaction().unwrap();
+    sql.execute("DELETE FROM labels", []).unwrap();
+    let mut stmt = sql
+        .prepare("INSERT INTO labels (type, ref, label) VALUES ('pubkey', ?1, ?2)")
+        .unwrap();
+    for i in 0..rows {
+        let len = if i + 1 == rows { per + rem } else { per };
+        stmt.execute(rusqlite::params![format!("r{i:05}"), "x".repeat(len)])
+            .unwrap();
+    }
+    drop(stmt);
+    sql.commit().unwrap();
+    rows
+}
+
+// Files just under and over the byte limit: plain, encrypted, and a plaintext under the limit
+// whose encrypted file is over it. The export always downloads in full; the warning and the
+// import's 413 follow the file as sent.
+#[tokio::test]
+async fn labels_export_and_import_at_the_byte_limit_plain_and_encrypted() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let dir = TempPath::dir("main_labels_byte_limit");
+    let (state, jar, _paths) = vault_session(&node, &dir).await;
+    let db = Arc::clone(&locked(&state.unlocked).as_ref().unwrap().db);
+    let limit = labels::bip329::MAX_IMPORT_BYTES;
+
+    let rows = seed_labels_of_total_export_bytes(&mut locked(&db), limit - 1);
+    let (code, headers, plain) = export(&state, &jar, PASS, "jsonl").await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(plain.len(), limit - 1);
+    assert!(
+        !headers.contains_key("x-labels-export-warning"),
+        "plain just under: no warning"
+    );
+    let p = preview(&state, &jar, plain, None).await.unwrap();
+    assert_eq!(p["ignored"], json!(rows), "plain just under: imports");
+
+    seed_labels_of_total_export_bytes(&mut locked(&db), limit + 1);
+    let (code, headers, plain) = export(&state, &jar, PASS, "jsonl").await;
+    assert_eq!(code, StatusCode::OK, "plain over: still downloads");
+    assert_eq!(plain.len(), limit + 1);
+    assert_eq!(
+        headers
+            .get("x-labels-export-warning")
+            .and_then(|v| v.to_str().ok()),
+        Some("1"),
+        "plain over: warning"
+    );
+    assert_eq!(
+        preview(&state, &jar, plain, None).await.unwrap_err().0,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "plain over: import refuses 413"
+    );
+
+    let rows = seed_labels_of_total_export_bytes(&mut locked(&db), limit - 64 * 1024);
+    let (code, headers, sealed) = export(&state, &jar, PASS, "age").await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(sealed.len() <= limit, "sealed {} bytes", sealed.len());
+    assert!(
+        !headers.contains_key("x-labels-export-warning"),
+        "encrypted just under: no warning"
+    );
+    let p = preview(&state, &jar, sealed, Some(PASS)).await.unwrap();
+    assert_eq!(p["ignored"], json!(rows), "encrypted just under: imports");
+
+    let rows = seed_labels_of_total_export_bytes(&mut locked(&db), limit - 1024);
+    let (code, headers, plain) = export(&state, &jar, PASS, "jsonl").await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(plain.len() < limit);
+    assert!(
+        !headers.contains_key("x-labels-export-warning"),
+        "plaintext under the limit: no warning"
+    );
+    let p = preview(&state, &jar, plain, None).await.unwrap();
+    assert_eq!(p["ignored"], json!(rows), "plaintext under: imports");
+    let (code, headers, sealed) = export(&state, &jar, PASS, "age").await;
+    assert_eq!(code, StatusCode::OK, "encrypted over: still downloads");
+    assert!(sealed.len() > limit, "sealed {} bytes", sealed.len());
+    assert_eq!(
+        headers
+            .get("x-labels-export-warning")
+            .and_then(|v| v.to_str().ok()),
+        Some("1"),
+        "plaintext under, encrypted over: warning"
+    );
+    assert_eq!(
+        preview(&state, &jar, sealed, Some(PASS))
+            .await
+            .unwrap_err()
+            .0,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "encrypted over: import refuses 413"
     );
     lock_session(&state).await;
     wait_no_clients(&node).await;
