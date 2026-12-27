@@ -105,7 +105,7 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `mod.rs` — the pure part: `LabelType`, `sanitize`, `normalize_ref`, `LabelIndex`, `Origin`,
   `OriginTags`, `origin_tag`, `origin_tags`, `source_name`, `source_names`, `fold`.
 - `store.rs` — the `labels` table: `save`, `import`, `export`, `index`, `LabelPurge`.
-- `bip329.rs` — the file format: `parse`, `ExportRecord`, `MAX_IMPORT_LINES`.
+- `bip329.rs` — the file format: `parse`, `ExportRecord`, `child_path`, `MAX_IMPORT_BYTES`, `MAX_IMPORT_LINES`.
 - Tests: `labels/tests.rs`, `store/tests.rs`, `bip329/tests.rs`.
 
 ## `src/lightning/` — your Lightning node, read-only
@@ -135,7 +135,7 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
   `MAX_RUNE_BASE64`, `MAX_RUNE_BYTES`.
 - `tls.rs` — `client_config`, `NodeVerifier`, `cert_from_pem`.
 - `history.rs` — `Payment`, `PaymentPage`, `Invoice`, `HistoryMode`, `HistorySummary`,
-  `HistoryDb`, `sync`, `check_page`, `CANCELED_TOP_PAGE`.
+  `HistoryDb`, `sync`, `check_page`, `CANCELED_TOP_PAGE`, `CLN_INVOICE_PAGE_MAX`.
 - `store.rs` — payments and invoices in `history.db`: `store`, `stored_indexes`, `next_unfinished`,
   `top_invoice_canceled`, `cancel_absent`, `deleted_absent`, `store_cln_payments`,
   `seal_cln_payments`, `next_unfinished_cln_payments`, `cln_payments_seen`,
@@ -200,7 +200,8 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
   the chart's title and text), `activity.js` (`FINDINGS`, `ioListHTML`,
   `lnTxRowHTML`, `waitingRowHTML`, `setTxSource` — the feed's Lightning rows, D58), `coins.js` (`coinRows`, `coinDetailHTML`,
   `keyMark` — the key-visibility marker, D66, `coinSourcesHTML`, `loadPrivacy`, `parseSource`, `showCoinsFor`), `privacy-tab.js` (`privacyTabHTML`, `ADVICE`, `adviceIndex`, `shareText`, `whoKnowsHTML`, `whoRowHTML`, `whoDatesText`), `coin-history.js`
-  (`historyHTML`, `treeHTML`, `forkColumns`, `setZoom` / `fitZoom` — the tree and its zoom, D58), `receive.js`, `labels.js`, `lightning.js` (`lightningHTML`, `lnPaymentsLineHTML`), `settings.js`
+  (`historyHTML`, `treeHTML`, `forkColumns`, `setZoom` / `fitZoom` — the tree and its zoom, D58), `receive.js`
+  (`renderReceive`, `receiveEditorOpen`, `loadReceive`, `recheckReceive` — the fresh address and its live checks), `labels.js`, `lightning.js` (`lightningHTML`, `lnPaymentsLineHTML`), `settings.js`
   (`sectionPayload`, `SECTION_IDS`, `openAsk` — the passphrase asked on Save), `live.js`
   (`connectEvents`, `planReload`, `pillModel`, `asOfText`), `wire.js` (the event wiring,
   `window.BT`; closes the IIFE).

@@ -480,18 +480,29 @@
   };
   // The pair's name in a sentence, capitalised: "Group A", "The coin at …".
   const capName = (g, all) => { const n = groupName(g, all); return g?.letter ? n.replace(">group ", ">Group ") : `T${n.slice(1)}`; };
+  // Pairs listed in the advice, most serious and closest first: past this many a line says how many
+  // there are. A reported wallet can carry 32,000 pairs (the server's bound); laying them all out
+  // freezes the page for seconds, while 200 stay under the 50 ms interaction budget.
+  const PAIRS_LISTED = 200;
   ADVICE.close_in_time = {
     title: () => "Don't spend separated groups close together",
     text: a => `Timing alone can link groups that share no transaction${a.kyc === true ? " — here a group tied to a coin known to a KYC source and one of only non-KYC coins" : ""}.`,
-    // One line per pair, with what the groups' data says of it (each group lists the other).
-    detail: (a, gs, all) => {
+    // One line per pair, with what the groups' data says of it (each group lists the other): the
+    // most serious and closest first, three in view and the rest folded.
+    detail: (a, gs, all, n) => {
       const list = g => Array.isArray(g.close_in_time) ? g.close_in_time : [];
       const found = (Array.isArray(a.pairs) ? a.pairs : []).filter(p => Array.isArray(p) && gs[p[0]] && gs[p[1]])
-        .map(([x, y]) => [x, list(gs[x]).find(c => c?.group === y)]).filter(([, c]) => c && hasOwn(LEVEL_NAMES, c.level));
-      // One level for every pair: the item's chip says it, the lines don't repeat it.
-      const chips = new Set(found.map(([, c]) => c.level)).size > 1;
-      const lines = found.map(([x, c]) => closeHTML(c, capName(gs[x], all), gs, all, chips)).filter(Boolean);
-      return lines.length ? `<ul class="adv-pairs">${lines.join("")}</ul>` : "";
+        .map(([x, y]) => [x, list(gs[x]).find(c => c?.group === y)]).filter(([, c]) => c && hasOwn(LEVEL_NAMES, c.level))
+        .sort(([, c], [, d]) => levelRank(c.level) - levelRank(d.level) || Number(c.blocks) - Number(d.blocks));
+      const listed = found.slice(0, PAIRS_LISTED);
+      // One level for every listed pair: the item's chip says it, the lines don't repeat it.
+      const chips = new Set(listed.map(([, c]) => c.level)).size > 1;
+      const lines = listed.map(([x, c]) => closeHTML(c, capName(gs[x], all), gs, all, chips)).filter(Boolean);
+      if (!lines.length) return "";
+      const fold = foldMore(lines, 3, "pairs", `adv-${n}-pairs`);
+      const cut = found.length > PAIRS_LISTED
+        ? `<p class="note">${fmtNum(found.length)} pairs in all; the ${fmtNum(PAIRS_LISTED)} most serious and closest are listed.</p>` : "";
+      return `<ul class="adv-pairs">${fold.items}</ul>${fold.more}${cut}`;
     },
     coins: () => [],
     why: CLOSE_WHY,

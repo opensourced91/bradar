@@ -131,16 +131,26 @@
 
     $("recv-wallets").addEventListener("click", e => {
       const b = e.target.closest("[data-wallet]");
-      if (!b || b.dataset.wallet === S.recv.wallet) return;
+      if (!b) return;
+      // The wallet shown: back to its first unused address (after Next address). A label editor
+      // open on screen is left alone; one hidden by Hide amounts does not stop the button.
+      if (b.dataset.wallet === S.recv.wallet) { if (!receiveEditorOpen()) loadReceive(undefined, { replace: true }); return; }
       S.recv.wallet = b.dataset.wallet;
       S.recv.data = null;
       S.recv.error = "";
+      S.recv.editing = false;
+      S.recv.checked = false;
+      S.recv.paid = false;
+      S.recv.pendingCheck = false;
+      S.recv.stale = true;
+      S.recv.req = null;
+      S.recv.recheckAfter = false;
       renderReceive();
       loadReceive();
     });
     $("recv-copy").addEventListener("click", () => S.recv.data && copy(S.recv.data.address, "Address"));
     $("recv-copy-uri").addEventListener("click", () => S.recv.data && copy(S.recv.data.uri, "bitcoin: link"));
-    $("recv-next").addEventListener("click", () => S.recv.data && loadReceive(S.recv.data.index + 1));
+    $("recv-next").addEventListener("click", () => S.recv.data && loadReceive(S.recv.data.index + 1, { replace: true }));
     $("recv-lbl-add").addEventListener("click", openReceiveLabel);
     $("recv-lbl-save").addEventListener("click", () => saveReceiveLabel());
     $("recv-lbl-remove").addEventListener("click", () => saveReceiveLabel(true));
@@ -154,14 +164,14 @@
     $("recv-lbl-source").addEventListener("change", () => applySourceField($("recv-lbl-source"), "recv-lbl"));
     $("recv-lbl-origin").addEventListener("change", () =>
       applyOrigin($("recv-lbl-origin"), $("recv-lbl-input"), $("recv-lbl-count"), "recv-lbl-error"));
-    $("recv-lbl-cancel").addEventListener("click", () => { S.recv.editing = false; renderReceive(); });
+    $("recv-lbl-cancel").addEventListener("click", closeReceiveLabel);
     $("recv-lbl-input").addEventListener("keydown", e => { if (e.key === "Enter") saveReceiveLabel(); });
 
     for (const s of SECTIONS) {
       $(`sub-${s}`).addEventListener("click", () => showSection(s));
     }
-    $("lbl-fmt-age").addEventListener("change", () => { S.labels.fmt = "age"; closeAsk("lbl"); renderLabelsSection(); });
-    $("lbl-fmt-plain").addEventListener("change", () => { S.labels.fmt = "jsonl"; closeAsk("lbl"); renderLabelsSection(); });
+    $("lbl-fmt-age").addEventListener("change", () => { S.labels.fmt = "age"; S.labels.exportWarn = ""; closeAsk("lbl"); renderLabelsSection(); });
+    $("lbl-fmt-plain").addEventListener("change", () => { S.labels.fmt = "jsonl"; S.labels.exportWarn = ""; closeAsk("lbl"); renderLabelsSection(); });
     $("lbl-export").addEventListener("click", exportLabels);
     $("lbl-choose").addEventListener("click", () => $("lbl-file").click());
     $("lbl-file").addEventListener("change", chooseImport);

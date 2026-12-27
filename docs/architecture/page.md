@@ -39,6 +39,29 @@ and `#coins/history/<txid>:<vout>`. A hash change moves focus to the view's `<h1
 the view shown carries `aria-current="page"`. The total lives on Overview only, so the Receive
 view never shows a balance.
 
+### Receive
+
+The page asks `GET /api/receive` every time Receive is opened, starting from the index shown: an
+address reached with **Next address** stays there while unused, and one paid meanwhile gives the
+next unused address. A reload on `#receive` asks once the portfolio has arrived, and a failed
+request is tried again on the next visit. Pressing the wallet's button for the wallet shown asks
+for its first unused address.
+
+An address is marked checked only after the server answers while the app is Live; until then,
+and during a disconnection, Receive shows a warning that the address may already have been used.
+When Live arrives from another phase, the page asks again from the shown index and replaces the
+address if the server now returns a later one. While already Live, a change to the store or
+pending transactions asks again from the shown index: a later index means the shown address was
+paid, so the page keeps it, takes the new `max_index` from that answer, and shows a notice to
+take a new one for the next payment instead of changing it under the user. A label editor being
+typed does not stop the check: a later index on a checked address shows the notice, on an
+unchecked one the warning stays and the replacement waits until the editor closes. Hide amounts
+hides the editor without stopping checks or the wallet's button. A check never supersedes a
+request on its way from a visit, Next address or the wallet buttons: it runs once that answer has
+been applied. On a visit, the QR code is fetched only after the fresh answer confirms the shown
+address, never for a paid address or one waiting on an answer that may replace it. A 409 from
+`/api/receive` clears the shown address with the error so an old address never stays beside it.
+
 ### Settings (D32, D58)
 
 Five sections behind the gear: Wallets · Node · Privacy · Security · Data. Each saves on its
@@ -325,8 +348,8 @@ All session-gated; POSTs behind the Origin guard; `DefaultBodyLimit` 16 KiB exce
 | `GET /api/labels/coins?q=` | `{ matches: ["txid:vout", …] }` — stored coins, and pending ones while Live. |
 | `GET /api/labels/sources` | `{ sources: ["…", …] }` — the distinct valid `#kyc:<name>` source names in your shown labels and the valid KYC source names of your wallet defaults (D67 §1, §6), lower-cased and sorted, for the Source fields' suggestions. Read-only through `read_db`; stores nothing; no cap (D59). |
 | `GET /api/labels/forget-preview?wallet=<id>` | `{ transactions, labels }` that removing that wallet would delete (dry run). **400** no or unknown wallet. |
-| `POST /api/labels/export` `{passphrase, format: age\|jsonl}` | **400** for any other format. KDF slot: the passphrase must open the vault (**403**, throttled 1 s; **429** busy) → every row as BIP329 JSONL with the optional fields we know (`tx`: `height` only with ≥ 6 confirmations and only while Live, `time`, `fee`, `value` = net; `addr`: `keypath`, `heights`; `output`/`input`: `value`, `height`, `time`, `keypath`; `origin` = the stored one, else the owning wallet's abbreviated descriptor) → for `age`, encrypted to the same passphrase with age's scrypt recipient at 2^18. Built in a `Zeroizing` buffer, sent as the body: `Content-Type: application/octet-stream` (age) or `application/jsonl; charset=utf-8`, `Content-Disposition: attachment; filename="bradar-labels-YYYY-MM-DD.jsonl[.age]"`, `Cache-Control: no-store`. Nothing on disk. **409** if there are no labels. |
-| `POST /api/labels/import` (body = the file, ≤ 10 MiB → **413**) | Plain or age (by its header; passphrase in `x-labels-passphrase`, percent-encoded UTF-8; **400** if missing). Age: KDF slot, scrypt work factor capped at 2^18 (`set_max_work_factor`, checked before any scrypt work → **400**), wrong passphrase **403** (throttled), plaintext ≤ 10 MiB. Then `bip329::parse` (**400** with the line; lines for one item merge field by field, a later value winning and an omitted field staying), `plan_import` (tie + compare: new / replace (old → new, first 50) / details (spendable or origin) / unchanged / ignored / shortened; an origin-only record with no stored row is ignored; `history_complete` = the live engine was Live when read before the comparison) and the rows to write go into the session as the one `PendingImport` (a fresh 64-hex token, 10 min). Nothing is written. |
+| `POST /api/labels/export` `{passphrase, format: age\|jsonl}` | **400** for any other format. KDF slot: the passphrase must open the vault (**403**, throttled 1 s; **429** busy) → every row as BIP329 JSONL with the optional fields we know (`tx`: `height` only with ≥ 6 confirmations and only while Live, `time`, `fee`, `value` = net; `addr`: `keypath`, `heights`; `output`/`input`: `value`, `height`, `time`, `keypath`; `keypath` is the descriptor's own path steps after the xkey plus the address index — `/1/7` for `…/<0;1>/*`'s chain 1, `/7` for `…/*` — and left out when a multisig's keys take different steps or a key has no wildcard; `heights` holds only settled heights (≥ 6 confirmations) and is left out while the tip is unknown, since an empty list means "unused for confirmed transactions"; `origin` = the stored one, else the owning wallet's abbreviated descriptor) → for `age`, encrypted to the same passphrase with age's scrypt recipient at 2^18. Built in a `Zeroizing` buffer, sent as the body: `Content-Type: application/octet-stream` (age) or `application/jsonl; charset=utf-8`, `Content-Disposition: attachment; filename="bradar-labels-YYYY-MM-DD.jsonl[.age]"`, `Cache-Control: no-store`. Nothing on disk. **409** if there are no labels. An export whose file as sent is over an import limit (64 MiB or 500,000 lines) still sends the whole file, with `X-Labels-Export-Warning: 1`; the page shows what to do. |
+| `POST /api/labels/import` (body = the file, ≤ 64 MiB → **413**) | Plain or age (by its header; passphrase in `x-labels-passphrase`, percent-encoded UTF-8; **400** if missing). Age: KDF slot, scrypt work factor capped at 2^18 (`set_max_work_factor`, checked before any scrypt work → **400**), wrong passphrase **403** (throttled), plaintext ≤ 64 MiB. Then `bip329::parse` (**400** with the line; lines for one item merge field by field, a later value winning and an omitted field staying), `plan_import` (tie + compare: new / replace (old → new, first 50) / details (spendable or origin) / unchanged / ignored / shortened; an origin-only record with no stored row is ignored; `history_complete` = the live engine was Live when read before the comparison) and the rows to write go into the session as the one `PendingImport` (a fresh 64-hex token, 10 min). Nothing is written. |
 | `POST /api/labels/import/confirm` `{token}` | KDF slot (**429** if busy — the import stays) → constant-time token check, taken out of the session (single use) together with the session's config and DB → **410** if older than 10 min, **404** if unknown → `labels::store::import`: **ownership checked again** (`Ownership::tie`, against the DB and that config, inside the same SQL transaction as the writes) — only what is still yours is written → `{ imported, dropped }`. |
 | `POST /api/labels/import/cancel` `{token}` | Drops it. **204**. |
 
@@ -343,14 +366,14 @@ sequenceDiagram
   H->>H: verify the passphrase against vault.age (403 after 1 s)
   H->>D: labels::store::export — BIP329 JSONL in a Zeroizing buffer
   H->>H: format age — encrypt to the passphrase, scrypt 2^18
-  H-->>P: the file as an attachment, no-store (409 if no labels)
+  H-->>P: the file as an attachment, no-store (409 if no labels; over an import limit: still the whole file, with X-Labels-Export-Warning: 1)
   Note over P,D: Import, step 1 — preview, nothing written
-  P->>H: POST /api/labels/import — body = the file, at most 10 MiB
+  P->>H: POST /api/labels/import — body = the file, at most 64 MiB
   opt the file starts with the age header
     H->>K: take the slot
     H->>H: decrypt with x-labels-passphrase, work factor at most 2^18
   end
-  H->>H: bip329::parse — strict, at most 100 000 lines, sanitized
+  H->>H: bip329::parse — strict, at most 500 000 lines, sanitized
   H->>D: plan_import — tie each record to your wallets, compare
   H->>S: keep the rows as the one PendingImport, fresh token, 10 min
   H-->>P: preview — new, replace, details, unchanged, ignored, shortened, history_complete
@@ -372,9 +395,9 @@ sequenceDiagram
 
 | Threat | Answer |
 |---|---|
-| Hostile import files | Size, line and plaintext caps; strict JSON per line; per-type ref validation; labels sanitized (no controls, no line breaks, no bidi overrides/isolates or invisible characters, ≤ 255 `char`s); only provably-yours records kept, so a file can't fill the DB with strangers' data; a capped scrypt work factor and the single KDF slot, so an `.age` file can't burn CPU or RAM. |
+| Hostile import files | Size, line and plaintext caps (64 MiB, 500,000 lines); strict JSON per line; per-type ref validation; labels sanitized (no controls, no line breaks, no bidi overrides/isolates or invisible characters, ≤ 255 `char`s); only provably-yours records kept, so a file can't fill the DB with strangers' data; a capped scrypt work factor and the single KDF slot, so an `.age` file can't burn CPU or RAM. |
 | Injection on the page | Escaping + `<bdi>` + the strict CSP. |
 | Pending imports | One per session, in memory, gone at Lock/auto-lock (with `Unlocked`) and at a config save, single-use, expiring. |
 | A stale import (previewed, then a wallet removed, then confirmed) | Two defences: a successful config save drops the waiting import; and the confirm checks every record against the DB and config of that moment, inside its write transaction, so a removed wallet's labels — already purged — can't come back (they would never be purged again). The confirm and a config save share the KDF slot, so they can't interleave. |
-| Exports | Passphrase-gated and encrypted by default; a plain export only by explicit choice, with a warning; never cached, never written server-side. |
+| Exports | Passphrase-gated and encrypted by default; a plain export only by explicit choice, with a warning; never cached, never written server-side; an export over an import limit still downloads in full, with a warning header. |
 | Leaks | Labels are never sent to the Electrum node (the live engine never reads the table) and never logged. |

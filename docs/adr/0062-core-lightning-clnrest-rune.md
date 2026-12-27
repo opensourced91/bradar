@@ -611,3 +611,51 @@ sends `amount_msat: null` and the page leaves the amount blank, never 0. A real 
 part of 0 msat) stays a known 0. The stored `ln_payments.amount_msat` stays `NOT NULL` and holds
 0 only as the placeholder the list maps to `None` from the head's status, group id and
 pending-part presence; there is no schema change and no new node request.
+
+**2026-12-26 — Core Lightning shows its channels and balance before its history sync.**
+`Poll::run` publishes the snapshot (node, balance, channels, pending, closed) after the snapshot
+reads and `store_channel_txs`, before calling `history::sync`; the history summary and latest
+movements keep the previous round's values (absent before the first sync) until the sync returns,
+and the history-unavailable reasons stay until then. The snapshot update uses the same
+generation gate as the final update, so a stale task publishes neither. If the sync then fails
+(unreachable or refused), the state becomes `offline` or `refused` and the snapshot stays shown,
+without reporting the history as synced. While a connected or syncing node has no history
+summary yet and neither history list is reported unavailable, the page shows the existing
+*Loading your history from your node…* line without counts; a summary's loading line adds the
+counts. This changes when the page says `connected`, not the requests of the snapshot or the
+sync.
+
+**2026-12-26 — Core Lightning reads invoices in pages of 50.**
+For §4, `HistoryMode` adds `invoice_page_max`: LND and every payment list keep `PAGE_MAX` = 500,
+while Core Lightning's invoice sync starts at `CLN_INVOICE_PAGE_MAX` = 50 because it decodes each
+new invoice with its own request; an answer over 2 MiB is still halved to `PAGE_MIN` = 25, and
+`CATCH_UP_PAGES` = 5 stays the round bound. A Lock or task restart loses at most the current
+page's 50 decoded invoices (instead of up to 500), and a catch-up round covers at most 250 new
+invoices (5 × 50). Every new invoice is still decoded once. The cost includes the repeated
+snapshot: each extra round adds 8 requests (3 of them `listpeerchannels`, whose answer grows with
+the channel count) and the 2 s catch-up pause; measured on the fake until the first sync ends,
+600 invoices went from 610 to 637 requests (+4.4%, 1 → 3 rounds, `listpeerchannels` 3 → 9) and
+2,500 from 2,522 to 2,639 (+4.6%, 2 → 11 rounds, `listpeerchannels` 6 → 33), with `listinvoices`
+2 → 13 and 6 → 51. In steady state stored invoices are not decoded: each round reads one newer
+page and at most `REREAD_PAGES` = 5 reread pages of ≤ 50 entries (each entry carries its invoice
+string, ordinarily 0.3–7 KB for BOLT11, bounded by `MAX_INVOICE_TEXT_BYTES` = 64 KiB; over 2 MiB
+halves to `PAGE_MIN` = 25). A reread page covers 50 consecutive entries from the lowest open
+invoice, paid and expired entries included. With `P` = the number of 50-entry pages needed to
+reach every open invoice (`ceil(N/50)` for adjacent open invoices, up to `N` when consecutive
+open invoices are more than 50 entries apart), each open invoice is checked every `floor(P/5) + 1`
+minutes (the `+ 1` resets the rotation): 10 open invoices scattered every 210 entries in 2,100
+need `P` = 10 and 3 minutes; 105 open every 20th entry need `P` = 35 and 8 minutes (with
+500-entry pages, `P` = 5 and 2 minutes); 1,000 adjacent open need `P` = 20 and 5 minutes, so a
+paid invoice can show later. In steady state a round reads one newer page plus the reread pages
+it uses: no open invoices 1 a minute (1,440 a day), one reread page 2 a minute (2,880 a day),
+100 adjacent open (`P` = 2) 3 a minute (4,320 a day), at most 6 a minute (8,640 a day) while all
+five reread pages rotate. The page-size change adds no node request type and no schema change.
+
+**2026-12-26 — Core Lightning payment-head lookups use the hash index.**
+Choice 5's `store::cln_head` query orders by `+idx` instead of `idx`: the unary plus stops SQLite
+from preferring the `(node_pubkey, idx)` primary key's order, so it searches
+`idx_ln_payments_hash (node_pubkey, payment_hash, groupid)` for the exact group. The selected
+row and the grouping behaviour are unchanged; no schema migration and no new node request. On
+20,000 ordinary payments, a debug build's first-sync database time drops from about 29 s to
+1.5 s and the slowest 500-entry page from 1.4 s to 45 ms. A query-plan test next to the invoice
+memo-index check pins the index choice.

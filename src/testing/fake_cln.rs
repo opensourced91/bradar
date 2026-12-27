@@ -1280,6 +1280,12 @@ struct Log {
     seen: tokio::sync::Notify,
     targets: Mutex<Vec<String>>,
     ledger: Mutex<Ledger>,
+    /// Test-only: the 1-based `/v1/decode` request that never answers (0 = none).
+    #[cfg(test)]
+    hold_decode: std::sync::atomic::AtomicU64,
+    /// Test-only: how many `/v1/decode` requests have reached the hold check so far.
+    #[cfg(test)]
+    decodes: std::sync::atomic::AtomicU64,
     /// Answers given instead of the demo's, by route (`/v1/getinfo`, …).
     answers: Mutex<std::collections::HashMap<String, Value>>,
 }
@@ -1441,6 +1447,16 @@ impl FakeCln {
     pub fn set_answer(&self, route: &str, body: Value) {
         lock(&self.log.answers).insert(route.to_string(), body);
     }
+
+    /// Test-only: never answer the `nth` `/v1/decode` request (1-based; 0 = none). Earlier
+    /// decode requests are answered normally, so a test can hold a history sync exactly after
+    /// `nth - 1` decodes without a delay.
+    #[cfg(test)]
+    pub fn hold_decode(&self, nth: u64) {
+        self.log
+            .hold_decode
+            .store(nth, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 fn json_response(status: StatusCode, body: String) -> Response<String> {
@@ -1596,6 +1612,15 @@ async fn answer(
     );
     if mode == Mode::Silent {
         std::future::pending::<()>().await;
+    }
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::SeqCst;
+        if path == "/v1/decode"
+            && log.decodes.fetch_add(1, SeqCst) + 1 == log.hold_decode.load(SeqCst)
+        {
+            std::future::pending::<()>().await;
+        }
     }
 
     let Some(rpc_method) = path.strip_prefix("/v1/") else {

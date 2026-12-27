@@ -383,6 +383,13 @@ struct Head {
     created: i64,
 }
 
+/// The Core Lightning head lookup by `(node_pubkey, payment_hash, groupid)`. The unary `+` on
+/// `ORDER BY +idx` keeps SQLite from preferring the primary key's `(node_pubkey, idx)` order,
+/// so it searches `idx_ln_payments_hash` rather than walking every payment of the node.
+const CLN_HEAD_SQL: &str = "SELECT idx, status, compacted, sealed_upto, created FROM ln_payments \
+     WHERE node_pubkey = ?1 AND payment_hash = ?2 AND groupid = ?3 \
+     ORDER BY +idx LIMIT 1";
+
 fn cln_head(
     conn: &Connection,
     pubkey: &str,
@@ -390,23 +397,17 @@ fn cln_head(
     groupid: &str,
 ) -> Result<Option<Head>, Box<dyn Error>> {
     Ok(conn
-        .query_row(
-            "SELECT idx, status, compacted, sealed_upto, created FROM ln_payments \
-             WHERE node_pubkey = ?1 AND payment_hash = ?2 AND groupid = ?3 \
-             ORDER BY idx LIMIT 1",
-            params![pubkey, hash, groupid],
-            |r| {
-                let compacted: i64 = r.get(2)?;
-                let sealed: Option<i64> = r.get(3)?;
-                Ok(Head {
-                    idx: r.get(0)?,
-                    status: r.get(1)?,
-                    compacted: compacted != 0,
-                    sealed_upto: sealed.and_then(|v| u64::try_from(v).ok()),
-                    created: r.get(4)?,
-                })
-            },
-        )
+        .query_row(CLN_HEAD_SQL, params![pubkey, hash, groupid], |r| {
+            let compacted: i64 = r.get(2)?;
+            let sealed: Option<i64> = r.get(3)?;
+            Ok(Head {
+                idx: r.get(0)?,
+                status: r.get(1)?,
+                compacted: compacted != 0,
+                sealed_upto: sealed.and_then(|v| u64::try_from(v).ok()),
+                created: r.get(4)?,
+            })
+        })
         .optional()?)
 }
 

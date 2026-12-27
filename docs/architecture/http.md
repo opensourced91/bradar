@@ -58,8 +58,8 @@ job or a task that fails answers **500** with the error's text (`server/blocking
 | GET | `/api/labels/coins` | session | query `q` | 200 `{matches}` | 400 · 401 | — |
 | GET | `/api/labels/sources` | session | — | 200 `{sources: ["…", …]}` (the KYC source names used in your labels and wallet defaults) | 401 | — |
 | GET | `/api/labels/forget-preview` | session | query `wallet` | 200 `{transactions, labels}` | 400 · 401 | — |
-| POST | `/api/labels/export` | Origin · session · passphrase · KDF | JSON `{passphrase, format}` (16 KiB) | 200 file (`attachment`) | 400 · 401 · 403 (after 1 s) · 409 no labels · 413 · 429 | yes |
-| POST | `/api/labels/import` | Origin · session · KDF if `.age` | the file (10 MiB) | 200 preview + token | 400 · 401 · 403 (after 1 s) · 413 · 429 | yes |
+| POST | `/api/labels/export` | Origin · session · passphrase · KDF | JSON `{passphrase, format}` (16 KiB) | 200 file (`attachment`; `X-Labels-Export-Warning: 1` when over an import limit) | 400 · 401 · 403 (after 1 s) · 409 no labels · 413 · 429 | yes |
+| POST | `/api/labels/import` | Origin · session · KDF if `.age` | the file (64 MiB) | 200 preview + token | 400 · 401 · 403 (after 1 s) · 413 · 429 | yes |
 | POST | `/api/labels/import/confirm` | Origin · session · KDF | JSON `{token}` (16 KiB) | 200 `{imported, dropped}` | 400 · 401 · 404 unknown · 410 expired · 413 · 429 | yes |
 | POST | `/api/labels/import/cancel` | Origin · session | JSON `{token}` (16 KiB) | 204 | 400 · 401 · 413 | — |
 

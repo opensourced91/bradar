@@ -103,3 +103,22 @@ spend seconds in unoptimized scrypt; optimizing scrypt in the dev profile was tr
   stored by earlier imports are left alone. A file with 1,000 transactions in Sparrow's shape
   (50 labelled lines among 3,000) therefore offers and stores 50 labels instead of creating 3,000
   rows.
+- **2026-12-26 — higher import limits; an export over them still downloads with a warning.**
+  The import caps are 64 MiB and 500,000 lines: a release preview of a 310,000-label wallet
+  export (64,070,000 bytes, 310,001 lines as parsed) took 2.26 s plain (+118 MiB RSS) and 2.68 s
+  encrypted as a 64,085,814-byte `.age` file (+178 MiB RSS), with a 0.78 s confirm. Unknown JSON
+  fields are skipped without building them, so a crafted line does not multiply the memory. The
+  whole file is still read into memory before it can be checked, so a cap stays. An export that
+  is over an import limit is never refused or shortened — it is the user's only backup: it
+  downloads in full with the `X-Labels-Export-Warning: 1` response header, and the page says to
+  split it into smaller files (after decrypting it, if encrypted) to import it back.
+- **2026-12-26 — `keypath` follows each descriptor's own path.** BIP329's `keypath` is the
+  descriptor's path steps after the xkey plus the address index, not the chain number: `/1/7`
+  for `…/<0;1>/*`'s chain 1, `/3/7` for `…/<2;3>/*`, `/1/7` for `…/1/*`, `/7` for `…/*` and
+  `/5/1/7` for `…/5/<0;1>/*`. A multisig whose keys take different steps, or that has a key
+  without a wildcard, writes no `keypath`.
+- **2026-12-26 — an address's `heights` holds only settled blocks and needs the tip.** Like a
+  transaction's `height`, an `addr` record's `heights` includes only blocks with at least 6
+  confirmations (BIP329 asks to omit unconfirmed transactions), and the field is omitted while
+  the tip is unknown, because BIP329's empty array means the address is unused for confirmed
+  transactions.
