@@ -406,11 +406,12 @@ pub struct ExportRecord<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<i64>,
     /// `addr`/`input`/`output`: the descriptor's own path steps and the address index, below
-    /// the `origin`; absent when a multisig's keys take different steps.
+    /// the `origin`; absent when a key has no wildcard or a multisig's keys take different
+    /// steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keypath: Option<String>,
     /// `addr`: settled heights (≥ 6 confirmations) with activity on the address; absent when
-    /// the tip is unknown (an empty list means "unused").
+    /// the tip is unknown (an empty list means "unused for confirmed transactions").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heights: Option<Vec<u32>>,
 }
@@ -540,9 +541,13 @@ fn script_type_only(full: &str) -> String {
 
 /// The derivation path steps every key of a single-path descriptor takes below its xkey,
 /// before the address index, with a leading `/` (`/1` for `…/1/*`; empty for `…/*`). `None`
-/// when its keys take different steps or a key is not an extended public key.
+/// when a key has no wildcard, its keys take different steps, or a key is not an extended
+/// public key.
 pub fn child_path(single: &Descriptor<DescriptorPublicKey>) -> Option<String> {
     let mut paths = single.iter_pk().map(|key| match key {
+        DescriptorPublicKey::XPub(k) if k.wildcard == miniscript::descriptor::Wildcard::None => {
+            None
+        }
         DescriptorPublicKey::XPub(k) if k.derivation_path.is_empty() => Some(String::new()),
         DescriptorPublicKey::XPub(k) => Some(format!("/{}", k.derivation_path)),
         _ => None,

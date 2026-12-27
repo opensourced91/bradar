@@ -656,7 +656,8 @@ fn export_writes_bip329_with_the_fields_we_know() {
 }
 
 /// Export index 7 of each descriptor form: `keypath` is the descriptor's own path steps, not
-/// the chain number; a multisig whose keys take different steps writes no `keypath`.
+/// the chain number; a multisig whose keys take different steps or has a key without a
+/// wildcard writes no `keypath`.
 #[test]
 fn export_keypath_follows_each_descriptors_own_steps() {
     use bitcoin::secp256k1::Secp256k1;
@@ -713,52 +714,66 @@ fn export_keypath_follows_each_descriptors_own_steps() {
         );
     }
 
-    let descriptor = format!(
-        "wsh(sortedmulti(1,{}/0/*,{}/1/*))",
-        fake::TEST_XPUB,
-        fake::TEST_XPUB
-    );
-    let parsed = Descriptor::<DescriptorPublicKey>::from_str(&descriptor).unwrap();
-    let singles = parsed.into_single_descriptors().unwrap();
-    let address = crate::wallet::derivation::descriptor_address(&singles[0], &secp, 7)
-        .unwrap()
-        .to_string();
-    let wallet = Wallet {
-        name: "M".into(),
-        descriptor: descriptor.clone(),
-        origin: None,
-        origin_source: None,
-        source: None,
-        chain: None,
-    };
-    let cfg = Config {
-        gap_limit: 0,
-        ..Config::for_tests(vec![wallet])
-    };
-    let id = crate::wallet::config::wallet_id(&descriptor).unwrap();
-    let path = TempPath::db("labels_keypath_multisig");
-    let mut conn = store::open(&path, &DbKey::test()).unwrap();
-    store::record_addresses(
-        &mut conn,
-        &[OwnedAddress {
-            address: address.clone(),
-            wallet_id: id.clone(),
-            chain: 0,
-            index: 7,
-        }],
-    )
-    .unwrap();
-    save(&mut conn, LabelType::Addr, &address, "M", Some(&id)).unwrap();
-    let bytes = export(&conn, &cfg, Some(1_000)).unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert!(
-        v.get("keypath").is_none(),
-        "different steps: no keypath ({descriptor})"
-    );
+    for (i, (desc, why)) in [
+        (
+            format!(
+                "wsh(sortedmulti(1,{}/0/*,{}/1/*))",
+                fake::TEST_XPUB,
+                fake::TEST_XPUB
+            ),
+            "different steps",
+        ),
+        (
+            format!(
+                "wsh(sortedmulti(1,{}/0/*,{}/0))",
+                fake::TEST_XPUB,
+                fake::TEST_XPUB
+            ),
+            "a key without a wildcard",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let parsed = Descriptor::<DescriptorPublicKey>::from_str(&desc).unwrap();
+        let singles = parsed.into_single_descriptors().unwrap();
+        let address = crate::wallet::derivation::descriptor_address(&singles[0], &secp, 7)
+            .unwrap()
+            .to_string();
+        let wallet = Wallet {
+            name: "M".into(),
+            descriptor: desc.clone(),
+            origin: None,
+            origin_source: None,
+            source: None,
+            chain: None,
+        };
+        let cfg = Config {
+            gap_limit: 0,
+            ..Config::for_tests(vec![wallet])
+        };
+        let id = crate::wallet::config::wallet_id(&desc).unwrap();
+        let path = TempPath::db(&format!("labels_keypath_multisig_{i}"));
+        let mut conn = store::open(&path, &DbKey::test()).unwrap();
+        store::record_addresses(
+            &mut conn,
+            &[OwnedAddress {
+                address: address.clone(),
+                wallet_id: id.clone(),
+                chain: 0,
+                index: 7,
+            }],
+        )
+        .unwrap();
+        save(&mut conn, LabelType::Addr, &address, "M", Some(&id)).unwrap();
+        let bytes = export(&conn, &cfg, Some(1_000)).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(v.get("keypath").is_none(), "{why}: no keypath ({desc})");
+    }
 }
 
 /// An `addr` record's `heights` holds only settled heights (as `settled_height`), and the field
-/// is absent when the tip is unknown (an empty list means "unused").
+/// is absent when the tip is unknown (an empty list means "unused for confirmed transactions").
 #[test]
 fn export_omits_unsettled_heights_and_unknown_tip() {
     let path = TempPath::db("labels_heights");
