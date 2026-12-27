@@ -238,19 +238,28 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
 - **`poll`** (generic over `N: LightningNode`): the node's `info` first: LND accepts exactly
   `chains[0].network = "mainnet"`, Core Lightning `getinfo.network = "bitcoin"`; a missing, empty
   or other value is `Invalid`, ending the round before any balance/channel call,
-  `store::bind_node` or history sync. Then each
-  allowed call runs in turn; success → `connected` (or `syncing` while `synced_to_chain` is
-  false), next fetch in 60 s; unreachable or an unsupported network → `offline` with `retry_at`,
-  backoff 15 s → 5 min, the last data kept; refused by the node → `refused`, retried after 10 min.
+  `store::bind_node` or history sync. Then each allowed call runs in turn, its channel
+  transactions are stored, and the snapshot (node, balance, channels, pending, closed) is
+  published before `history::sync`; `history` and `latest` keep the last sync's values (absent
+  before the first). The sync then publishes the history summary, latest movements and the
+  history-unavailable reasons (keeping snapshot reasons). Success → `connected` (or `syncing`
+  while `synced_to_chain` is false), next fetch in 60 s; unreachable or an unsupported network →
+  `offline` with `retry_at`, backoff 15 s → 5 min, the last data kept (the snapshot published in
+  this round stays visible, and a failed sync never marks the history synced); refused by the
+  node → `refused`, retried after 10 min. The snapshot update is generation-gated like the final
+  one, so a stale task publishes neither.
 - **The page** (`app.js`): `loadLightning()` at start, on `event: lightning`, after a
   reconnection and after a Lightning save; `lightningHTML` / `lightningCardHTML` /
   `lnStatusModel` are pure and follow the view's `kind` for kind-specific words (`Macaroon
-  refused` for LND, `Rune refused` for Core Lightning). Settings → Node offers LND and Core
-  Lightning; the form and its summary follow that kind (LND's lndconnect link, macaroon steps and
-  `tls.cert`; Core Lightning's rune create command, rune field and `server.pem`). Missing calls
-  name the kind's own advice in Activity (`lncli bakemacaroon` or `lightning-cli createrune`),
-  and the unavailable on-chain wallet phrase is plain information, never a missing permission.
-  The Overview total is on-chain + `balance.local`.
+  refused` for LND, `Rune refused` for Core Lightning). While a connected or syncing node has no
+  history summary yet and neither history list is reported unavailable, the Lightning tab says
+  *Loading your history from your node…*; once a summary exists its loading line adds the payment
+  and invoice counts so far. Settings → Node offers LND and Core Lightning; the form and its
+  summary follow that kind (LND's lndconnect link, macaroon steps and `tls.cert`; Core
+  Lightning's rune create command, rune field and `server.pem`). Missing calls name the kind's
+  own advice in Activity (`lncli bakemacaroon` or `lightning-cli createrune`), and the
+  unavailable on-chain wallet phrase is plain information, never a missing permission. The
+  Overview total is on-chain + `balance.local`.
 - **Lock** drops the session's `Lightning`: its generation moves on, queued history writes become
   stale and the poll task is aborted. The snapshot and its DB handle are freed once any step already
   inside its DB closure finishes; that one step may commit, but no later step starts.
@@ -286,11 +295,14 @@ in the asked direction. A page that isn't is refused — nothing of it stored, t
 unavailable — since a node that pages otherwise can't be paged safely. `include_incomplete=true`
 makes in-flight and failed payments part of the list.
 
-This is the LND backend's `HistoryMode` (`backwards: true`, `absence_is_canceled: true`); a
-backend that reports those false skips the matching steps below (D62). Core Lightning reports
-`backwards: false`, `absence_is_canceled: false`, `absence_marks_deleted: true` and
-`grouped_payments: true`: its payments follow the grouped path below, its invoices use steps ①
-and ④ forward-only (from the highest stored index; ② and ③ never run), and an open invoice a
+This is the LND backend's `HistoryMode` (`backwards: true`, `absence_is_canceled: true`,
+`invoice_page_max: PAGE_MAX`); a backend that reports the first two false skips the matching
+steps below (D62). Core Lightning reports
+`backwards: false`, `absence_is_canceled: false`, `absence_marks_deleted: true`,
+`grouped_payments: true` and `invoice_page_max: CLN_INVOICE_PAGE_MAX`: its payments follow the
+grouped path below, its invoices use steps ①
+and ④ forward-only (from the highest stored index; ② and ③ never run), start at pages of 50
+entries (halved to `PAGE_MIN` if an answer is over 2 MiB), and an open invoice a
 checked reread proves absent becomes `deleted_unknown`, never `canceled`.
 
 Per round and per kind (payments, then invoices), if the credential allows the call:
@@ -334,7 +346,11 @@ flowchart TD
 - ① + ② take at most `CATCH_UP_PAGES` (5) pages a round; when more is left, the next round
   comes after `Timing::catch_up` (2 s) instead of a minute, and the view says
   `history.loading` with the counts so far. A Lock interrupts nothing that matters: the next
-  session continues from what is stored.
+  session continues from what is stored. The snapshot is published before this sync starts, so
+  a new node's channels and balance show while the first pages are still coming; the history
+  summary and latest movements are published only when `history::sync` returns. Core Lightning's
+  invoice pages start at `CLN_INVOICE_PAGE_MAX` (50): a Lock loses at most the current page's 50
+  decoded invoices instead of up to 500, and 5 pages a round still cover 250 new invoices.
 - Starting with ② (from the newest) means a history above `MAX_ROWS` keeps its **newest**
   100,000 rows; ① then adds new ones and the lowest indexes go (`lightning::store::store`'s cap).
 - A page answered over 2 MiB (`NodeError::TooLarge`) is asked again at half the size, down to
@@ -373,7 +389,10 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
   amount or fee; a stored in-flight part that later turns failed while another failed part is
   kept has its row deleted (never left pending, so the group can seal). `idx_ln_payments_hash`
   is `(node_pubkey, payment_hash, groupid)`, never hash alone, so two hashes that reuse a small
-  group id (legacy `sendpay` / `pay` use 0) stay two payments.
+  group id (legacy `sendpay` / `pay` use 0) stay two payments. The head lookup
+  (`store::cln_head`) orders by `+idx` so SQLite searches `idx_ln_payments_hash` for that
+  `(node_pubkey, payment_hash, groupid)` instead of walking all of the node's stored payments
+  through the `(node_pubkey, idx)` primary key; a query-plan test pins the index choice.
 - The cursor is the highest created index ever processed, stored or not, written in the page's
   transaction and advanced with `max(cursor, page highest raw index)` — including entries a page
   skipped for lack of an exact amount; it never moves backwards. An entry at or below the cursor
@@ -428,24 +447,49 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
   creation time as `kind: "invoice"`, `status: "deleted_unknown"`, with the amount it asked and
   its memo; the page shows *Deleted on the node · final state unknown*, with its own neutral note
   icon, muted and unsigned, never as canceled. The `Received` filter lists only settled invoices.
-- **Invoice decode cost.** `Cln::invoices` reads `listinvoices` forwards and calls `decode` only
-  for an entry whose created index is not yet remembered (BOLT11 `created_at` / `routes`; BOLT12
-  `invoice_created_at` / `invoice_paths`), keeping only the creation time and hint count in memory;
-  the encoded text is dropped after its call and limited to `MAX_INVOICE_TEXT_BYTES` = 64 KiB
-  before sending. Remembered metadata (index → created time, hint count) is seeded from
-  `history.db` rows when the task starts (and again after another node's rows are purged), filled
-  on first decode, and bounded by `MAX_INVOICE_CACHE` = 100,000 entries (a few MB, dropped with
-  the task); when full, the lowest created index is dropped first, matching the store's eviction
-  of the oldest invoices. A steady-state reread of stored invoices costs one `listinvoices` page
-  for an ordinary node (up to `REREAD_PAGES` = 5 if many open invoices rotate) and no `decode`
-  requests; the worst case is 5 pages × 500 = 2,500 `decode` requests in a catch-up round for
-  genuinely new invoices (one per new invoice, bounded by the 5-page catch-up budget, plus at
-  most one reread page reaching past the last new one). Each carries an invoice string (ordinarily
-  0.3–7 KB for BOLT11) and answers with ~1–4 KB. An ordinary node with 1–10 invoices a day decodes
-  1–10 requests a day (~1–10 KB of requests, a few KB of answers). The first catch-up decodes each
-  invoice it reads once (≤ 5 pages of 500 a round, at the 2 s catch-up pace); a new task decodes
-  only invoices that are not stored yet. `decode` needs the rune's `decode` method (`Call::Invoices`
-  requires both `listinvoices` and `decode`).
+- **Invoice decode cost.** `Cln::invoices` reads `listinvoices` forwards in pages of at most
+  `CLN_INVOICE_PAGE_MAX` = 50 entries (the sync halves it to `PAGE_MIN` if an answer is over
+  2 MiB) and calls `decode` only for an entry whose created index is not yet remembered (BOLT11
+  `created_at` / `routes`; BOLT12 `invoice_created_at` / `invoice_paths`), keeping only the
+  creation time and hint count in memory; the encoded text is dropped after its call and
+  limited to `MAX_INVOICE_TEXT_BYTES` = 64 KiB before sending. Remembered metadata (index →
+  created time, hint count) is seeded from `history.db` rows when the task starts (and again
+  after another node's rows are purged), filled on first decode, and bounded by
+  `MAX_INVOICE_CACHE` = 100,000 entries (a few MB, dropped with the task); when full, the lowest
+  created index is dropped first, matching the store's eviction of the oldest invoices. A
+  steady-state reread of stored invoices issues no `decode` requests. Each round reads one
+  `listinvoices` page for newer entries, and the unfinished reread reads at most
+  `REREAD_PAGES` = 5 pages of ≤ 50 entries. A reread page starts at the lowest open invoice and
+  covers the next 50 consecutive entries, paid and expired ones included; each entry carries
+  its invoice string (ordinarily 0.3–7 KB for BOLT11, bounded by `MAX_INVOICE_TEXT_BYTES` =
+  64 KiB, and a page over 2 MiB is halved to `PAGE_MIN` = 25). Let `P` be the number of
+  50-entry pages needed to reach every open invoice: `ceil(N/50)` for `N` adjacent open
+  invoices, and up to `N` when consecutive open invoices are more than 50 entries apart. Each
+  open invoice is checked every `floor(P/5) + 1` rounds (minutes): the `+ 1` is the round that
+  finds nothing after its last position and resets the rotation. So 10 open invoices scattered
+  every 210 entries in a 2,100-entry history need `P` = 10 pages and are each checked every 3
+  minutes; 105 open invoices every 20th entry need `P` = 35 and are checked every 8 minutes
+  (with the old 500-entry pages, `P` = 5 and every 2 minutes); 1,000 adjacent open invoices
+  need `P` = 20 and are checked every 5 minutes. The trigger holds when at least one open
+  invoice exists. In steady state a round reads one newer page plus the reread pages it uses:
+  with no open invoices, one request a minute (1,440 requests a day); with one reread page, two
+  a minute (2,880 a day); with 100 adjacent open invoices (`P` = 2), three a minute (4,320 a
+  day); while a rotation uses all five reread pages, at most six a minute (8,640 a day). A paid
+  invoice can therefore show a few minutes later on a history with scattered or many open
+  invoices.
+  The first catch-up decodes each invoice it reads once (≤ 5 pages of 50 = 250 new invoices a
+  round, at the 2 s catch-up pace; one per new invoice, plus at most one reread page reaching
+  past the last new one); a new task decodes only invoices that are not stored yet. Each extra
+  round repeats the whole snapshot (8 requests, 3 of them `listpeerchannels`, whose answer grows
+  with the channel count) and adds the 2 s catch-up pause, so smaller pages cost more than the
+  extra `listinvoices` requests alone: measured on the fake, all requests until the first sync
+  ends went from 610 to 637 for 600 invoices (+4.4%, 1 → 3 rounds, `listpeerchannels` 3 → 9)
+  and from 2,522 to 2,639 for 2,500 invoices (+4.6%, 2 → 11 rounds, `listpeerchannels` 6 → 33);
+  `listinvoices` went from 2 to 13 and from 6 to 51. Each `decode` request carries an invoice
+  string (ordinarily 0.3–7 KB for BOLT11) and answers with ~1–4 KB; an ordinary node with 1–10
+  invoices a day decodes 1–10 requests a day (~1–10 KB of requests, a few KB of answers), and
+  they fit one page of 50. `decode` needs the rune's `decode` method (`Call::Invoices` requires
+  both `listinvoices` and `decode`).
 
 ### The store: one node at a time
 
