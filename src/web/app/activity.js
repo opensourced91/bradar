@@ -614,38 +614,30 @@
 
   // A transaction opened from a link (a coin's "View tx", a recent row): shown expanded on top.
   // Read it again on a live change in place: the old detail stays until the answer, and stays on
-  // a failed read. One request at a time, one more if a change came meanwhile. A 404 shows what
-  // opening a gone transaction shows today, once, and is not asked again.
-  let focusFlight = null;
-  function loadFocus() {
-    if (!S.tx.focus || S.tx.focus.error) return Promise.resolve();
-    if (focusFlight) { focusFlight.again = true; return focusFlight.promise; }
-    const flight = focusFlight = { again: false, promise: null };
-    const read = async () => {
-      const cur = S.tx.focus;
-      if (!cur) return;
-      const txid = cur.txid;
-      S.tx.details.delete(txid);
-      try {
-        const detail = await fetchDetail(txid);
-        if (S.tx.focus !== cur || flight.again) return;
-        S.tx.focus = { txid, detail, error: null };
+  // a failed read. One request at a time, one more if a change came meanwhile. A 404 is "gone"
+  // only while the engine is Live (before that the pending list isn't served), and any error is
+  // read again on the next change.
+  const liveNow = () => !S.live.down && S.live.view?.phase === "live";
+  const loadFocus = oneAtATime(async () => {
+    const cur = S.tx.focus;
+    if (!cur) return;
+    const txid = cur.txid;
+    S.tx.details.delete(txid);
+    try {
+      const detail = await fetchDetail(txid);
+      if (S.tx.focus !== cur) return;
+      S.tx.focus = { txid, detail, error: null };
+      renderFocus();
+    } catch (e) {
+      if (S.tx.focus !== cur) return;
+      const gone = e.status === 404 && liveNow();
+      if (gone || !cur.detail) {
+        S.tx.focus = { txid, detail: null, error: e.message };
         renderFocus();
-      } catch (e) {
-        if (S.tx.focus !== cur || flight.again) return;
-        if (e.status === 404 || !cur.detail) {
-          S.tx.focus = { txid, detail: null, error: e.message };
-          renderFocus();
-        }
-        // any other failure: the detail already shown stays
       }
-    };
-    flight.promise = read().then(() => {
-      focusFlight = null;
-      return flight.again ? loadFocus() : undefined;
-    });
-    return flight.promise;
-  }
+      // any other failure: the detail already shown stays
+    }
+  });
   async function showTxFocus(txid) {
     S.tx.focus = { txid, detail: null, error: null };
     renderFocus();

@@ -668,7 +668,7 @@
       G.location.hash = `#activity?tx=${pid}`; fire("hashchange"); await settle();
       check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
         "a transaction that confirmed on another tab says Confirmed when its link is followed again");
-      // Replaced while shown: the page says what opening it says today, once.
+      // Replaced while shown: the page says what opening it shows, then reads again on a change.
       await openPending();
       const detailGets = () => fetchLog.filter(f => f.url === `/api/transactions/${pid}`).length;
       const before = detailGets();
@@ -677,17 +677,37 @@
       check(detailGets() === before + 1, "a change reads the open transaction again once");
       check($("tx-focus").textContent.includes("Couldn't show this transaction: not in your history, nor pending — it may have just confirmed or left the mempool") &&
             !$("tx-focus").innerHTML.includes("replaceable") && !$("tx-focus").innerHTML.includes(">Pending<"),
-        "a transaction that left the mempool while open shows what opening it shows today");
+        "a transaction that left the mempool while open shows the page's not-found message");
       BT.onState(nextState(5)); await settle();
-      check(detailGets() === before + 1, "…and is not asked again on every change");
+      check(detailGets() === before + 2 && $("tx-focus").textContent.includes("Couldn't show this transaction:"),
+        "a later change reads it once again, not in a loop, and keeps the message");
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(6)); await settle();
+      check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
+        "a read after that error recovers");
+      // While not Live the server has no pending list: a 404 keeps the detail, and a later read
+      // after reconnecting and at the block shows Confirmed.
+      await openPending();
+      routes.unshift([`/api/transactions/${pid}`, [404, "transaction not in your stored history, nor pending"]]);
+      BT.onState({ ...nextState(1), phase: "offline" }); await settle();
+      check($("tx-focus").innerHTML.includes("Pending") && $("tx-focus").innerHTML.includes("replaceable"),
+        "a dropped connection keeps the pending detail on screen");
+      routes.unshift([`/api/transactions/${pid}`, [200, fx("detail_pending")]]);
+      BT.onState(nextState(2)); await settle();
+      check($("tx-focus").innerHTML.includes("Pending") && $("tx-focus").innerHTML.includes("replaceable"),
+        "live again: the pending transaction is read and still pending");
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(3)); await settle();
+      check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
+        "the block after a reconnect says Confirmed");
       // A failed reread leaves the old text, and a later change tries again.
       await openPending();
       routes.unshift([`/api/transactions/${pid}`, [500, "database is locked"]]);
-      BT.onState(nextState(6)); await settle();
+      BT.onState(nextState(7)); await settle();
       check($("tx-focus").innerHTML.includes("Pending") && $("tx-focus").innerHTML.includes("replaceable"),
         "a failed reread leaves the old detail on screen");
       routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
-      BT.onState(nextState(7)); await settle();
+      BT.onState(nextState(8)); await settle();
       check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
         "…and a later change reads it again and shows the new status");
       // Reread keeps focus, typed editor text and the open editor.
@@ -698,7 +718,7 @@
       $("lbl-edit-input").dispatch("input");
       $("lbl-edit-input").focus();
       routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
-      BT.onState(nextState(8)); await settle();
+      BT.onState(nextState(9)); await settle();
       check(BT.S.edit?.kind === "tx" && BT.S.edit.ref === pid, "a reread leaves an open label editor open");
       check(document.activeElement === $("lbl-edit-input") && $("lbl-edit-input").value === "Typed note",
         "…and keeps its focus and typed text");
