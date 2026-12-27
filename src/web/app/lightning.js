@@ -130,7 +130,7 @@
       ? `<p class="hint">Only your newest 100,000 payments and 100,000 invoices are kept here; older ones aren't shown.</p>` : "";
     const inexact = h && h.payments_inexact
       ? `<p class="hint">In this history, some payments have no exact amount and aren't listed.</p>` : "";
-    const stopped = LN_HISTORY_LISTS.map(k => unavailableHTML(v, k)).join("");
+    const stopped = lnHistoryReasonsHTML(v);
     return `<p class="ln-pay-link"><a class="link" href="#activity?source=lightning">Payments and invoices → Activity</a></p>${stopped}${progress}${inexact}${capped}`;
   }
   // What changes the feed's Lightning rows: the counts, the skipped-amount note and the newest
@@ -143,9 +143,22 @@
   const lnStoppedCount = v => ((v && v.unavailable) || [])
     .filter(u => LN_HISTORY_LISTS.includes(u.feature)).length;
   const lnHistoryStopped = v => lnStoppedCount(v) > 0;
+  const unavailableMessage = reason => `<p class="msg">${esc(reason)}</p>`;
   const unavailableHTML = (v, feature) => {
     const u = UNAVAILABLE(v, feature);
-    return u ? `<p class="msg">${esc(u.reason)}</p>` : "";
+    return u ? unavailableMessage(u.reason) : "";
+  };
+  // Every stopped history reason in the view, each distinct text once (two failed steps in one
+  // round file the same text twice).
+  const lnHistoryReasonsHTML = v => {
+    const seen = new Set();
+    let html = "";
+    for (const u of (v && v.unavailable) || []) {
+      if (!LN_HISTORY_LISTS.includes(u.feature) || seen.has(u.reason)) continue;
+      seen.add(u.reason);
+      html += unavailableMessage(u.reason);
+    }
+    return html;
   };
   const PENDING_KINDS = { opening: "Opening", closing: "Closing", force_closing: "Force-closing", unknown: "Unknown" };
   const CLOSE_TYPES = { COOPERATIVE_CLOSE: "Closed together", LOCAL_FORCE_CLOSE: "Force-closed by you",

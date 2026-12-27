@@ -470,6 +470,22 @@
           }
         }
       }
+      // A list can carry two reasons (a missing permission or refused list, then a failed
+      // write): every distinct reason shows, and the same text filed twice shows once.
+      const twice = { ...lnFx, unavailable: [
+        { feature: "payments", reason: "Your macaroon doesn't allow ListPayments, so your payments aren't shown." },
+        { feature: "payments", reason: "Your payments couldn't be stored (disk full)." }] };
+      BT = boot({ hash: "#lightning", ln: twice }); await settle();
+      const twiceText = $("ln-body").textContent;
+      check(twiceText.includes("doesn't allow ListPayments") &&
+            twiceText.includes("couldn't be stored (disk full)"),
+        "a missing permission doesn't hide a failed write");
+      const duplicate = { ...lnFx, unavailable: [
+        { feature: "payments", reason: "Your payments couldn't be stored (disk full)." },
+        { feature: "payments", reason: "Your payments couldn't be stored (disk full)." }] };
+      BT = boot({ hash: "#lightning", ln: duplicate }); await settle();
+      check(($("ln-body").textContent.match(/couldn't be stored \(disk full\)/g) || []).length === 1,
+        "the same storage reason filed twice is shown once");
       // A failed write says why, and node-supplied reason text is escaped.
       const failed = { ...lnFx, unavailable: [{ feature: "payments", reason: "Your payments couldn't be stored (disk full)." }] };
       BT = boot({ hash: "#lightning", ln: failed }); await settle();
