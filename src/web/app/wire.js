@@ -132,8 +132,9 @@
     $("recv-wallets").addEventListener("click", e => {
       const b = e.target.closest("[data-wallet]");
       if (!b) return;
-      // The wallet shown: back to its first unused address (after Next address).
-      if (b.dataset.wallet === S.recv.wallet) { if (!S.recv.editing) loadReceive(); return; }
+      // The wallet shown: back to its first unused address (after Next address). A label editor
+      // open on screen is left alone; one hidden by Hide amounts does not stop the button.
+      if (b.dataset.wallet === S.recv.wallet) { if (!receiveEditorOpen()) loadReceive(undefined, { replace: true }); return; }
       S.recv.wallet = b.dataset.wallet;
       S.recv.data = null;
       S.recv.error = "";
@@ -141,12 +142,15 @@
       S.recv.checked = false;
       S.recv.paid = false;
       S.recv.pendingCheck = false;
+      S.recv.stale = true;
+      S.recv.req = null;
+      S.recv.recheckAfter = false;
       renderReceive();
       loadReceive();
     });
     $("recv-copy").addEventListener("click", () => S.recv.data && copy(S.recv.data.address, "Address"));
     $("recv-copy-uri").addEventListener("click", () => S.recv.data && copy(S.recv.data.uri, "bitcoin: link"));
-    $("recv-next").addEventListener("click", () => S.recv.data && loadReceive(S.recv.data.index + 1));
+    $("recv-next").addEventListener("click", () => S.recv.data && loadReceive(S.recv.data.index + 1, { replace: true }));
     $("recv-lbl-add").addEventListener("click", openReceiveLabel);
     $("recv-lbl-save").addEventListener("click", () => saveReceiveLabel());
     $("recv-lbl-remove").addEventListener("click", () => saveReceiveLabel(true));

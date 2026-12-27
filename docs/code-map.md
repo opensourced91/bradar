@@ -201,7 +201,7 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
   `lnTxRowHTML`, `waitingRowHTML`, `setTxSource` — the feed's Lightning rows, D58), `coins.js` (`coinRows`, `coinDetailHTML`,
   `keyMark` — the key-visibility marker, D66, `coinSourcesHTML`, `loadPrivacy`, `parseSource`, `showCoinsFor`), `privacy-tab.js` (`privacyTabHTML`, `ADVICE`, `adviceIndex`, `shareText`, `whoKnowsHTML`, `whoRowHTML`, `whoDatesText`), `coin-history.js`
   (`historyHTML`, `treeHTML`, `forkColumns`, `setZoom` / `fitZoom` — the tree and its zoom, D58), `receive.js`
-  (`renderReceive`, `loadReceive`, `recheckReceive` — the fresh address and its live checks), `labels.js`, `lightning.js` (`lightningHTML`, `lnPaymentsLineHTML`), `settings.js`
+  (`renderReceive`, `receiveEditorOpen`, `loadReceive`, `recheckReceive` — the fresh address and its live checks), `labels.js`, `lightning.js` (`lightningHTML`, `lnPaymentsLineHTML`), `settings.js`
   (`sectionPayload`, `SECTION_IDS`, `openAsk` — the passphrase asked on Save), `live.js`
   (`connectEvents`, `planReload`, `pillModel`, `asOfText`), `wire.js` (the event wiring,
   `window.BT`; closes the IIFE).

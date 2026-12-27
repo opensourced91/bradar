@@ -246,7 +246,8 @@
     BT.S.recv.data = { ...seg, index: 24 };
     $("recv-next").disabled = false;
     $("recv-next").click(); await settle();
-    eq($("recv-error").textContent, fxText("receive_409.txt"), "at the gap limit: the server's message, as text");
+    check($("recv-error").textContent === fxText("receive_409.txt") && BT.S.recv.data === null && $("recv-address").textContent === "",
+          "at the gap limit: the server's message, as text, and the old address cleared");
 
     // ---- 5b. receive: reload, failures and revisits ----
     {
@@ -385,20 +386,27 @@
             "once confirmed, the address still stays with the notice");
       $("recv-next").click(); await settle();
       check(BT.S.recv.data.index === 3 && hasPaid && justPaid().hidden, "Next address leaves the paid one and clears the notice");
-      // At the gap limit a 409 clears the old address; it never stays beside the error.
+      // The last address of the gap is paid: the server answers the next unused address and a
+      // higher limit. The address stays with its notice, but the new limit enables Next address.
       BT = boot({ hash: "#overview" }); await settle();
-      let gapUsed = false;
-      routes.unshift([/^\/api\/receive\?wallet=3r0wrtd9/, () => gapUsed ? [409, fxText("receive_409.txt")] : [200, { ...recvAt(24), max_index: 24 }]]);
+      let gapPaid = false;
+      routes.unshift([/^\/api\/receive\?wallet=3r0wrtd9/, () => gapPaid
+        ? [200, { ...recvAt(25), max_index: 44 }] : [200, { ...recvAt(24), max_index: 24 }]]);
       sources[0].emit("state", liveState); await settle();
       G.location.hash = "#receive"; fire("hashchange"); await settle();
       check(BT.S.recv.data.index === 24 && $("recv-next").disabled, "the last address before the gap limit is shown; Next is disabled");
-      gapUsed = true;
+      gapPaid = true;
       sources[0].emit("state", { ...liveState, version: liveState.version + 1, pending_version: liveState.pending_version + 1 }); await settle();
-      check(!$("recv-error").hidden && $("recv-error").textContent === fxText("receive_409.txt") &&
-            $("recv-address").textContent === "" && $("recv-index").textContent === "" &&
-            $("recv-copy").disabled && $("recv-next").disabled && $("recv-qr").hidden,
-            "at the gap limit a 409 clears the old address instead of leaving it beside the error");
-      // No automatic check interrupts a label being typed; closing the editor then checks.
+      check(BT.S.recv.data.index === 24 && !justPaid().hidden && !$("recv-next").disabled &&
+            !/last one/.test($("recv-index").textContent),
+            "when the last address of the gap is paid, the notice stays, Next works with the new limit and the last-one note goes");
+      fetchLog.length = 0;
+      $("recv-next").click(); await settle();
+      check(reqs().includes("/api/receive?wallet=3r0wrtd9&index=25") && BT.S.recv.data.index === 25 &&
+            $("recv-index").textContent.startsWith("Receive address #25"),
+            "Next address asks from the paid index with the new limit");
+      // Checks still run with a label editor open; the typed text and address stay, and the
+      // warning or notice tells the truth until the editor closes.
       BT = boot({ hash: "#overview" }); await settle();
       let editOnline = false;
       routes.unshift([/^\/api\/receive\?wallet=3r0wrtd9/, url => {
@@ -413,12 +421,12 @@
       fetchLog.length = 0;
       editOnline = true;
       sources[0].emit("state", liveState); await settle();
-      check(reqs().length === 0 && $("recv-lbl-input").value === "half typed" && !$("recv-lbl-edit").hidden &&
-            BT.S.recv.data.index === 0 && hasWarning && !unchecked().hidden,
-            "Live arriving while a label is being typed interrupts neither the typing nor the address");
+      check(reqs().includes("/api/receive?wallet=3r0wrtd9&index=0") && $("recv-lbl-input").value === "half typed" &&
+            !$("recv-lbl-edit").hidden && BT.S.recv.data.index === 0 && hasWarning && !unchecked().hidden,
+            "Live arriving while a label is being typed checks without interrupting the typing or the address; the warning stays until it can replace");
       $("recv-lbl-cancel").click(); await settle();
       check(BT.S.recv.data.index === 2 && $("recv-lbl-edit").hidden && hasWarning && unchecked().hidden,
-            "closing the label editor checks the address against the live node and hides the warning");
+            "closing the label editor replaces the unchecked address and hides the warning");
       BT = boot({ hash: "#overview" }); await settle();
       let payEdit = false;
       routes.unshift([/^\/api\/receive\?wallet=3r0wrtd9/, url => {
@@ -434,13 +442,107 @@
       payEdit = true;
       fetchLog.length = 0;
       sources[0].emit("state", { ...liveState, version: liveState.version + 1, pending_version: liveState.pending_version + 1 }); await settle();
-      check(reqs().length === 0 && $("recv-lbl-input").value === "draft label" && !$("recv-lbl-edit").hidden &&
-            $("recv-address").textContent === editShown && hasWarning && unchecked().hidden && hasPaid && justPaid().hidden,
-            "a payment while a label is being typed neither changes the address nor closes the editor");
+      check(reqs().includes("/api/receive?wallet=3r0wrtd9&index=2") && $("recv-lbl-input").value === "draft label" &&
+            !$("recv-lbl-edit").hidden && $("recv-address").textContent === editShown &&
+            hasWarning && unchecked().hidden && hasPaid && !justPaid().hidden,
+            "a payment while a label is being typed keeps the address and the typing, and shows the just-paid notice");
       $("recv-lbl-cancel").click(); await settle();
       check($("recv-address").textContent === editShown && BT.S.recv.data.index === 2 &&
             hasPaid && !justPaid().hidden && $("recv-lbl-edit").hidden,
             "closing the editor keeps the paid address on screen and shows the just-paid notice");
+    }
+
+    // ---- 5d. receive: requests with the editor open or in flight, QR timing, paid offline ----
+    {
+      const at = (n, m = 40) => {
+        const a = `bc1q${String(n).padStart(2, "0")}${"q".repeat(36)}`;
+        return { ...fx("receive_seg"), wallet: "3r0wrtd9", index: n, address: a, uri: `bitcoin:${a}`, max_index: m };
+      };
+      const go = async t => { G.location.hash = `#${t}`; fire("hashchange"); await settle(); };
+      const reqs = () => fetchLog.filter(f => /^\/api\/receive/.test(f.url)).map(f => f.url);
+      const say = () => JSON.stringify({ index: BT.S.recv.data?.index, unchecked: !$("recv-unchecked").hidden,
+        paid: !$("recv-paid").hidden, next: !$("recv-next").disabled, reqs: reqs() });
+      let used, ver, gate, max;
+      const start = async (first = 2, m = 40) => {
+        BT = boot({ hash: "#overview" }); await settle();
+        used = new Set([0, 1]); ver = 0; gate = null; max = () => m;
+        for (let i = 0; i < first; i++) used.add(i);
+        routes.unshift([/^\/api\/receive\?wallet=3r0wrtd9/, async url => {
+          const x = /index=(\d+)/.exec(url); let n = x ? Number(x[1]) : 0;
+          while (used.has(n)) n++;
+          const out = [200, at(n, max())];
+          if (gate) await gate;
+          return out;
+        }]);
+        sources[0].emit("state", liveState); await settle();
+        await go("receive"); fetchLog.length = 0;
+      };
+      const change = async () => { ver++; sources[0].emit("state", { ...liveState, version: liveState.version + ver, pending_version: liveState.pending_version + ver }); await settle(); };
+      const hold = () => { let open; gate = new Promise(r => { open = r; }); return () => { gate = null; open(); }; };
+
+      await start(); $("recv-lbl-add").click(); await settle(); $("hide-toggle").click(); await settle();
+      check($("recv-lbl").hidden, "hidden editor: the label editor is off the screen");
+      used.add(2); await change();
+      check(!$("recv-paid").hidden || !$("recv-unchecked").hidden, "hidden editor: the paid address has a notice: " + say());
+      await go("activity"); await go("receive");
+      check(BT.S.recv.data.index === 3, "hidden editor: reopening offers an unused address: " + say());
+      const same = tagsIn($("recv-wallets").innerHTML, (n, a) => n === "button" && a["data-wallet"] === "3r0wrtd9")[0];
+      $("recv-wallets").click(targetFor(same)); await settle();
+      check(BT.S.recv.data.index === 3, "hidden editor: the wallet's button offers an unused address: " + say());
+      $("hide-toggle").click(); await settle();
+
+      await start(); $("recv-lbl-add").click(); await settle(); $("hide-toggle").click(); await settle();
+      used.add(2); await change();
+      const hiddenWallet = tagsIn($("recv-wallets").innerHTML, (n, a) => n === "button" && a["data-wallet"] === "3r0wrtd9")[0];
+      $("recv-wallets").click(targetFor(hiddenWallet)); await settle();
+      check(BT.S.recv.data.index === 3, "hidden editor: the wallet's button works without reopening first: " + say());
+      $("hide-toggle").click(); await settle();
+
+      await start(); $("recv-lbl-add").click(); await settle();
+      $("recv-lbl-input").value = "left open"; $("recv-lbl-input").dispatch("input");
+      await go("activity");
+      used.add(2); await change(); fetchLog.length = 0; await go("receive");
+      check((BT.S.recv.data.index !== 2 || !$("recv-paid").hidden || !$("recv-unchecked").hidden) &&
+            $("recv-lbl-input").value === "left open" && !$("recv-lbl-edit").hidden,
+            "editor left open, paid while away: warned or replaced, typing kept: " + say());
+
+      await start(); $("recv-lbl-add").click(); await settle();
+      $("recv-lbl-input").value = "still typing"; $("recv-lbl-input").dispatch("input");
+      sources[0].emit("state", { ...liveState, phase: "offline", retry_at: 1, error: "x" }); await settle();
+      used.add(2); sources[0].emit("state", liveState); await settle();
+      check(!$("recv-unchecked").hidden && $("recv-paid").hidden &&
+            $("recv-lbl-input").value === "still typing" && !$("recv-lbl-edit").hidden,
+            "editor open, back Live: checked without interrupting, the warning stays until close: " + say());
+
+      await start(); let open = hold(); used.add(2); await change();
+      $("recv-lbl-add").click(); await settle(); open(); await settle();
+      $("recv-lbl-cancel").click(); await settle();
+      check(!$("recv-paid").hidden || BT.S.recv.data.index !== 2,
+            "Add label while the check is on its way, then Cancel: the notice or a fresh address: " + say());
+
+      await start(); open = hold(); $("recv-next").click(); await settle();
+      const o2 = open; gate = null; await change(); o2(); await settle();
+      check(BT.S.recv.data.index === 3, "Next address pressed, then a live change: the press counts: " + say());
+
+      await start(); await go("activity"); used.add(2); await change();
+      open = hold(); await go("receive"); gate = null; await change(); open(); await settle();
+      check(BT.S.recv.data.index === 3, "reopened after a payment, a live change meanwhile: unused address: " + say());
+
+      await start(); await go("activity"); used.add(2); await change(); fetchLog.length = 0;
+      await go("receive");
+      check(!reqs().includes("/api/receive/qr?wallet=3r0wrtd9&index=2") &&
+            reqs().includes("/api/receive/qr?wallet=3r0wrtd9&index=3") && BT.S.recv.data.index === 3,
+            "reopened after a payment: the QR is asked only for the confirmed new address: " + say());
+
+      await start(); await go("activity"); used.add(2); await change(); fetchLog.length = 0;
+      routes.unshift([/^\/api\/receive\?wallet=3r0wrtd9/, [500, "busy"]]);
+      await go("receive");
+      check(!reqs().includes("/api/receive/qr?wallet=3r0wrtd9&index=2") || $("recv-qr").hidden,
+            "reopened after a payment, one failed request: no QR asked for the paid index: " + say() + " qr shown: " + !$("recv-qr").hidden);
+
+      await start(); used.add(2); await change();
+      sources[0].emit("state", { ...liveState, phase: "offline", retry_at: 1, error: "x" }); await settle();
+      check($("recv-unchecked").hidden, "paid then offline: only the paid notice: " + say());
     }
 
     // ---- 6. hide amounts: every amount on every tab masked ----

@@ -100,6 +100,7 @@
     S.live.reloadAll = false;
     S.live.view = v;
     S.live.down = false;
+    if (v.phase !== "live") S.recv.checked = false;
     renderPill();
     // The first state of this page asks for the portfolio the page is already loading.
     if (plan.portfolio) loadPortfolio(!prev);
@@ -145,7 +146,7 @@
   // itself; if it gave up (the reply wasn't a stream), start a new one.
   async function onStreamError(es) {
     S.live.down = true;
-    if (!S.recv.paid) S.recv.checked = false; // unchecked while the stream is broken
+    S.recv.checked = false; // unchecked while the stream is broken
     renderPill();
     if (shownView() === "receive") draw("receive");
     try {

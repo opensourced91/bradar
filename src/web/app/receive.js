@@ -28,8 +28,9 @@
       $("recv-index").textContent = "";
     }
     // Not checked with your node (never, or since the last disconnection): the history may be
-    // missing a payment, so the address may already have been used. A paid address keeps its notice.
-    $("recv-unchecked").hidden = !d || (livePhase() === "live" && S.recv.checked);
+    // missing a payment, so the address may already have been used. A paid address shows only its
+    // notice: it is known to be used.
+    $("recv-unchecked").hidden = !d || S.recv.paid || (livePhase() === "live" && S.recv.checked);
     $("recv-paid").hidden = !d || !S.recv.paid;
     $("recv-copy").disabled = !d;
     $("recv-copy-uri").disabled = !d;
@@ -37,7 +38,7 @@
     showError("recv-error", S.recv.error);
     // The optional label sits behind a button: this screen is shown to the person paying.
     $("recv-lbl").hidden = !d || S.hide;
-    const open = !!d && S.recv.editing && !S.hide;
+    const open = receiveEditorOpen();
     $("recv-lbl-add").hidden = open;
     $("recv-lbl-add").textContent = d && d.label ? "Edit label" : "Add label";
     $("recv-lbl-edit").hidden = !open;
@@ -54,16 +55,24 @@
     const d = S.recv.data;
     return d && current && d.wallet === current.id ? d : null;
   }
+  // Is the label editor open on screen? Hide amounts takes it off the screen without closing it,
+  // so it must not stop checks or the wallet's button.
+  function receiveEditorOpen() {
+    return !!shownReceive() && S.recv.editing && !S.hide;
+  }
 
   // The QR code (D51). An <img src="/api/…"> would send the cookie but not the page key (a 401,
   // a broken image), so it is fetched through api() and shown from an object URL of the answer.
   // Only on Receive, only for the address shown: never another address's code next to it.
   const qrKey = d => `${d.wallet}/${d.index}`;
-  // Fetch what's missing (Receive on screen, an address without its code), then show it.
+  // Fetch what's missing (Receive on screen, an address without its code), then show it. A fresh
+  // answer must confirm the shown address first: /api/receive/qr re-picks the address, so a paid
+  // index would return the next address's code. A paid address keeps an existing code, never loads.
   function syncQr() {
     const d = shownReceive();
-    if (d && shownView() === "receive" && S.qr.key !== qrKey(d)) loadQr(d);
-    else if (!d && S.qr.key) dropQr();
+    const mine = !!d && S.qr.key === qrKey(d);
+    if (d && shownView() === "receive" && !mine && !S.recv.stale && !S.recv.paid) loadQr(d);
+    else if (!mine && S.qr.key) dropQr();
     showQr(d);
   }
   // The image and its failure line, from S.qr — the image only when it is `d`'s code.
@@ -113,7 +122,6 @@
     const d = S.recv.data;
     if (!d) return;
     S.recv.editing = true;
-    S.recv.gen += 1; // a receive answer on its way must not replace or close the editor
     $("recv-lbl-input").value = cleanLabel(d.label ?? "");
     $("recv-lbl-origin").value = originOf($("recv-lbl-input").value);
     countReceiveLabel();
@@ -135,38 +143,48 @@
     if (S.recv.data === d) d.label = saved;
     closeReceiveLabel();
   }
-  // Close the label editor; a live check deferred while it was open runs once typing stops.
+  // Close the label editor; a replacement owed for an unchecked used address runs once it closes.
   function closeReceiveLabel() {
     S.recv.editing = false;
     renderReceive();
-    if (S.recv.pendingCheck) {
+    if (S.recv.pendingCheck || (livePhase() === "live" && !S.recv.checked && !S.recv.paid)) {
       S.recv.pendingCheck = false;
-      recheckReceive();
+      recheckReceive(S.recv.checked);
     }
   }
-  // Ask again from the address shown (Live arriving, a live change, a label editor closing).
-  // A label being typed is not interrupted. When the shown address was checked while Live, keep
-  // it if it has just been paid; from the unchecked state a fresh answer replaces it.
+  // Ask again from the address shown (Live arriving, a live change, a label editor closing). An
+  // open label editor keeps its text and address while the answer updates the warning or notice.
+  // When the shown address was checked while Live, keep it if it has just been paid; from the
+  // unchecked state a fresh answer replaces it once the editor closes. A check never supersedes a
+  // request already on its way: it waits and runs from the answer shown when that one finishes.
   function recheckReceive(keepIfUsed = S.recv.checked) {
-    if (S.recv.editing) { S.recv.pendingCheck = true; return; }
     if (shownView() !== "receive" || S.recv.paid) return;
-    loadReceive(shownReceive()?.index, keepIfUsed);
+    if (S.recv.req) { S.recv.recheckAfter = true; return; }
+    loadReceive(shownReceive()?.index, { keepIfUsed });
   }
   // `keepIfUsed`: the address on screen was checked while Live; if the server now has a later
-  // unused one, the shown address was just paid — keep it there and say so. Without it (a visit,
-  // Next address, the wallet button, Live arriving from unchecked) the fresh answer replaces it.
-  async function loadReceive(index, keepIfUsed = false) {
+  // unused one, the shown address was just paid — keep it there with the new gap limit and say so.
+  // Without it (a visit, Next address, the wallet button, Live arriving from unchecked) the fresh
+  // answer replaces it, except while an on-screen label editor keeps the address and text and lets
+  // the warning or notice tell the truth. `replace` is an explicit request for a new address (Next
+  // address, a wallet switch/button): it replaces even over an open editor.
+  async function loadReceive(index, { keepIfUsed = false, replace = false } = {}) {
     const w = receiveWallet();
     if (!w) return;
-    const shown = shownReceive();
     const askedLive = livePhase() === "live";
     S.recv.wallet = w.id;
     const gen = ++S.recv.gen;
+    const req = { gen };
+    S.recv.req = req;
+    S.recv.stale = true; // a QR code waits for an answer confirming the shown address
     S.recv.error = "";
     const q = `wallet=${encodeURIComponent(w.id)}${known(index) ? `&index=${index}` : ""}`;
     try {
       const r = await api(`/api/receive?${q}`);
-      if (r.status === 401) return goHome();
+      if (r.status === 401) {
+        if (S.recv.req === req) S.recv.req = null;
+        return goHome();
+      }
       if (!r.ok) {
         const err = new Error((await r.text()) || `error ${r.status}`);
         err.status = r.status;
@@ -174,18 +192,50 @@
       }
       const d = await r.json();
       if (gen !== S.recv.gen) return;
-      if (keepIfUsed && shown && shown.wallet === d.wallet && d.index !== shown.index) {
+      const shownNow = shownReceive();
+      const open = !replace && receiveEditorOpen();
+      const used = !!shownNow && !!d && shownNow.wallet === d.wallet && d.index !== shownNow.index;
+      if (open && used) {
+        if (S.recv.checked) {
+          // Checked while Live before: the address just got paid. Keep it and take the new limit.
+          shownNow.max_index = d.max_index;
+          S.recv.paid = true;
+          S.recv.checked = true;
+          S.recv.pendingCheck = false;
+          S.recv.error = "";
+          S.recv.stale = false;
+        } else {
+          // Unchecked: keep the warning and the editor; replacement waits for it to close.
+          S.recv.checked = false;
+          S.recv.pendingCheck = true;
+          S.recv.error = "";
+        }
+      } else if (used && keepIfUsed && S.recv.checked) {
+        // A live recheck found the shown address paid: keep it and take the server's new limit.
+        shownNow.max_index = d.max_index;
         S.recv.paid = true;
         S.recv.checked = true;
+        S.recv.pendingCheck = false;
         S.recv.error = "";
-        renderReceive();
-        return;
+        S.recv.stale = false;
+      } else if (open) {
+        // Same address, still unused: keep the editor and its typed text (and object identity,
+        // so a label save in flight still updates the shown answer).
+        Object.assign(shownNow, d);
+        S.recv.error = "";
+        S.recv.paid = false;
+        S.recv.checked = askedLive && livePhase() === "live";
+        S.recv.pendingCheck = false;
+        S.recv.stale = false;
+      } else {
+        S.recv.data = d;
+        S.recv.error = "";
+        S.recv.editing = false;
+        S.recv.paid = false;
+        S.recv.checked = askedLive && livePhase() === "live";
+        S.recv.pendingCheck = false;
+        S.recv.stale = false;
       }
-      S.recv.data = d;
-      S.recv.error = "";
-      S.recv.editing = false;
-      S.recv.paid = false;
-      S.recv.checked = askedLive && livePhase() === "live";
     } catch (e) {
       if (gen !== S.recv.gen) return;
       S.recv.error = e.message;
@@ -195,8 +245,17 @@
       if (e.status === 409 || !known(index)) {
         S.recv.data = null;
         S.recv.paid = false;
+        S.recv.editing = false;
+        S.recv.pendingCheck = false;
       }
     }
-    renderReceive();
+    if (gen === S.recv.gen) {
+      if (S.recv.req === req) S.recv.req = null;
+      renderReceive();
+      if (S.recv.recheckAfter) {
+        S.recv.recheckAfter = false;
+        if (shownView() === "receive") recheckReceive(S.recv.checked);
+      }
+    }
   }
 

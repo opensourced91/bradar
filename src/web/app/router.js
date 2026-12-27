@@ -83,11 +83,11 @@
       renderIfStale("lightning");
       if (!S.ln.view) loadLightning();
     } else if (tab === "receive") {
+      // A visit asks afresh before any QR code is fetched for the old answer. Ask again from the
+      // index shown; a label editor keeps its text and address while the answer updates the flags.
+      S.recv.stale = true;
       renderIfStale("receive");
-      syncQr(); // back on Receive: the address shown gets its QR code again
-      // Ask again on every visit, from the index shown: the address may have been paid meanwhile.
-      // A label being typed is left alone.
-      if (!S.recv.editing) loadReceive(shownReceive()?.index);
+      loadReceive(shownReceive()?.index);
     } else if (tab === "settings") {
       renderIfStale("settings");
       if (S.stale.cfg) loadConfig();
@@ -179,7 +179,7 @@
       renderWalletFilters();
       if (S.recv.wallet && !S.p.wallets.some(w => w.id === S.recv.wallet)) {
         S.recv = { wallet: null, data: null, error: "", gen: S.recv.gen + 1, editing: false,
-                   checked: false, paid: false, pendingCheck: false };
+                   checked: false, paid: false, pendingCheck: false, stale: true, req: null, recheckAfter: false };
       }
       // The coins' privacy follows the portfolio: fetched again now on Coins or Privacy (whose
       // load then renders them, once), else when one of them is shown.
