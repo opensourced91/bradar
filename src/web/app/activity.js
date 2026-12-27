@@ -629,6 +629,9 @@
       S.tx.focus = { txid, detail, error: null };
       renderFocus();
     } catch (e) {
+      // A failed read keeps the old detail for an expanded list row too, until a newer one
+      // replaces it (a list load clears the cache once it has its answer).
+      if (cur.detail && !S.tx.details.has(txid)) S.tx.details.set(txid, cur.detail);
       if (S.tx.focus !== cur) return;
       const gone = e.status === 404 && liveNow();
       if (gone || !cur.detail) {
@@ -762,7 +765,7 @@
   // offers the new transactions instead of reloading.
   const txListBusy = () => S.tx.pages > 1 || S.tx.open.size > 0;
   function onTxsChanged() {
-    if (S.tab !== "activity") { S.stale.tx = true; S.tx.details.clear(); return; }
+    if (S.tab !== "activity") { S.stale.tx = true; return; }
     loadFocus();
     if (txListBusy()) $("tx-new").hidden = false;
     else loadTransactions();

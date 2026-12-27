@@ -813,6 +813,42 @@
         "the saved label stays when an older reread answers last");
     }
 
+    // ---- the same transaction opened from a link and expanded in the list ----
+    {
+      const pid = fx("detail_pending").txid, url = `/api/transactions/${pid}`;
+      const st = (n, o = {}) => ({ ...liveState, version: liveState.version + n, ...o });
+      const row = () => $("tx-list").innerHTML.split(`id="txd-${pid}"`)[1]?.slice(0, 80) ?? "";
+      for (const [name, reply, state] of [
+        ["not Live", [404, "x"], st(1, { phase: "offline" })],
+        ["a failed read", [500, "database is locked"], st(1, { store_version: liveState.store_version + 1 })]]) {
+        BT = boot({ hash: `#activity?tx=${pid}` }); await settle(); BT.onState(liveState); await settle();
+        const b = tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-tx"] === pid)[0];
+        $("tx-list").click(targetFor(b)); await settle();
+        BT.renderAll(); await settle();
+        check(row() && !row().includes("Loading"), `${name}: the open list row starts with its detail`);
+        routes.unshift([url, reply]);
+        BT.onState(state); await settle();
+        BT.renderAll(); await settle();
+        check(row() && !row().includes("Loading"), `${name}: the open list row keeps its detail`);
+        check($("tx-focus").innerHTML.includes("replaceable"), `${name}: the opened transaction keeps its detail`);
+      }
+    }
+
+    // ---- a change on another tab, then the list can't be loaded ----
+    {
+      const id = fx("detail_sent").txid;
+      const row = () => $("tx-list").innerHTML.split(`id="txd-${id}"`)[1]?.slice(0, 80) ?? "";
+      BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
+      const b = tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-tx"] === id)[0];
+      $("tx-list").click(targetFor(b)); await settle();
+      G.location.hash = "#overview"; fire("hashchange"); await settle();
+      BT.onState({ ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 }); await settle();
+      routes.unshift(["/api/transactions", [500, "database is locked"]]);
+      G.location.hash = "#activity"; fire("hashchange"); await settle();
+      BT.renderAll(); await settle();
+      check(row() && !row().includes("Loading"), "off tab: an open list row keeps its detail when the list can't be loaded");
+    }
+
     // ---- 11. Overview loads: the chart and recent list keep the newer answer ----
     {
       const stateN = n => ({ ...liveState, version: liveState.version + n, store_version: liveState.store_version + n });
