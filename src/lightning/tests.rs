@@ -1096,6 +1096,57 @@ async fn a_node_that_pages_otherwise_is_refused() {
     assert!(u.reason.contains("doesn't page the way"), "{}", u.reason);
 }
 
+/// A failed invoice write names invoices, while a shared failure in the same round stays
+/// filed under payments.
+#[tokio::test]
+async fn a_failed_invoice_write_is_filed_and_named_as_invoices() {
+    let (_path, db) = test_db("invoice_write_fails");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.payments) = vec![payment(1, PaymentStatus::Succeeded)];
+    *locked(&node.invoices) = vec![invoice(1, InvoiceStatus::Open)];
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::default();
+    let first = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert!(first.unavailable.is_empty(), "{:?}", first.unavailable);
+    locked(&db).execute_batch("DROP TABLE ln_invoices").unwrap();
+    let synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let invoice = synced
+        .unavailable
+        .iter()
+        .find(|u| u.feature == "invoices")
+        .expect("the invoice list's failure is filed under invoices");
+    assert!(
+        invoice
+            .reason
+            .starts_with("Your invoices couldn't be stored ("),
+        "{}",
+        invoice.reason
+    );
+    assert!(
+        invoice.reason.contains("no such table: ln_invoices"),
+        "{}",
+        invoice.reason
+    );
+    let shared = synced
+        .unavailable
+        .iter()
+        .find(|u| u.feature == "payments")
+        .expect("the shared summary failure stays under payments");
+    assert!(
+        shared
+            .reason
+            .starts_with("Your payments couldn't be stored ("),
+        "{}",
+        shared.reason
+    );
+    assert_eq!(synced.unavailable.len(), 2, "{:?}", synced.unavailable);
+}
+
 /// The write gate reaches the DB: once the generation moved on (a config save, a rescan,
 /// Lock), the old task's writes are refused — checked under the DB lock.
 #[tokio::test]
