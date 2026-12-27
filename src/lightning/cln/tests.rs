@@ -45,7 +45,7 @@ async fn reads_the_fake_node_through_socks_and_tls() {
     let pubkey = |tag: u8| format!("02{}", format!("{tag:02x}").repeat(32));
     let txid = |tag: u8| format!("{tag:02x}").repeat(32);
     assert_eq!(info.alias, "fake-node");
-    assert_eq!(info.pubkey, pubkey(0x11));
+    assert_eq!(info.pubkey, pubkey(0x12));
     assert_eq!(info.version, "v25.09.3");
     assert_eq!(info.block_height, 140);
     assert!(info.synced_to_chain, "no warning fields");
@@ -1175,7 +1175,7 @@ async fn a_missing_exact_amount_is_skipped_and_unknown_statuses_stay_unfinished(
             5_000_000,
             10,
             1_700_000_000,
-            &format!("02{}", "11".repeat(32)),
+            &format!("02{}", "12".repeat(32)),
         );
         raw.as_object_mut().unwrap().remove("amount_msat");
         ledger.payments.push(raw);
@@ -1201,7 +1201,7 @@ async fn a_missing_exact_amount_is_skipped_and_unknown_statuses_stay_unfinished(
             5_000_000,
             10,
             1_700_000_000,
-            &format!("02{}", "11".repeat(32)),
+            &format!("02{}", "12".repeat(32)),
         ));
         let mut inv = invoice_json(
             31,
@@ -1661,7 +1661,7 @@ fn history_setup(tag: &str) -> (TempPath, Arc<Mutex<Connection>>, HistoryDb) {
 }
 
 fn demo_pubkey() -> String {
-    format!("02{}", "11".repeat(32))
+    format!("02{}", "12".repeat(32))
 }
 
 async fn sync_cln(fake: &FakeCln, writer: &HistoryDb, state: &mut SyncState) -> history::Synced {
@@ -2707,7 +2707,7 @@ async fn the_poll_loop_reports_inexact_payments() {
             5_000_000,
             10,
             1_700_000_000,
-            &format!("02{}", "11".repeat(32)),
+            &format!("02{}", "12".repeat(32)),
         );
         raw.as_object_mut().unwrap().remove("amount_msat");
         ledger.payments.push(raw);
@@ -2791,7 +2791,7 @@ async fn channel_lists_tag_every_open_close_and_sweep() {
     assert_eq!(roles(&"dd".repeat(32)), [Role::Sweep]);
 
     let (_p, db) = test_db("cln_tags");
-    let node_key = format!("02{}", "11".repeat(32));
+    let node_key = format!("02{}", "12".repeat(32));
     let mut conn = crate::util::locked(&db);
     crate::lightning::store::bind_node(&mut conn, &node_key).unwrap();
     channels::store(&mut conn, &node_key, &rows).unwrap();

@@ -106,7 +106,7 @@ Lightning tab gives the reason too.
 With a Core Lightning node, its payments and invoices fill the same list; a payment made of
 several parts is one row with the summed amount and fee:
 
-![Activity with Lightning chosen and a Core Lightning node: Pending, an invoice "Invoice 43 — design work" waiting to be paid; when shown, "1 failed Lightning payment · hide"; the months with a sent payment, a payment to yourself with its memo and fee in sats, payments to shortened node keys, and received invoices "Podcast donation" and "Coffee beans — November" — every amount in BTC, a fraction of a sat as one more group](../images/activity-lightning-cln.png)
+![Activity with Lightning chosen and a Core Lightning node: Pending, an invoice "Invoice 43 — design work" waiting to be paid; when shown, "1 failed Lightning payment · hide"; the months with a sent payment, a payment to yourself with its memo and fee in sats, payments to shortened node keys, and received invoices "Podcast donation" and "Coffee beans — November" — every amount in BTC](../images/activity-lightning-cln.png)
 
 - **Received** (green, `+`) — an invoice of yours that was paid: its description (the *memo*
   you gave it), or **Keysend** when someone paid without an invoice.
