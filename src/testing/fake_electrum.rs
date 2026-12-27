@@ -29,9 +29,10 @@
 //! one of our coins to any address: chains of unconfirmed txs) — and every subscribed client is then pushed
 //! `blockchain.headers.subscribe` / `blockchain.scripthash.subscribe` notifications, with
 //! statuses computed by the protocol's rule (its own implementation, independent of the app's).
-//! [`FakeElectrum::drop_clients`] cuts every connection; hostile modes lie about a status or
-//! chatter notifications. Mempool heights follow the protocol: 0, or -1 for a tx spending an
-//! unconfirmed output.
+//! [`FakeElectrum::drop_clients`] cuts every connection; [`FakeElectrum::drop_after`] and
+//! [`FakeElectrum::drop_on`] cut one right after answering, or before answering, the next requests
+//! of a method; hostile modes lie about a status or chatter notifications. Mempool heights follow
+//! the protocol: 0, or -1 for a tx spending an unconfirmed output.
 //!
 //! **Round trips** ([`FakeElectrum::round_trips`]) count how often the client had to *wait for
 //! us*: the server answers each request as soon as it has read it; when it is about to answer
@@ -542,6 +543,10 @@ struct Node {
     chatter: usize,
     /// When set, `server.version` answers this error message instead of the version.
     version_error: Option<String>,
+    /// Loss: cut the connection right after answering the next `n` requests of a method.
+    drop_after: HashMap<String, usize>,
+    /// Loss: cut the connection on the next `n` requests of a method, before answering.
+    drop_on: HashMap<String, usize>,
 }
 
 /// State shared by the listener, every connection and the control handle.
@@ -583,6 +588,8 @@ impl FakeElectrum {
                 lie: HashSet::new(),
                 chatter: 0,
                 version_error: None,
+                drop_after: HashMap::new(),
+                drop_on: HashMap::new(),
             }),
             clients: Mutex::new(Vec::new()),
             stats: Stats::default(),
@@ -915,6 +922,22 @@ impl FakeElectrum {
             let _ = lock(&client.writer).shutdown(Shutdown::Both);
         }
     }
+
+    /// Loss: cut the connection right after answering the next `n` requests of `method` (e.g.
+    /// `blockchain.headers.subscribe`: the node gives its tip and then the link drops).
+    pub fn drop_after(&self, method: &str, n: usize) {
+        lock(&self.shared.node)
+            .drop_after
+            .insert(method.to_string(), n);
+    }
+
+    /// Loss: cut the connection when the next `n` requests of `method` arrive, before answering
+    /// (a drop while a reply is in flight).
+    pub fn drop_on(&self, method: &str, n: usize) {
+        lock(&self.shared.node)
+            .drop_on
+            .insert(method.to_string(), n);
+    }
 }
 
 /// Remove `roots` and, transitively, every tx spending one of their outputs.
@@ -1042,6 +1065,19 @@ fn serve(stream: TcpStream, shared: &Shared) -> io::Result<()> {
             Some((message, close)) => (Err(message.to_string()), None, None, close),
             None => {
                 let mut node = lock(&shared.node);
+                let drop_now = match node.drop_on.get_mut(&method) {
+                    Some(n) if *n > 0 => {
+                        *n -= 1;
+                        true
+                    }
+                    _ => false,
+                };
+                if drop_now {
+                    // Hang up without answering: the request is lost with the link.
+                    drop(node);
+                    let _ = lock(&client.writer).shutdown(Shutdown::Both);
+                    return Ok(());
+                }
                 let answer = respond(&node, &client, &method, &request["params"]);
                 let chatter = if method == "blockchain.scripthash.subscribe" && node.chatter > 0 {
                     node.chatter -= 1;
@@ -1049,9 +1085,22 @@ fn serve(stream: TcpStream, shared: &Shared) -> io::Result<()> {
                 } else {
                     None
                 };
-                // A refused `server.version` is an error reply and a disconnect (ElectrumX).
-                let close = method == "server.version" && node.version_error.is_some();
-                (answer, chatter, node.index.trickle, close)
+                // A refused `server.version` is an error reply and a disconnect (ElectrumX); a
+                // `drop_after` request is answered, then the link is cut.
+                let version_close = method == "server.version" && node.version_error.is_some();
+                let drop_close = match node.drop_after.get_mut(&method) {
+                    Some(n) if *n > 0 => {
+                        *n -= 1;
+                        true
+                    }
+                    _ => false,
+                };
+                (
+                    answer,
+                    chatter,
+                    node.index.trickle,
+                    version_close || drop_close,
+                )
             }
         };
         let reply = match answer {

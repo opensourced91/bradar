@@ -290,6 +290,7 @@ pub(super) fn restarting_view() -> chain::live::LiveView {
     chain::live::LiveView {
         phase: "connecting",
         tip: None,
+        checked_tip: None,
         version: 0,
         store_version: 0,
         pending_version: 0,

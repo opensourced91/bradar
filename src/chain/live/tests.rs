@@ -260,6 +260,17 @@ fn the_version_grows_on_every_change_only() {
     assert_eq!(s.phase, Phase::Live { tip: 11 });
     let after_tip = s.version;
     assert!(after_tip > v);
+    assert_eq!(s.view().checked_tip, None);
+    s.set_checked_tip(Some(11));
+    let after_checked = s.version;
+    assert!(after_checked > after_tip);
+    s.set_checked_tip(Some(11));
+    assert_eq!(s.version, after_checked); // no change, no bump
+    s.set_checked_tip(None);
+    let after_clear = s.version;
+    assert!(after_clear > after_checked);
+    s.set_checked_tip(None);
+    assert_eq!(s.version, after_clear);
     s.set_pending(Pending {
         amounts: [("w".to_string(), 5)].into_iter().collect(),
         ..Pending::default()
@@ -958,6 +969,11 @@ fn at_the_address_cap_lowering_the_gap_keeps_found_addresses() {
     });
     assert_eq!(view.phase, "too_many_addresses", "{view:?}");
     assert_eq!(view.address_limit, Some(250));
+    assert_eq!(view.tip, Some(400), "the restarted engine knows the tip");
+    assert_eq!(
+        view.checked_tip, None,
+        "a restarted engine starts without a checked block"
+    );
     let error = view.error.unwrap();
     assert!(error.contains("remove a wallet first"), "{error}");
     assert!(!error.contains("misbehaving"), "{error}");
@@ -1059,6 +1075,11 @@ fn more_addresses_than_the_ceiling_stop_the_engine_in_their_own_phase() {
     let view = engine.wait_for("the ceiling", |v| v.phase == "too_many_addresses");
     assert_eq!(view.address_limit, Some(50));
     assert_eq!(view.retry_at, None);
+    assert_eq!(view.tip, Some(140), "the node answered its tip: {view:?}");
+    assert_eq!(
+        view.checked_tip, None,
+        "no address was walked, so no block was checked: {view:?}"
+    );
     let error = view.error.unwrap();
     assert!(
         error.contains("more watched addresses than this app supports (50)")
@@ -1327,6 +1348,8 @@ fn a_rescan_reprocesses_every_address() {
         .recv_timeout(Duration::from_secs(20))
         .unwrap();
     assert_eq!(outcome, Ok(()));
+    let view = engine.wait_for("live after the rescan", |v| v.phase == "live");
+    assert_eq!(view.checked_tip, Some(140));
     assert_eq!(node.requests_of(HISTORY) - histories, 6);
     assert!(node.requests_of(TX_GET) - txs >= stored_txs);
     assert_eq!(missing(&db), 0, "every row has its v9 facts again");
@@ -1772,8 +1795,190 @@ fn last_contact_is_kept_and_survives_going_offline() {
     let view = engine.wait_for("offline", |v| v.phase == "offline");
     assert!(view.last_contact >= Some(seen));
     assert!(view.retry_at.unwrap() >= unix_now() + 20, "{view:?}");
-    assert_eq!(view.tip, Some(140)); // "as of block 140"
+    assert_eq!(view.tip, Some(140)); // the pill's last seen block
+    assert_eq!(view.checked_tip, Some(140)); // "as of block 140"
     assert_eq!(view.store_version, stored_before); // nothing stored changed
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// Done when: unlocking, the node answers its tip and the connection drops before the catch-up
+// ends: the view keeps the node's tip for the pill, but names no completely checked block, so
+// the total's age cannot claim "as of block N".
+#[test]
+fn a_drop_after_the_tip_before_the_first_catch_up_ends_names_no_checked_block() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    node.drop_after(HEADERS, 1);
+    let path = TempPath::db("live_first_catch_up_interrupted");
+    let db = open_db(&path);
+    let engine = start(
+        &node,
+        &db,
+        Timing {
+            backoff_min: Duration::from_secs(30),
+            backoff_max: Duration::from_secs(30),
+            ..timing()
+        },
+    );
+    let view = engine.wait_for("offline after the tip", |v| v.phase == "offline");
+    assert_eq!(view.tip, Some(140), "the node's tip was received: {view:?}");
+    assert_eq!(
+        view.checked_tip, None,
+        "no block was completely checked: {view:?}"
+    );
+    assert!(view.last_contact.is_some(), "{view:?}");
+    assert!(stored(&db).is_empty());
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// Done when: live at block 140, connection lost, reconnected at block 145, lost again before
+// the catch-up ends: the total still says "as of block 140" — the node's newer tip is kept for
+// the pill, but the checked block stays at the last complete check.
+#[test]
+fn a_drop_during_a_reconnect_keeps_the_last_checked_block() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let path = TempPath::db("live_reconnect_interrupted");
+    let db = open_db(&path);
+    let engine = start(
+        &node,
+        &db,
+        Timing {
+            backoff_min: Duration::from_millis(300),
+            backoff_max: Duration::from_millis(300),
+            ..timing()
+        },
+    );
+    let view = live(&engine);
+    assert_eq!(
+        (view.tip, view.checked_tip),
+        (Some(140), Some(140)),
+        "{view:?}"
+    );
+    node.drop_after(HEADERS, 1);
+    node.drop_clients();
+    for _ in 0..5 {
+        node.mine();
+    }
+    assert_eq!(node.tip(), 145);
+    let view = engine.wait_for("offline after the reconnect at 145", |v| {
+        v.phase == "offline" && v.tip == Some(145)
+    });
+    assert_eq!(view.tip, Some(145), "{view:?}");
+    assert_eq!(view.checked_tip, Some(140), "{view:?}");
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// While Live, a new block's checked block moves only once the block's changes are in the store:
+// after the live loop has refreshed them (and also for a block with no change to our addresses).
+#[test]
+fn a_new_block_moves_the_checked_block_while_live() {
+    let (node, _path, db, engine) = start_demo(fake::demo_chain(), "live_block_checked");
+    let view = live(&engine);
+    assert_eq!((view.tip, view.checked_tip), (Some(140), Some(140)));
+
+    // demo_chain's mempool tx confirms in block 141: the block changes the store.
+    assert_eq!(node.mine(), 141);
+    let view = engine.wait_for("block 141 stored and checked", |v| {
+        v.phase == "live" && v.tip == Some(141) && v.checked_tip == Some(141)
+    });
+    assert_eq!(view.checked_tip, Some(141));
+    wait_db(&db, "block 141's tx stored", |db| stored(db).len() == 6);
+
+    // Block 142 has no mempool tx to confirm: no watched address changes, and the checked
+    // block still follows the tip.
+    assert_eq!(node.mine(), 142);
+    engine.wait_for("block 142 checked", |v| {
+        v.phase == "live" && v.tip == Some(142) && v.checked_tip == Some(142)
+    });
+    node.drop_clients();
+    let view = engine.wait_for("offline at 142", |v| v.phase == "offline");
+    assert_eq!(view.tip, Some(142), "{view:?}");
+    assert_eq!(view.checked_tip, Some(142), "{view:?}");
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// A drop right after a new block arrives, before its changed addresses are stored, keeps the
+// previous checked block: the node's tip moved but the store did not.
+#[test]
+fn a_drop_before_a_new_blocks_changes_are_stored_keeps_the_previous_checked_block() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let path = TempPath::db("live_block_dropped_before_store");
+    let db = open_db(&path);
+    let engine = start(
+        &node,
+        &db,
+        Timing {
+            backoff_min: Duration::from_secs(30),
+            backoff_max: Duration::from_secs(30),
+            ..timing()
+        },
+    );
+    let view = live(&engine);
+    assert_eq!(view.checked_tip, Some(140));
+    node.drop_on(HISTORY, 1);
+    assert_eq!(node.mine(), 141);
+    let view = engine.wait_for("offline with the new tip", |v| {
+        v.phase == "offline" && v.tip == Some(141)
+    });
+    assert_eq!(view.tip, Some(141), "{view:?}");
+    assert_eq!(view.checked_tip, Some(140), "{view:?}");
+    assert_eq!(stored(&db).len(), 5, "the block's change was not stored");
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// A rescan from scratch that is interrupted does not name the block from before the rescan:
+// clearing the stored statuses starts the history again, so no block is checked until that
+// rescan's catch-up ends.
+#[test]
+fn an_interrupted_rescan_clears_the_checked_block() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let path = TempPath::db("live_rescan_interrupted_checked");
+    let db = open_db(&path);
+    let engine = start(
+        &node,
+        &db,
+        Timing {
+            backoff_min: Duration::from_secs(30),
+            backoff_max: Duration::from_secs(30),
+            ..timing()
+        },
+    );
+    let view = live(&engine);
+    assert_eq!(view.checked_tip, Some(140));
+    node.drop_after(HEADERS, 1);
+    let outcome = engine.rescan().unwrap();
+    let view = engine.wait_for("offline in the rescan", |v| v.phase == "offline");
+    assert_eq!(view.tip, Some(140), "the node answered its tip: {view:?}");
+    assert_eq!(view.checked_tip, None, "{view:?}");
+    let error = outcome.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(error.is_err(), "{error:?}");
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// A new engine (an unlock, or a config save that restarts it) starts without a checked block
+// even when the store already holds a complete history; an interrupted catch-up names none.
+#[test]
+fn a_new_engine_starts_without_a_checked_block() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let path = TempPath::db("live_new_engine_checked");
+    let db = open_db(&path);
+    let engine = start(&node, &db, timing());
+    assert_eq!(live(&engine).checked_tip, Some(140));
+    assert!(engine.stop(Duration::from_secs(5)));
+
+    node.drop_after(HEADERS, 1);
+    let engine = start(
+        &node,
+        &db,
+        Timing {
+            backoff_min: Duration::from_secs(30),
+            backoff_max: Duration::from_secs(30),
+            ..timing()
+        },
+    );
+    let view = engine.wait_for("offline in the new engine", |v| v.phase == "offline");
+    assert_eq!(view.tip, Some(140), "{view:?}");
+    assert_eq!(view.checked_tip, None, "{view:?}");
+    assert_eq!(stored(&db).len(), 5, "the stored history is still there");
     assert!(engine.stop(Duration::from_secs(5)));
 }
 

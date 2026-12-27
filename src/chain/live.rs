@@ -59,8 +59,9 @@
 //!   [`LiveView`] on a `tokio::sync::watch` channel ([`Engine::subscribe`]) — the source of the
 //!   page's Server-Sent Events. A watch keeps only the **latest** value: a slow reader skips
 //!   intermediate states instead of queueing them. `store_version` moves only when the store
-//!   changed, `progress` counts the catch-up, `last_contact` dates the last message from the
-//!   node. Stop closes the channel, so a reader learns the engine is gone.
+//!   changed, `checked_tip` is the block the store was last completely checked up to, `progress`
+//!   counts the catch-up, `last_contact` dates the last message from the node. Stop closes the
+//!   channel, so a reader learns the engine is gone.
 //! - **Only a config that passes D29** reaches the engine (`wallet/config.rs`'s header says why);
 //!   [`Worker::run`] checks again before connecting — a breach panics, so `Failed`, nothing sent.
 //!
@@ -273,6 +274,8 @@ impl Pending {
 pub struct LiveState {
     phase: Phase,
     tip: Option<u32>,
+    /// The block up to which the store was last completely checked (see [`LiveView::checked_tip`]).
+    checked_tip: Option<u32>,
     /// The pending overlay (amounts, pending coins, coins being spent).
     pending: Pending,
     /// The pending transactions (D31), by txid.
@@ -304,6 +307,7 @@ impl LiveState {
         LiveState {
             phase: Phase::Connecting,
             tip: None,
+            checked_tip: None,
             pending: Pending::default(),
             pending_txs: Vec::new(),
             pending_version: version,
@@ -363,6 +367,15 @@ impl LiveState {
             if let Phase::Live { tip: shown } = &mut self.phase {
                 *shown = tip;
             }
+            self.bump();
+        }
+    }
+
+    /// Record the block up to which the store was last completely checked; `None` clears it
+    /// when a rescan from scratch begins. A change bumps the version (and so publishes).
+    fn set_checked_tip(&mut self, tip: Option<u32>) {
+        if self.checked_tip != tip {
+            self.checked_tip = tip;
             self.bump();
         }
     }
@@ -505,6 +518,7 @@ impl LiveState {
         LiveView {
             phase: self.phase.name(),
             tip: self.tip,
+            checked_tip: self.checked_tip,
             version: self.version,
             store_version: self.store_version,
             pending_version: self.pending_version,
@@ -543,8 +557,15 @@ impl LiveState {
 pub struct LiveView {
     /// `connecting` · `catching_up` · `live` · `offline` · `failed` · `too_many_addresses`.
     pub phase: &'static str,
-    /// Chain tip height, once known (kept while Offline: "as of block N").
+    /// Chain tip height, once known (kept while Offline: the pill's "last seen block N",
+    /// confirmations and the overlay).
     pub tip: Option<u32>,
+    /// The block up to which the store was last completely checked: the tip a catch-up compared
+    /// every address against when it ended well; while Live, a new block's tip once
+    /// `Worker::refresh` has stored every changed address announced with it (or none changed);
+    /// cleared when a rescan from scratch begins; kept while Offline. `None` after an unlock or a
+    /// restart, until a check completes. The total's age names this block, never `tip`.
+    pub checked_tip: Option<u32>,
     /// Grows on every change.
     pub version: u64,
     /// The `version` of the last store change: the stored history changed iff this moved.

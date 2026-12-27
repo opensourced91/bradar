@@ -95,10 +95,11 @@ doesn't see colours: ↙ received, ↗ sent, ⇄ to yourself or between your wal
 
 > [!NOTE]
 > **When the app can't reach your node**, everything stays visible. Under the total a line says
-> how fresh it is: *as of block N · last contact X ago* once your node has given a block since
-> the unlock, or *from the history stored here · not checked with your node yet* when it hasn't.
-> While it is reading your histories, the line says *still reading your history · this total can
-> still change*. The pending box says *Pending transactions unavailable while offline.*
+> how fresh it is: *as of block N · last contact X ago* once the app has completely checked your
+> addresses up to block N, or *from the history stored here · not fully checked with your node
+> yet* when it hasn't. While it is reading your histories, the line says *still reading your
+> history · this total can still change*. The pending box says *Pending transactions unavailable
+> while offline.*
 >
 > ![The Overview while offline: the pill reads "Offline — retrying in a few seconds", the total shows the on-chain amount with "Lightning not included: its balance isn't known" and the stored-history line, the chart is "On-chain balance over time", and the pending box says "Pending transactions unavailable while offline."](../images/overview-offline.png)
 

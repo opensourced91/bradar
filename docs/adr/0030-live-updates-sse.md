@@ -80,3 +80,14 @@ new rows would move the reader's place. The pending overlay shows pending coins 
 spent from the same batched calls, bounded at 10 000 outputs. Refresh and Sync are gone (404), and
 Rescan runs from Settings → Maintenance with a 202/409 contract. The test path needs a DOM
 stand-in, but no browser.
+
+## Amendments
+
+**2026-12-27 — the total names only a block the app checked up to.** `LiveView` gains
+`checked_tip`: the block up to which the store was last completely checked. It is set when a
+catch-up ends well, moves while Live once a new block's changes are stored (`Worker::refresh` has
+stored every changed address of the batch that carried the new tip, or none changed), is cleared
+when a rescan from scratch begins, and is kept while Offline; an unlock or a restart starts
+without one. The total's age (`asOfText`) names `checked_tip`, never the node's `tip`, and says
+*from the history stored here · not fully checked with your node yet* when there is none; the
+pill, confirmations and the overlay still use `tip`.

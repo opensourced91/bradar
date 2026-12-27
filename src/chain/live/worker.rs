@@ -222,6 +222,9 @@ impl Worker {
                 limited = false;
                 rescan = true;
                 self.refetch = true;
+                // The history is being fetched again from scratch: no block is completely
+                // checked until this rescan's catch-up ends well (or another check does).
+                self.update(|s| s.set_checked_tip(None));
             }
             self.update(|s| s.set_phase(Phase::CatchingUp));
             let mut watch = self.catch_up(client, limited)?;
@@ -239,7 +242,10 @@ impl Worker {
             }
             self.reply_rescans(Ok(()));
             let tip = watch.tip;
-            self.update(|s| s.set_phase(Phase::Live { tip }));
+            self.update(|s| {
+                s.set_checked_tip(Some(tip));
+                s.set_phase(Phase::Live { tip });
+            });
             self.live_loop(client, &mut watch)?;
             limited = true;
         }
@@ -299,11 +305,22 @@ impl Worker {
                 .into_iter()
                 .filter(|(sh, _)| watch.by_scripthash.contains_key(sh))
                 .collect();
-            if !targets.is_empty() {
+            let changed = !targets.is_empty();
+            if changed {
                 let processed = self.refresh(client, watch, targets, true, false)?;
                 if processed > 0 {
                     eprintln!("live: {processed} address(es) changed");
                 }
+            }
+            // A new block's changes are in the store now: `refresh` stored every changed address
+            // announced with it (or none changed). A drop before this keeps the previous block;
+            // a rescan asked meanwhile clears the checked block itself.
+            if let Some(tip) = batch.tip
+                && !self.rescan_requested
+            {
+                self.update(|s| s.set_checked_tip(Some(tip)));
+            }
+            if changed {
                 let mut budget = self.timing.pending_budget.fresh();
                 self.update_pending(client, watch, &mut budget)?;
             }
