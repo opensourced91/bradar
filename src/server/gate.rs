@@ -276,7 +276,7 @@ pub(super) fn cookie_matches(state: &AppState, creds: &Creds) -> bool {
 }
 
 /// Every session route sits behind this layer (D44): a request without this session's cookie
-/// AND page key is answered 401 here — before its handler runs, so before a large body (a 10 MB
+/// AND page key is answered 401 here — before its handler runs, so before a large body (a 64 MB
 /// import, a config) is read into memory. The handlers check again when they take the session,
 /// since it may have ended in between.
 ///

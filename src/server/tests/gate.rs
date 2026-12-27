@@ -239,7 +239,7 @@ async fn the_event_stream_takes_the_key_from_its_query() {
     lock_session(&state).await;
 }
 
-// D44: a session-less request is refused before its body is read — a 10 MB import
+// D44: a session-less request is refused before its body is read — a 64 MB import
 // without a session gets its 401 at once: only the head is sent here, so a server that
 // read the body first would wait for it.
 #[tokio::test]

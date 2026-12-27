@@ -6,7 +6,9 @@
 //! layer caps the bytes at [`MAX_IMPORT_BYTES`]), valid UTF-8, every non-blank line a JSON
 //! object whose `type` and `ref` are strings and whose `label`/`origin` are strings and
 //! `spendable` a boolean when present — anything else rejects the whole file, with the line
-//! number. Records of a type this app doesn't know, or whose `ref` isn't valid for its type,
+//! number. Fields other than those five are skipped without building their values, so an
+//! unknown field cannot expand a crafted line in memory. Records of a type this app doesn't
+//! know, or whose `ref` isn't valid for its type,
 //! are **ignored and counted**, as BIP329 asks. Every label goes through
 //! [`labels::sanitize`]; cut ones are counted. Lines for the same `(type, ref)` merge field by
 //! field in file order: a later value replaces an earlier one, and an omitted or empty field
@@ -20,15 +22,22 @@ use crate::labels::{self, LabelType};
 use bitcoin::bip32::DerivationPath;
 use miniscript::{Descriptor, DescriptorPublicKey};
 use serde::Serialize;
-use serde_json::Value;
+use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::collections::HashMap;
 use std::fmt;
 
-/// Largest import the server reads, in bytes (plain or `.age`).
-pub const MAX_IMPORT_BYTES: usize = 10 * 1024 * 1024;
+/// Largest import the server reads, in bytes (plain or `.age`). The whole file is read into
+/// memory before it can be checked. In a release build a 310,000-label wallet export (64,070,000
+/// bytes) previewed in 2.26 s plain (+118 MiB RSS) and 2.68 s encrypted as a 64,085,814-byte
+/// `.age` file (+178 MiB RSS), with a 0.78 s confirm; 64 MiB (67,108,864 bytes) leaves about 5%
+/// room over that measured file. The cap stays because the whole file is held in memory, and
+/// unknown fields are skipped without being built, so a crafted line does not multiply it.
+pub const MAX_IMPORT_BYTES: usize = 64 * 1024 * 1024;
 
-/// Most lines an import may have (blank ones included).
-pub const MAX_IMPORT_LINES: usize = 100_000;
+/// Most lines an import may have (blank ones included). The same 310,000-label export is
+/// 310,001 lines as parsed (the trailing newline leaves an empty last line); 500,000 lines
+/// leaves about 1.6× room over it and bounds parsing the whole file in memory.
+pub const MAX_IMPORT_LINES: usize = 500_000;
 
 /// Longest `origin` kept, in bytes: an abbreviated descriptor is short; anything longer is
 /// dropped (the label itself is still imported).
@@ -85,15 +94,201 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// An optional string field: absent or `null` → `None`; a string → it; anything else → error.
-fn opt_str<'a>(
-    obj: &'a serde_json::Map<String, Value>,
-    key: &str,
-) -> Result<Option<&'a str>, String> {
-    match obj.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s)),
-        Some(_) => Err(format!("\"{key}\" must be a string")),
+/// One of the string-or-null fields (`type`, `ref`, `label`, `origin`): a string, null, or
+/// some other JSON value that was skipped without being built (`Bad`).
+enum StrField {
+    Null,
+    Text(String),
+    Bad,
+}
+
+impl<'de> Deserialize<'de> for StrField {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = StrField;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string or null")
+            }
+            fn visit_unit<E>(self) -> Result<StrField, E> {
+                Ok(StrField::Null)
+            }
+            fn visit_none<E>(self) -> Result<StrField, E> {
+                Ok(StrField::Null)
+            }
+            fn visit_str<E>(self, v: &str) -> Result<StrField, E> {
+                Ok(StrField::Text(v.to_string()))
+            }
+            fn visit_string<E>(self, v: String) -> Result<StrField, E> {
+                Ok(StrField::Text(v))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<StrField, E> {
+                Ok(StrField::Bad)
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<StrField, E> {
+                Ok(StrField::Bad)
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<StrField, E> {
+                Ok(StrField::Bad)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<StrField, E> {
+                Ok(StrField::Bad)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<StrField, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(StrField::Bad)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<StrField, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(StrField::Bad)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// The `spendable` field: a boolean, null, or another JSON value that was skipped (`Bad`).
+enum BoolField {
+    Null,
+    Bool(bool),
+    Bad,
+}
+
+impl<'de> Deserialize<'de> for BoolField {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = BoolField;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a boolean or null")
+            }
+            fn visit_unit<E>(self) -> Result<BoolField, E> {
+                Ok(BoolField::Null)
+            }
+            fn visit_none<E>(self) -> Result<BoolField, E> {
+                Ok(BoolField::Null)
+            }
+            fn visit_bool<E>(self, b: bool) -> Result<BoolField, E> {
+                Ok(BoolField::Bool(b))
+            }
+            fn visit_str<E>(self, _: &str) -> Result<BoolField, E> {
+                Ok(BoolField::Bad)
+            }
+            fn visit_string<E>(self, _: String) -> Result<BoolField, E> {
+                Ok(BoolField::Bad)
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<BoolField, E> {
+                Ok(BoolField::Bad)
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<BoolField, E> {
+                Ok(BoolField::Bad)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<BoolField, E> {
+                Ok(BoolField::Bad)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<BoolField, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(BoolField::Bad)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<BoolField, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(BoolField::Bad)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// One parsed BIP329 line: the five fields we keep, plus whether it was a JSON object. Other
+/// fields are read as [`IgnoredAny`] and never built in memory.
+struct LineFields {
+    object: bool,
+    kind: StrField,
+    reference: StrField,
+    label: StrField,
+    origin: StrField,
+    spendable: BoolField,
+}
+
+impl Default for LineFields {
+    fn default() -> Self {
+        LineFields {
+            object: false,
+            kind: StrField::Null,
+            reference: StrField::Null,
+            label: StrField::Null,
+            origin: StrField::Null,
+            spendable: BoolField::Null,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for LineFields {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LineFields;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<LineFields, A::Error> {
+                let mut line = LineFields {
+                    object: true,
+                    ..LineFields::default()
+                };
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "type" => line.kind = map.next_value()?,
+                        "ref" => line.reference = map.next_value()?,
+                        "label" => line.label = map.next_value()?,
+                        "origin" => line.origin = map.next_value()?,
+                        "spendable" => line.spendable = map.next_value()?,
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(line)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<LineFields, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(LineFields::default())
+            }
+            fn visit_unit<E>(self) -> Result<LineFields, E> {
+                Ok(LineFields::default())
+            }
+            fn visit_none<E>(self) -> Result<LineFields, E> {
+                Ok(LineFields::default())
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<LineFields, E> {
+                Ok(LineFields::default())
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<LineFields, E> {
+                Ok(LineFields::default())
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<LineFields, E> {
+                Ok(LineFields::default())
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<LineFields, E> {
+                Ok(LineFields::default())
+            }
+            fn visit_str<E>(self, _: &str) -> Result<LineFields, E> {
+                Ok(LineFields::default())
+            }
+            fn visit_string<E>(self, _: String) -> Result<LineFields, E> {
+                Ok(LineFields::default())
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// One string-or-null field validated: `None` for null, the string as given, or the error text.
+fn string_field(field: StrField, key: &str) -> Result<Option<String>, String> {
+    match field {
+        StrField::Null => Ok(None),
+        StrField::Text(text) => Ok(Some(text)),
+        StrField::Bad => Err(format!("\"{key}\" must be a string")),
     }
 }
 
@@ -117,39 +312,39 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, ParseError> {
             continue;
         }
         let bad = |why: &str| ParseError(format!("line {number}: {why}"));
-        let value: Value = serde_json::from_str(line).map_err(|_| bad("not valid JSON"))?;
-        let Value::Object(obj) = value else {
+        let fields: LineFields = serde_json::from_str(line).map_err(|_| bad("not valid JSON"))?;
+        if !fields.object {
             return Err(bad("not a JSON object"));
-        };
-        let kind = opt_str(&obj, "type").map_err(|e| bad(&e))?;
-        let reference = opt_str(&obj, "ref").map_err(|e| bad(&e))?;
+        }
+        let kind = string_field(fields.kind, "type").map_err(|e| bad(&e))?;
+        let reference = string_field(fields.reference, "ref").map_err(|e| bad(&e))?;
         let (Some(kind), Some(reference)) = (kind, reference) else {
             return Err(bad("\"type\" and \"ref\" are required"));
         };
-        let label = opt_str(&obj, "label").map_err(|e| bad(&e))?;
-        let origin = opt_str(&obj, "origin").map_err(|e| bad(&e))?;
-        let spendable = match obj.get("spendable") {
-            None | Some(Value::Null) => None,
-            Some(Value::Bool(b)) => Some(*b),
-            Some(_) => return Err(bad("\"spendable\" must be true or false")),
+        let label = string_field(fields.label, "label").map_err(|e| bad(&e))?;
+        let origin = string_field(fields.origin, "origin").map_err(|e| bad(&e))?;
+        let spendable = match fields.spendable {
+            BoolField::Null => None,
+            BoolField::Bool(b) => Some(b),
+            BoolField::Bad => return Err(bad("\"spendable\" must be true or false")),
         };
-        let Some(kind) = LabelType::parse(kind) else {
+        let Some(kind) = LabelType::parse(&kind) else {
             parsed.ignored += 1; // BIP329: ignore types you don't know
             continue;
         };
-        let Ok(reference) = labels::normalize_ref(kind, reference) else {
+        let Ok(reference) = labels::normalize_ref(kind, &reference) else {
             parsed.ignored += 1;
             continue;
         };
-        let label = label.map(labels::sanitize).and_then(|s| {
-            if s.shortened {
+        let label = label.and_then(|s| {
+            let clean = labels::sanitize(&s);
+            if clean.shortened {
                 parsed.shortened += 1;
             }
-            (!s.text.is_empty()).then_some(s.text)
+            (!clean.text.is_empty()).then_some(clean.text)
         });
-        let origin = origin
-            .filter(|o| o.len() <= MAX_ORIGIN_LEN && o.bytes().all(|b| b.is_ascii_graphic()))
-            .map(str::to_string);
+        let origin =
+            origin.filter(|o| o.len() <= MAX_ORIGIN_LEN && o.bytes().all(|b| b.is_ascii_graphic()));
         let record = Record {
             kind,
             reference: reference.clone(),
@@ -210,10 +405,13 @@ pub struct ExportRecord<'a> {
     /// `tx`: signed sats entering the wallet(s); `input`/`output`: the coin's sats.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<i64>,
-    /// `addr`/`input`/`output`: `/chain/index` below the `origin`.
+    /// `addr`/`input`/`output`: the descriptor's own path steps and the address index, below
+    /// the `origin`; absent when a key has no wildcard or a multisig's keys take different
+    /// steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keypath: Option<String>,
-    /// `addr`: confirmed heights with activity on the address.
+    /// `addr`: settled heights (≥ 6 confirmations) with activity on the address; absent when
+    /// the tip is unknown (an empty list means "unused for confirmed transactions").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heights: Option<Vec<u32>>,
 }
@@ -339,6 +537,23 @@ fn script_type_only(full: &str) -> String {
     }
     out.extend(std::iter::repeat_n(')', depth));
     out
+}
+
+/// The derivation path steps every key of a single-path descriptor takes below its xkey,
+/// before the address index, with a leading `/` (`/1` for `…/1/*`; empty for `…/*`). `None`
+/// when a key has no wildcard, its keys take different steps, or a key is not an extended
+/// public key.
+pub fn child_path(single: &Descriptor<DescriptorPublicKey>) -> Option<String> {
+    let mut paths = single.iter_pk().map(|key| match key {
+        DescriptorPublicKey::XPub(k) if k.wildcard == miniscript::descriptor::Wildcard::None => {
+            None
+        }
+        DescriptorPublicKey::XPub(k) if k.derivation_path.is_empty() => Some(String::new()),
+        DescriptorPublicKey::XPub(k) => Some(format!("/{}", k.derivation_path)),
+        _ => None,
+    });
+    let first = paths.next()??;
+    paths.all(|p| p.as_ref() == Some(&first)).then_some(first)
 }
 
 /// The extended public keys in a descriptor, in their standard form — what an `xpub` record
