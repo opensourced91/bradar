@@ -211,7 +211,8 @@ a row (D30). A change that marks the list stale drops the cached details, and th
 opened from a link is read again in place: its old detail stays until the answer and on a failed
 read (while the engine isn't Live the pending list isn't served, so a 404 is one too); a live 404
 shows the page's not-found message, and a later change reads it again. The reread keeps the
-focus, the scroll position and an open label editor. The chart (`/api/history`) and Overview's
+focus, the scroll position and an open label editor — restoring its text, counter, Origin and an
+unsaved Source value only into the editor of the same label. The chart (`/api/history`) and Overview's
 recent rows are read one request at a time too, with one more after the answer when a change
 came meanwhile (D47). Every server string goes through `esc()` or `textContent`. No link to any external
 URL (D25). Pending txs (D31) are a **Pending** group on top of the Activity list, dated by

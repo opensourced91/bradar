@@ -724,6 +724,48 @@
         "…and keeps its focus and typed text");
       check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
         "…while the status is read again");
+      // A reread keeps the editor's counter, Source field and focus in line with the typed text.
+      await openPending();
+      const editBtn2 = tagsIn($("tx-focus").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "edit")[0];
+      $("tx-focus").click(targetFor(editBtn2)); await settle();
+      $("lbl-edit-input").value = "Bought #kyc";
+      $("lbl-edit-input").dispatch("input");
+      await settle();
+      $("lbl-edit-source").value = "exchange-a";
+      $("lbl-edit-source").dispatch("input");
+      $("lbl-edit-source").focus();
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(10)); await settle();
+      eq([$("lbl-edit-input").value, $("lbl-edit-count").textContent, $("lbl-edit-source-field").hidden, $("lbl-edit-source").value],
+        ["Bought #kyc", "11 / 255", false, "exchange-a"],
+        "a reread restores the editor's text, counter and Source field");
+      check(document.activeElement === $("lbl-edit-source"), "…and keeps focus in the Source field");
+      // Switching to another label's editor opens that label's own text.
+      const other = JSON.parse(JSON.stringify(fx("detail_sent")));
+      other.txid = "cd".repeat(32);
+      BT = boot({ hash: "#activity" }); await settle();
+      BT.onState(liveState); await settle();
+      routes.unshift([`/api/transactions/${other.txid}`, [200, other]]);
+      G.location.hash = `#activity?tx=${other.txid}`; fire("hashchange"); await settle();
+      const labelBtn = kind => tagsIn($("tx-focus").innerHTML,
+        (n, a) => n === "button" && a["data-label-act"] === "edit" && a["data-kind"] === kind)[0];
+      $("tx-focus").click(targetFor(labelBtn("tx"))); await settle();
+      $("lbl-edit-input").value = "Typed for the transaction";
+      $("tx-focus").click(targetFor(labelBtn("output"))); await settle();
+      check($("lbl-edit-input").value === "" && BT.S.edit?.kind === "output",
+        "another label's editor opens with its own text");
+      // A reread restores the scroll position when swapping the focus box resets it.
+      await openPending();
+      const box = $("tx-focus");
+      const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "innerHTML");
+      Object.defineProperty(box, "innerHTML", { configurable: true,
+        get() { return desc.get.call(this); },
+        set(v) { desc.set.call(this, v); G.scrollX = 0; G.scrollY = 0; } });
+      G.scrollX = 15; G.scrollY = 240;
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(11)); await settle();
+      check(G.scrollX === 15 && G.scrollY === 240, "a reread restores the scroll position");
+      G.scrollX = 0; G.scrollY = 0;
     }
 
     // ---- 11. Overview loads: the chart and recent list keep the newer answer ----

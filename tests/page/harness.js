@@ -183,6 +183,9 @@
   G.URL = { createObjectURL: b => { blobs.made.push(b); return `blob:test/${blobs.made.length}`; },
             revokeObjectURL: u => { blobs.revoked.add(u); } };
   G.window = G;
+  G.scrollX = 0;
+  G.scrollY = 0;
+  G.scrollTo = (x, y) => { G.scrollX = x; G.scrollY = y; };
   G.navigator = { clipboard: { writeText: async t => { clipboard.push(t); } } };
   G.history = { replaceState: (_s, _t, url) => { G.location.hash = url; } };
   const winListeners = {};

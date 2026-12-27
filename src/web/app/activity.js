@@ -652,19 +652,32 @@
     renderFocus();
     if (window.history?.replaceState) window.history.replaceState(null, "", activityHref(S.tx.source));
   }
+  // Which label editor the box holds (its kind and reference, carried by the Save button), or
+  // null. A re-render that switches to another label's editor must not carry its state over.
+  function editorKey(html) {
+    const save = /<button[^>]*\bdata-label-act="save"[^>]*>/.exec(html);
+    if (!save) return null;
+    const kind = /\bdata-kind="([^"]*)"/.exec(save[0]);
+    const ref = /\bdata-ref="([^"]*)"/.exec(save[0]);
+    return kind && ref ? `${kind[1]}:${ref[1]}` : null;
+  }
+  const EDITOR_FIELDS = ["lbl-edit-input", "lbl-edit-origin", "lbl-edit-source"];
   // A re-render of the focus box must not move the reader: keep the focused element inside it
   // (by id, or by its data attributes), an open label editor's unsaved fields and the scroll
   // position across the innerHTML swap.
   function focusPlace(box) {
     const active = document.activeElement;
     const old = box.innerHTML;
+    const editor = editorKey(old);
     const inBox = active && active !== box && (typeof box.contains === "function"
       ? box.contains(active) : !!active.id && old.includes(`id="${active.id}"`));
     const fields = {};
-    for (const id of ["lbl-edit-input", "lbl-edit-origin", "lbl-edit-source"]) {
-      if (!old.includes(`id="${id}"`)) continue;
-      const el = document.getElementById(id);
-      if (el) fields[id] = el.value;
+    if (editor) {
+      for (const id of EDITOR_FIELDS) {
+        if (!old.includes(`id="${id}"`)) continue;
+        const el = document.getElementById(id);
+        if (el) fields[id] = el.value;
+      }
     }
     let where = null;
     if (inBox) {
@@ -676,7 +689,7 @@
       }
     }
     return {
-      where, value: inBox ? active.value : undefined,
+      editor, where, value: inBox ? active.value : undefined,
       selection: inBox && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null,
       fields, scroll: typeof window.scrollY === "number" ? [window.scrollX, window.scrollY] : null,
     };
@@ -684,10 +697,22 @@
   function restorePlace(box, place) {
     if (!place) return;
     const has = id => box.innerHTML.includes(`id="${id}"`);
-    for (const [id, v] of Object.entries(place.fields)) {
-      if (!has(id)) continue;
-      const el = document.getElementById(id);
-      if (el) el.value = v;
+    const sameEditor = !!place.editor && editorKey(box.innerHTML) === place.editor;
+    if (sameEditor) {
+      const input = document.getElementById("lbl-edit-input");
+      if (input && place.fields["lbl-edit-input"] !== undefined) input.value = place.fields["lbl-edit-input"];
+      const origin = document.getElementById("lbl-edit-origin");
+      if (origin && place.fields["lbl-edit-origin"] !== undefined) origin.value = place.fields["lbl-edit-origin"];
+      if (input) {
+        const count = document.getElementById("lbl-edit-count");
+        if (count) count.textContent = `${charCount(input.value)} / ${MAX_LABEL}`;
+        syncSource(input.value, "lbl-edit");
+      }
+      const source = document.getElementById("lbl-edit-source");
+      if (source && place.fields["lbl-edit-source"] !== undefined) {
+        source.value = place.fields["lbl-edit-source"];
+        checkSourceInput(source, "lbl-edit");
+      }
     }
     let el = null;
     if (place.where?.id) {
@@ -697,7 +722,7 @@
     } else if (place.where?.tag && typeof box.getElementsByTagName === "function") {
       el = box.getElementsByTagName(place.where.tag)[0] || null;
     }
-    if (el) {
+    if (el && !(EDITOR_FIELDS.includes(place.where?.id) && !sameEditor)) {
       if (place.value !== undefined && el.value !== undefined) el.value = place.value;
       el.focus?.({ preventScroll: true });
       if (place.selection && typeof el.setSelectionRange === "function") {
