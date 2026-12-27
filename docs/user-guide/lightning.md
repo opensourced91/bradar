@@ -34,7 +34,8 @@ one, see [Connect your Lightning node](settings.md#connect-your-lightning-node).
   in flight are listed under it when there are any. *In flight* splits the money in HTLCs into
   **out** (what you are sending) and **in** (what is arriving). Under it, *Payments and invoices →
   Activity* leads to your payments and invoices in Activity; while the app copies your history
-  the first time, it says how far it is.
+  the first time, it says how far it is. If a payments or invoices list can't be read or stored,
+  or the credential doesn't allow it, its reason is shown under that line.
 - **Channels** — one row per open channel: the peer's name (or its shortened key), *private*
   or *inactive* when so, the capacity, and a bar of your side (orange) against theirs. Inactive
   channels come first, then the largest; beyond five, **Show N more channels** lists the rest.
@@ -61,7 +62,8 @@ sats switch says — Lightning works in sats (and fractions of a sat). Only
 > A macaroon (LND) or rune (Core Lightning) may allow fewer than all the reads (see
 > [Connect your Lightning node](settings.md#connect-your-lightning-node)): a section whose read
 > isn't allowed says *Your macaroon doesn't allow …, so this isn't shown.* or *Your rune doesn't
-> allow …, so this isn't shown.*
+> allow …, so this isn't shown.* The payments and invoices lists give their own reasons under
+> *Payments and invoices → Activity*.
 
 ### What Core Lightning doesn't provide, and why
 
@@ -93,7 +95,11 @@ states the limit plainly and does not guess:
 
 What your node sent and received is listed in [Activity](everyday-use.md#activity), with your on-chain
 transactions — **Lightning** in the filter shows them alone. The Lightning tab's Balance links
-there (*Payments and invoices → Activity*).
+there (*Payments and invoices → Activity*). If a payments or invoices list couldn't be read or
+stored, Activity says *Your Lightning rows may be incomplete — the Lightning tab says why.* and
+links to the reason on the Lightning tab. When the credential doesn't allow a list's read,
+Activity's own warning names the missing call and shows how to make a new macaroon or rune; the
+Lightning tab gives the reason too.
 
 ![Activity with Lightning chosen in All · On-chain · Lightning: Pending, an invoice "Invoice 43 — design work" waiting to be paid, with when it expires; "1 failed Lightning payment · hide"; then November 2026: a payment sent, In flight; a keysend payment received; a payment to yourself with its memo and its fee in sats; payments sent to a shortened node key and to peer-alpha, each with its fee; a received invoice "Coffee beans — November"; a failed payment, muted and unsigned — every amount in BTC, a fraction of a sat as one more group (−0.00 120 500 250 BTC)](../images/activity-lightning.png)
 
@@ -154,7 +160,8 @@ Lightning tab says older ones aren't shown.
 (without `ListPayments` and `ListInvoices`) keeps working for the channels and balances; Activity
 then says *Your macaroon doesn't allow ListPayments and ListInvoices* and shows the bake command.
 With Core Lightning, a rune without `listsendpays`, `listinvoices` or `decode` works the same way,
-and Activity names the missing methods and shows the `lightning-cli createrune` command. To see
+and Activity names the missing methods and shows the `lightning-cli createrune` command. The
+Lightning tab's Balance gives the reason too, under *Payments and invoices → Activity*. To see
 your payments, give the app a credential with all the reads — LND's eight-call macaroon or Core
 Lightning's seven-method rune ([Connect your Lightning node](settings.md#connect-your-lightning-node))
 — then in Settings → Node (Lightning → **Change**) add it and **Save Lightning node**, confirming

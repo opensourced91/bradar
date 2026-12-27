@@ -121,7 +121,7 @@
   function lnPaymentsLineHTML(v) {
     const h = v && v.history;
     const waiting = v && !h && v.node && (v.state === "connected" || v.state === "syncing") &&
-      !UNAVAILABLE(v, "payments") && !UNAVAILABLE(v, "invoices");
+      !lnHistoryStopped(v);
     const progress = h && h.loading
       ? `<p class="stat-line pending" role="status">Loading your history from your node… ${fmtNum(h.payments)} payment${h.payments === 1 ? "" : "s"} and ${fmtNum(h.invoices)} invoice${h.invoices === 1 ? "" : "s"} so far</p>`
       : waiting
@@ -130,12 +130,19 @@
       ? `<p class="hint">Only your newest 100,000 payments and 100,000 invoices are kept here; older ones aren't shown.</p>` : "";
     const inexact = h && h.payments_inexact
       ? `<p class="hint">In this history, some payments have no exact amount and aren't listed.</p>` : "";
-    return `<p class="ln-pay-link"><a class="link" href="#activity?source=lightning">Payments and invoices → Activity</a></p>${progress}${inexact}${capped}`;
+    const stopped = LN_HISTORY_LISTS.map(k => unavailableHTML(v, k)).join("");
+    return `<p class="ln-pay-link"><a class="link" href="#activity?source=lightning">Payments and invoices → Activity</a></p>${stopped}${progress}${inexact}${capped}`;
   }
   // What changes the feed's Lightning rows: the counts, the skipped-amount note and the newest
   // movement (pure).
   const lnPaySig = v => v && v.history ? `${v.history.payments}:${v.history.invoices}:${v.history.payments_inexact ? 1 : 0}:${(v.latest || [])[0]?.cursor ?? ""}:${(v.latest || []).map(r => r.status).join(",")}` : "";
-  const UNAVAILABLE = (v, feature) => (v.unavailable || []).find(u => u.feature === feature);
+  const LN_HISTORY_LISTS = ["payments", "invoices"];
+  const UNAVAILABLE = (v, feature) => ((v && v.unavailable) || []).find(u => u.feature === feature);
+  // Every unavailable history reason in the view: one per list a missing call or node error
+  // stopped, and another if storing that round failed.
+  const lnStoppedCount = v => ((v && v.unavailable) || [])
+    .filter(u => LN_HISTORY_LISTS.includes(u.feature)).length;
+  const lnHistoryStopped = v => lnStoppedCount(v) > 0;
   const unavailableHTML = (v, feature) => {
     const u = UNAVAILABLE(v, feature);
     return u ? `<p class="msg">${esc(u.reason)}</p>` : "";

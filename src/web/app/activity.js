@@ -528,6 +528,11 @@
     } else {
       let html = "";
       if (lnShown && tx.lnMissing.length) html += lnMissingHTML(tx.lnMissing);
+      // Each missing call Activity already explains accounts for one unavailable reason; any
+      // other stopped list gets the one line, without copying its reason.
+      if (lnShown && lnStoppedCount(S.ln.view) > tx.lnMissing.length) {
+        html += `<p class="note">Your Lightning rows may be incomplete — <a class="link" href="#lightning">the Lightning tab says why</a>.</p>`;
+      }
       if (lnShown && S.ln.view?.history?.payments_inexact) {
         html += `<p class="note">In this history, some payments have no exact amount and aren't listed.</p>`;
       }
