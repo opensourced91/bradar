@@ -636,13 +636,20 @@ snapshot: each extra round adds 8 requests (3 of them `listpeerchannels`, whose 
 the channel count) and the 2 s catch-up pause; measured on the fake until the first sync ends,
 600 invoices went from 610 to 637 requests (+4.4%, 1 → 3 rounds, `listpeerchannels` 3 → 9) and
 2,500 from 2,522 to 2,639 (+4.6%, 2 → 11 rounds, `listpeerchannels` 6 → 33), with `listinvoices`
-2 → 13 and 6 → 51. In steady state stored invoices are not decoded: a round visits at most
-`REREAD_PAGES` = 5 pages of ≤ 50 entries (250 entries; ordinarily 0.3–7 KB each for BOLT11), one
-page a minute for ≤ 50 open invoices (1,440 requests a day), two pages a minute for 100 open
-(2,880 a day), and with more than 250 open invoices each is checked about every `ceil(N/250)`
-minutes (1,000 open: 5 pages a minute, at most 7,200 requests a day while rotating, every 4
-minutes instead of every minute), so a paid invoice shows that much later. The page-size change
-adds no node request type and no schema change.
+2 → 13 and 6 → 51. In steady state stored invoices are not decoded: each round reads one newer
+page and at most `REREAD_PAGES` = 5 reread pages of ≤ 50 entries (each entry carries its invoice
+string, ordinarily 0.3–7 KB for BOLT11, bounded by `MAX_INVOICE_TEXT_BYTES` = 64 KiB; over 2 MiB
+halves to `PAGE_MIN` = 25). A reread page covers 50 consecutive entries from the lowest open
+invoice, paid and expired entries included. With `P` = the number of 50-entry pages needed to
+reach every open invoice (`ceil(N/50)` for adjacent open invoices, up to `N` when each open
+invoice is over 50 entries after the next), each open invoice is checked every `floor(P/5) + 1`
+minutes (the `+ 1` resets the rotation): 10 open invoices scattered every 210 entries in 2,100
+need `P` = 10 and 3 minutes; 105 open every 20th entry need `P` = 35 and 8 minutes (with
+500-entry pages, `P` = 5 and 2 minutes); 1,000 adjacent open need `P` = 20 and 5 minutes, so a
+paid invoice can show later. In steady state a round reads one newer page plus the reread pages
+it uses: no open invoices 1 a minute (1,440 a day), one reread page 2 a minute (2,880 a day),
+100 adjacent open (`P` = 2) 3 a minute (4,320 a day), at most 6 a minute (8,640 a day) while all
+five reread pages rotate. The page-size change adds no node request type and no schema change.
 
 **2026-12-26 — Core Lightning payment-head lookups use the hash index.**
 Choice 5's `store::cln_head` query orders by `+idx` instead of `idx`: the unary plus stops SQLite

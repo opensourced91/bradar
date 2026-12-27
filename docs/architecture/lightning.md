@@ -457,17 +457,26 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
   after another node's rows are purged), filled on first decode, and bounded by
   `MAX_INVOICE_CACHE` = 100,000 entries (a few MB, dropped with the task); when full, the lowest
   created index is dropped first, matching the store's eviction of the oldest invoices. A
-  steady-state reread of stored invoices issues no `decode` requests and visits at most
-  `REREAD_PAGES` = 5 pages, i.e. 250 entries, a round (each entry carries its invoice string,
-  ordinarily 0.3–7 KB for BOLT11):
-  - The trigger holds when at least one open invoice exists. With at most 50 open invoices, one
-    `listinvoices` page of ≤ 50 entries covers them each round: one request a minute (1,440 a
-    day, unchanged); with 100 open invoices it is two pages a minute (2,880 a day, each about
-    half the size).
-  - With more than 250 open invoices, a round checks only 250 entries, so each open invoice is
-    checked about once every `ceil(N/250)` minutes (1,000 open: 5 pages a minute, at most 7,200
-    requests a day while the rotation is active, and each checked every 4 minutes instead of
-    every minute), and a paid invoice shows that much later.
+  steady-state reread of stored invoices issues no `decode` requests. Each round reads one
+  `listinvoices` page for newer entries, and the unfinished reread reads at most
+  `REREAD_PAGES` = 5 pages of ≤ 50 entries. A reread page starts at the lowest open invoice and
+  covers the next 50 consecutive entries, paid and expired ones included; each entry carries
+  its invoice string (ordinarily 0.3–7 KB for BOLT11, bounded by `MAX_INVOICE_TEXT_BYTES` =
+  64 KiB, and a page over 2 MiB is halved to `PAGE_MIN` = 25). Let `P` be the number of
+  50-entry pages needed to reach every open invoice: `ceil(N/50)` for `N` adjacent open
+  invoices, and up to `N` when each open invoice is more than 50 entries after the next. Each
+  open invoice is checked every `floor(P/5) + 1` rounds (minutes): the `+ 1` is the round that
+  finds nothing after its last position and resets the rotation. So 10 open invoices scattered
+  every 210 entries in a 2,100-entry history need `P` = 10 pages and are each checked every 3
+  minutes; 105 open invoices every 20th entry need `P` = 35 and are checked every 8 minutes
+  (with the old 500-entry pages, `P` = 5 and every 2 minutes); 1,000 adjacent open invoices
+  need `P` = 20 and are checked every 5 minutes. The trigger holds when at least one open
+  invoice exists. In steady state a round reads one newer page plus the reread pages it uses:
+  with no open invoices, one request a minute (1,440 requests a day); with one reread page, two
+  a minute (2,880 a day); with 100 adjacent open invoices (`P` = 2), three a minute (4,320 a
+  day); while a rotation uses all five reread pages, at most six a minute (8,640 a day). A paid
+  invoice can therefore show a few minutes later on a history with scattered or many open
+  invoices.
   The first catch-up decodes each invoice it reads once (≤ 5 pages of 50 = 250 new invoices a
   round, at the 2 s catch-up pace; one per new invoice, plus at most one reread page reaching
   past the last new one); a new task decodes only invoices that are not stored yet. Each extra
