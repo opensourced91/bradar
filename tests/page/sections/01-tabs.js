@@ -774,6 +774,16 @@
       $("tx-focus").click(targetFor(labelBtn("output"))); await settle();
       check($("lbl-edit-input").value === "" && BT.S.edit?.kind === "output",
         "another label's editor opens with its own text");
+      // Keyboard focus on a later note's Why? stays on that note across a reread.
+      await openPending();
+      const noteBox = $("tx-focus");
+      const s1 = document.createElement("summary"), s2 = document.createElement("summary");
+      s2.focus();
+      noteBox.contains = () => true;
+      noteBox.getElementsByTagName = tag => tag === "SUMMARY" ? [s1, s2] : [];
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(12)); await settle();
+      check(document.activeElement === s2, "a reread keeps focus on the same note's Why?");
       // A reread restores the scroll position when swapping the focus box resets it.
       await openPending();
       const box = $("tx-focus");
@@ -847,6 +857,36 @@
       G.location.hash = "#activity"; fire("hashchange"); await settle();
       BT.renderAll(); await settle();
       check(row() && !row().includes("Loading"), "off tab: an open list row keeps its detail when the list can't be loaded");
+    }
+
+    // ---- the portfolio answers while the opened transaction is being read again ----
+    for (const [name, reply] of [["the answer comes", () => [200, fx("detail_pending")]], ["the read fails", () => [500, "database is locked"]]]) {
+      const pid = fx("detail_pending").txid, held = [];
+      const row = () => $("tx-list").innerHTML.split(`id="txd-${pid}"`)[1]?.slice(0, 80) ?? "";
+      BT = boot({ hash: `#activity?tx=${pid}` }); await settle(); BT.onState(liveState); await settle();
+      const b = tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-tx"] === pid)[0];
+      $("tx-list").click(targetFor(b)); await settle();
+      BT.renderAll(); await settle();
+      check(row() && !row().includes("Loading"), `${name}: the open list row starts with its detail`);
+      routes.unshift([`/api/transactions/${pid}`, () => new Promise(ok => held.push(ok))]);
+      BT.onState({ ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 }); await settle();
+      check(row() && !row().includes("Loading"), `${name}: a redraw during the read keeps the open list row's detail`);
+      if (held[0]) { held[0](reply()); await settle(); }
+      check(row() && !row().includes("Loading"), `${name}: the open list row isn't left on Loading`);
+    }
+
+    // ---- the opened transaction's read fails after the list has loaded: its closed row reads afresh ----
+    {
+      const pid = fx("detail_pending").txid, url = `/api/transactions/${pid}`, held = [];
+      BT = boot({ hash: `#activity?tx=${pid}` }); await settle(); BT.onState(liveState); await settle();
+      routes.unshift([url, () => new Promise(ok => held.push(ok))]);
+      BT.onState({ ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 }); await settle();
+      if (held[0]) { held[0]([500, "database is locked"]); await settle(); }
+      routes.unshift([url, [200, fx("detail_pending")]]);
+      const gets = () => fetchLog.filter(f => f.url === url).length, before = gets();
+      const b = tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-tx"] === pid)[0];
+      $("tx-list").click(targetFor(b)); await settle();
+      check(gets() === before + 1, "a row opened after a failed reread asks for its detail");
     }
 
     // ---- 11. Overview loads: the chart and recent list keep the newer answer ----

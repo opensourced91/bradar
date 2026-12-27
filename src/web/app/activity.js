@@ -622,16 +622,18 @@
     const cur = S.tx.focus;
     if (!cur) return;
     const txid = cur.txid;
+    const old = S.tx.details.get(txid);
     S.tx.details.delete(txid);
+    const read = fetchDetail(txid);
+    // An expanded list row keeps its detail until the new one replaces it; a closed row
+    // doesn't get the old one back.
+    if (old && S.tx.open.has(txid)) S.tx.details.set(txid, old);
     try {
-      const detail = await fetchDetail(txid);
+      const detail = await read;
       if (S.tx.focus !== cur) return;
       S.tx.focus = { txid, detail, error: null };
       renderFocus();
     } catch (e) {
-      // A failed read keeps the old detail for an expanded list row too, until a newer one
-      // replaces it (a list load clears the cache once it has its answer).
-      if (cur.detail && !S.tx.details.has(txid)) S.tx.details.set(txid, cur.detail);
       if (S.tx.focus !== cur) return;
       const gone = e.status === 404 && liveNow();
       if (gone || !cur.detail) {
@@ -691,7 +693,12 @@
       else {
         const attrs = Array.from(active.attributes || []).filter(a => a.name.startsWith("data-"))
           .map(a => `[${a.name}="${String(a.value).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"]`);
-        where = attrs.length ? { selector: attrs.join("") } : active.tagName ? { tag: active.tagName } : null;
+        if (attrs.length) where = { selector: attrs.join("") };
+        else if (active.tagName) {
+          const sameTag = typeof box.getElementsByTagName === "function"
+            ? Array.from(box.getElementsByTagName(active.tagName)) : [];
+          where = { tag: active.tagName, index: sameTag.indexOf(active) };
+        }
       }
     }
     return {
@@ -726,8 +733,8 @@
       if (has(place.where.id)) el = document.getElementById(place.where.id);
     } else if (place.where?.selector && typeof box.querySelector === "function") {
       try { el = box.querySelector(place.where.selector); } catch (_) { el = null; }
-    } else if (place.where?.tag && typeof box.getElementsByTagName === "function") {
-      el = box.getElementsByTagName(place.where.tag)[0] || null;
+    } else if (place.where?.tag && place.where.index >= 0 && typeof box.getElementsByTagName === "function") {
+      el = box.getElementsByTagName(place.where.tag)[place.where.index] || null;
     }
     if (el && !(EDITOR_FIELDS.includes(place.where?.id) && !sameEditor)) {
       if (place.value !== undefined && el.value !== undefined) el.value = place.value;
