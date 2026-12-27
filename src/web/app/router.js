@@ -178,7 +178,8 @@
       showError("load-error", "");
       renderWalletFilters();
       if (S.recv.wallet && !S.p.wallets.some(w => w.id === S.recv.wallet)) {
-        S.recv = { wallet: null, data: null, error: "", gen: S.recv.gen + 1, editing: false };
+        S.recv = { wallet: null, data: null, error: "", gen: S.recv.gen + 1, editing: false,
+                   checked: false, paid: false, pendingCheck: false };
       }
       // The coins' privacy follows the portfolio: fetched again now on Coins or Privacy (whose
       // load then renders them, once), else when one of them is shown.

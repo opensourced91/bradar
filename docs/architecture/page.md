@@ -45,7 +45,17 @@ The page asks `GET /api/receive` every time Receive is opened, starting from the
 address reached with **Next address** stays there while unused, and one paid meanwhile gives the
 next unused address. A reload on `#receive` asks once the portfolio has arrived, and a failed
 request is tried again on the next visit. Pressing the wallet's button for the wallet shown asks
-for its first unused address; a label editor being typed is not interrupted.
+for its first unused address.
+
+An address is marked checked only after the server answers while the app is Live; until then,
+and during a disconnection, Receive shows a warning that the address may already have been used.
+When Live arrives from another phase, the page asks again from the shown index and replaces the
+address if the server now returns a later one. While already Live, a change to the store or
+pending transactions asks again from the shown index: a later index means the shown address was
+paid, so the page keeps it and shows a notice to take a new one for the next payment instead of
+changing it under the user. A label editor being typed defers any check until it closes. A 409
+from `/api/receive` clears the shown address with the error so an old address never stays beside
+it.
 
 ### Settings (D32, D58)
 

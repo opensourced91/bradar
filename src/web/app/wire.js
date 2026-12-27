@@ -137,6 +137,10 @@
       S.recv.wallet = b.dataset.wallet;
       S.recv.data = null;
       S.recv.error = "";
+      S.recv.editing = false;
+      S.recv.checked = false;
+      S.recv.paid = false;
+      S.recv.pendingCheck = false;
       renderReceive();
       loadReceive();
     });
@@ -156,7 +160,7 @@
     $("recv-lbl-source").addEventListener("change", () => applySourceField($("recv-lbl-source"), "recv-lbl"));
     $("recv-lbl-origin").addEventListener("change", () =>
       applyOrigin($("recv-lbl-origin"), $("recv-lbl-input"), $("recv-lbl-count"), "recv-lbl-error"));
-    $("recv-lbl-cancel").addEventListener("click", () => { S.recv.editing = false; renderReceive(); });
+    $("recv-lbl-cancel").addEventListener("click", closeReceiveLabel);
     $("recv-lbl-input").addEventListener("keydown", e => { if (e.key === "Enter") saveReceiveLabel(); });
 
     for (const s of SECTIONS) {

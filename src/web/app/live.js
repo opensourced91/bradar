@@ -95,6 +95,7 @@
 
   function onState(v) {
     const prev = S.live.view;
+    const wasDown = S.live.down;
     const plan = S.live.reloadAll ? { portfolio: true, store: true, pendingTxs: true } : planReload(prev, v);
     S.live.reloadAll = false;
     S.live.view = v;
@@ -104,6 +105,11 @@
     if (plan.portfolio) loadPortfolio(!prev);
     // The pending notes say "offline" or "checking" by phase.
     else if (prev && prev.phase !== v.phase) refresh("overview", "activity");
+    // Ask Receive again when Live arrives (an unchecked address may be used), and after a live
+    // change that may have paid the address shown. After a disconnection it is unchecked again.
+    const liveNow = v.phase === "live";
+    const wasLive = prev?.phase === "live" && !wasDown;
+    if (liveNow && (!wasLive || plan.store || plan.pendingTxs)) recheckReceive(wasLive ? S.recv.checked : false);
     if (plan.store || plan.pendingTxs) {
       if (plan.store) S.stale.history = true;
       S.stale.recent = true;
@@ -139,7 +145,9 @@
   // itself; if it gave up (the reply wasn't a stream), start a new one.
   async function onStreamError(es) {
     S.live.down = true;
+    if (!S.recv.paid) S.recv.checked = false; // unchecked while the stream is broken
     renderPill();
+    if (shownView() === "receive") draw("receive");
     try {
       const r = await api("/api/live");
       if (r.status === 401) { es.close(); goHome(); return; }

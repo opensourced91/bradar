@@ -543,6 +543,14 @@ to the payer. Open it with the orange **Receive** button of the top bar.
   (*Receive address #N*). The page asks for the address again each time you open Receive and
   when you reload the page, so a payment that arrived meanwhile moves you to the next unused one.
   If the request fails, the error shows by the address; open Receive again to try once more.
+- Until the app has checked the address with your node — the status at the top says **Live** — a
+  warning reads *Not checked with your node: this address may already have been used.* Wait for
+  **Live** before giving the address out. The warning also shows while the connection is down.
+  When **Live** arrives while Receive is open, the page checks again by itself and replaces the
+  address if it has already been used.
+- If the shown address is paid while you are on Receive, it stays on screen with *This address
+  was just paid. Take a new one for the next payment.* Open Receive again, press **Next address**,
+  or press the wallet's button for the next unused address.
 - The address in **groups of four characters**, easy to read aloud and compare — on one line, or
   two balanced lines, never broken inside a group.
 - If the QR code can't be shown (the app didn't answer), its box says *The QR code couldn't be
@@ -555,10 +563,10 @@ to the payer. Open it with the orange **Receive** button of the top bar.
   wallet's button at the top to go back to that wallet's first unused address.
 - **Add label** opens an optional field — *Who is paying you?* — to label the address, e.g.
   *Salary — November*, with the same counter, **Save label**, **Cancel** and **Remove label** as
-  every label editor. It sits behind a button because the payer may see this screen; a saved
-  label isn't shown here either (the button just says **Edit label**, and **Remove label**
-  appears only once there is a label). The payment that arrives then shows that label in
-  Activity.
+  every label editor. A label you are typing is not interrupted by a live check or payment. It
+  sits behind a button because the payer may see this screen; a saved label isn't shown here
+  either (the button just says **Edit label**, and **Remove label** appears only once there is a
+  label). The payment that arrives then shows that label in Activity.
 
 > [!TIP]
 > **Use a fresh address for every payment.** Reusing one links your payments together for

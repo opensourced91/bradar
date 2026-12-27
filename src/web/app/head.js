@@ -121,7 +121,10 @@
       open: new Set(),     // the steps (arena indexes) whose details are open
       zoom: null,          // the tree's zoom (0.3…1); null = not set yet: a tree wider than the area opens fitted
     },
-    recv: { wallet: null, data: null, error: "", gen: 0, editing: false },
+    // Receive: the shown address answer, its error, generation (late answers dropped), an open
+    // label editor, whether the shown address was checked with a Live node, whether it was found
+    // paid while on screen (kept, with a notice), and a check deferred while a label is typed.
+    recv: { wallet: null, data: null, error: "", gen: 0, editing: false, checked: false, paid: false, pendingCheck: false },
     // The QR code on screen (D51): for the address `key` ("wallet/index"), an object URL of the
     // server's SVG, or `failed`. `gen` drops answers that come back after it moved on.
     qr: { gen: 0, key: null, url: null, failed: false },

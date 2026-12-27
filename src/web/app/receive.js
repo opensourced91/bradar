@@ -27,6 +27,10 @@
       $("recv-address").textContent = S.recv.error ? "" : (ws.length ? "Loading…" : "");
       $("recv-index").textContent = "";
     }
+    // Not checked with your node (never, or since the last disconnection): the history may be
+    // missing a payment, so the address may already have been used. A paid address keeps its notice.
+    $("recv-unchecked").hidden = !d || (livePhase() === "live" && S.recv.checked);
+    $("recv-paid").hidden = !d || !S.recv.paid;
     $("recv-copy").disabled = !d;
     $("recv-copy-uri").disabled = !d;
     $("recv-next").disabled = !d || d.index >= d.max_index;
@@ -109,6 +113,7 @@
     const d = S.recv.data;
     if (!d) return;
     S.recv.editing = true;
+    S.recv.gen += 1; // a receive answer on its way must not replace or close the editor
     $("recv-lbl-input").value = cleanLabel(d.label ?? "");
     $("recv-lbl-origin").value = originOf($("recv-lbl-input").value);
     countReceiveLabel();
@@ -128,12 +133,33 @@
     const saved = await postLabel("addr", d.address, text, "recv-lbl-error");
     if (saved === undefined) return;
     if (S.recv.data === d) d.label = saved;
+    closeReceiveLabel();
+  }
+  // Close the label editor; a live check deferred while it was open runs once typing stops.
+  function closeReceiveLabel() {
     S.recv.editing = false;
     renderReceive();
+    if (S.recv.pendingCheck) {
+      S.recv.pendingCheck = false;
+      recheckReceive();
+    }
   }
-  async function loadReceive(index) {
+  // Ask again from the address shown (Live arriving, a live change, a label editor closing).
+  // A label being typed is not interrupted. When the shown address was checked while Live, keep
+  // it if it has just been paid; from the unchecked state a fresh answer replaces it.
+  function recheckReceive(keepIfUsed = S.recv.checked) {
+    if (S.recv.editing) { S.recv.pendingCheck = true; return; }
+    if (shownView() !== "receive" || S.recv.paid) return;
+    loadReceive(shownReceive()?.index, keepIfUsed);
+  }
+  // `keepIfUsed`: the address on screen was checked while Live; if the server now has a later
+  // unused one, the shown address was just paid — keep it there and say so. Without it (a visit,
+  // Next address, the wallet button, Live arriving from unchecked) the fresh answer replaces it.
+  async function loadReceive(index, keepIfUsed = false) {
     const w = receiveWallet();
     if (!w) return;
+    const shown = shownReceive();
+    const askedLive = livePhase() === "live";
     S.recv.wallet = w.id;
     const gen = ++S.recv.gen;
     S.recv.error = "";
@@ -141,15 +167,35 @@
     try {
       const r = await api(`/api/receive?${q}`);
       if (r.status === 401) return goHome();
-      if (!r.ok) throw new Error((await r.text()) || `error ${r.status}`);
+      if (!r.ok) {
+        const err = new Error((await r.text()) || `error ${r.status}`);
+        err.status = r.status;
+        throw err;
+      }
       const d = await r.json();
       if (gen !== S.recv.gen) return;
+      if (keepIfUsed && shown && shown.wallet === d.wallet && d.index !== shown.index) {
+        S.recv.paid = true;
+        S.recv.checked = true;
+        S.recv.error = "";
+        renderReceive();
+        return;
+      }
       S.recv.data = d;
+      S.recv.error = "";
       S.recv.editing = false;
+      S.recv.paid = false;
+      S.recv.checked = askedLive && livePhase() === "live";
     } catch (e) {
       if (gen !== S.recv.gen) return;
       S.recv.error = e.message;
-      if (!known(index)) S.recv.data = null;
+      S.recv.checked = false;
+      // A 409 says no unused address is left there: never leave the old one on screen beside
+      // the error. Without an index the request was for the first unused one too.
+      if (e.status === 409 || !known(index)) {
+        S.recv.data = null;
+        S.recv.paid = false;
+      }
     }
     renderReceive();
   }

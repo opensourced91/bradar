@@ -529,7 +529,8 @@
     if (S.labels.preview) resetImport(); // a saved config drops a waiting labels import
     if (section === "wallets") resetLabelSources(); // a removed wallet's labels took their source names
     if (section === "lnacc") { S.ln.acc = { loading: false, data: null, error: "", ticked: new Set() }; renderAccounts(); }
-    S.recv = { wallet: S.recv.wallet, data: null, error: "", gen: S.recv.gen + 1, editing: false };
+    S.recv = { wallet: S.recv.wallet, data: null, error: "", gen: S.recv.gen + 1, editing: false,
+               checked: false, paid: false, pendingCheck: false };
     await loadConfig();
     await loadPortfolio();
     return "";
