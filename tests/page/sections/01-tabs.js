@@ -705,3 +705,53 @@
       check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
         "…while the status is read again");
     }
+
+    // ---- 11. Overview loads: the chart and recent list keep the newer answer ----
+    {
+      const stateN = n => ({ ...liveState, version: liveState.version + n, store_version: liveState.store_version + n });
+      // The chart: one /api/history request at a time, one more after it when a change came.
+      const hist0 = fx("history");
+      const histOld = JSON.parse(JSON.stringify(hist0));
+      const histNew = JSON.parse(JSON.stringify(hist0));
+      histNew[histNew.length - 1][1] = 60000;
+      const heldHist = [];
+      BT = boot({ hash: "#overview" }); await settle();
+      BT.onState(liveState); await settle();
+      routes.unshift(["/api/history", () => new Promise(ok => heldHist.push(ok))]);
+      BT.onState(stateN(1)); await settle();
+      BT.onState(stateN(2)); await settle();
+      check(heldHist.length === 1, "two chart changes while a load runs ask once, then once more after it");
+      if (heldHist.length === 1) {
+        heldHist[0]([200, histOld]); await settle();
+        check(heldHist.length === 2, "the one more chart request starts after the first answer");
+        heldHist[1]([200, histNew]); await settle();
+      } else if (heldHist.length > 1) {
+        heldHist[heldHist.length - 1]([200, histNew]); await settle();
+        heldHist[heldHist.length - 2]([200, histOld]); await settle();
+      }
+      check(JSON.stringify(BT.S.history) === JSON.stringify(histNew) && $("chart").innerHTML.includes(asBtc(60000)),
+        "the chart keeps the newer answer whichever order they arrive in");
+      // The recent list: the same rule for /api/transactions?limit=5.
+      const recent0 = JSON.parse(JSON.stringify(fx("tx_recent")));
+      const recentOld = JSON.parse(JSON.stringify(recent0));
+      const recentNew = JSON.parse(JSON.stringify(recent0));
+      recentOld.items[0].net = -31000;
+      recentNew.items[0].net = -41000;
+      const heldRecent = [];
+      BT = boot({ hash: "#overview" }); await settle();
+      BT.onState(liveState); await settle();
+      routes.unshift(["/api/transactions?limit=5", () => new Promise(ok => heldRecent.push(ok))]);
+      BT.onState(stateN(3)); await settle();
+      BT.onState(stateN(4)); await settle();
+      check(heldRecent.length === 1, "two recent-list changes while a load runs ask once, then once more after it");
+      if (heldRecent.length === 1) {
+        heldRecent[0]([200, recentOld]); await settle();
+        check(heldRecent.length === 2, "the one more recent request starts after the first answer");
+        heldRecent[1]([200, recentNew]); await settle();
+      } else if (heldRecent.length > 1) {
+        heldRecent[heldRecent.length - 1]([200, recentNew]); await settle();
+        heldRecent[heldRecent.length - 2]([200, recentOld]); await settle();
+      }
+      check(BT.S.recent.items[0].net === -41000 && $("recent").innerHTML.includes("−0.00 041 000"),
+        "the recent list keeps the newer answer whichever order they arrive in");
+    }

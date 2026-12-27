@@ -210,7 +210,9 @@ event stream says the store changed, `pending_version` moved, or the engine ente
 a row (D30). A change that marks the list stale drops the cached details, and the transaction
 opened from a link is read again in place: its old detail stays until the answer (and on a
 failed read), a 404 shows what opening a gone transaction shows today, and the reread keeps the
-focus, the scroll position and an open label editor. Every server string goes through `esc()` or `textContent`. No link to any external
+focus, the scroll position and an open label editor. The chart (`/api/history`) and Overview's
+recent rows are read one request at a time too, with one more after the answer when a change
+came meanwhile (D47). Every server string goes through `esc()` or `textContent`. No link to any external
 URL (D25). Pending txs (D31) are a **Pending** group on top of the Activity list, dated by
 `first_seen`, reusing the row and detail components, with a callout on Overview; when
 `pending_available` is false, the page looks at the engine's phase: Offline or Failed → the

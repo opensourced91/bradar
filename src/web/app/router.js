@@ -154,20 +154,21 @@
   // flight — the first state event at page load asks for "now", like the load the page sent as
   // it opened — so it takes that answer. Any other caller (a later change: a block, a pending
   // tx, a label save) marks the flight and gets one more request after it, so what it sees is
-  // never older than its change. Resolves once the portfolio it asked for is shown.
-  let portfolioFlight = null;
-  function loadPortfolio(share = false) {
-    if (portfolioFlight) {
-      if (!share) portfolioFlight.again = true;
-      return portfolioFlight.promise;
-    }
-    const flight = { again: false, promise: null };
-    flight.promise = fetchPortfolio().then(() => {
-      portfolioFlight = null;
-      return flight.again ? loadPortfolio() : undefined;
-    });
-    portfolioFlight = flight;
-    return flight.promise;
+  // never older than its change. Resolves once the data it asked for is shown.
+  function oneAtATime(fetchOnce) {
+    let flight = null;
+    return function load(share = false) {
+      if (flight) {
+        if (!share) flight.again = true;
+        return flight.promise;
+      }
+      const f = flight = { again: false, promise: null };
+      f.promise = fetchOnce().then(() => {
+        flight = null;
+        return f.again ? load() : undefined;
+      });
+      return f.promise;
+    };
   }
   async function fetchPortfolio() {
     try {
@@ -198,8 +199,9 @@
       if (!S.p) showError("load-error", `Couldn't read local history: ${e.message}`);
     }
   }
+  const loadPortfolio = oneAtATime(fetchPortfolio);
 
-  async function loadHistory() {
+  async function fetchHistory() {
     S.stale.history = false;
     try {
       const r = await api("/api/history");
@@ -214,10 +216,11 @@
       showError("chart-error", `Couldn't load history: ${e.message}`);
     }
   }
+  const loadHistory = oneAtATime(fetchHistory);
 
   // Overview: the last five transactions (pending first) and the pending callout.
   const RECENT = 5;
-  async function loadRecent() {
+  async function fetchRecent() {
     S.stale.recent = false;
     try {
       // The merged feed's first rows (D58): on-chain and Lightning.
@@ -234,4 +237,5 @@
         { className: "msg", textContent: `Couldn't load recent activity: ${e.message}` }));
     }
   }
+  const loadRecent = oneAtATime(fetchRecent);
 
