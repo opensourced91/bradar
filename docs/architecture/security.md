@@ -227,8 +227,8 @@ goes Offline and backs off.
 | `QR_MODULE_PX` | 8 | `wallet/receive.rs` | Intrinsic pixels per QR module (the page scales it). |
 | `MAX_LABEL_CHARS` / `MAX_QUERY_CHARS` | 255 / 255 | `labels/mod.rs` | Unicode scalar values per label and per search. |
 | `MAX_SOURCE_NAME_CHARS` | 32 | `labels/mod.rs` | The longest KYC source name in a `#kyc:<name>` tag (D67 §1), in ASCII characters: 1 to 32 letters, digits, `-` or `_`. Long enough for a source's name, short enough to stay a small word inside the 255-character label. |
-| `MAX_IMPORT_BYTES` | 64 MiB (64 × 1024 × 1024) | `labels/bip329.rs` | Import body and decrypted plaintext. A 53 MB file with 250,005 labels took 6.2 s to read and about 170 MB more memory while it ran; the whole file is read into memory before it can be checked, so the cap stays, with about 1.27× headroom over that measured case. |
-| `MAX_IMPORT_LINES` | 500 000 | `labels/bip329.rs` | Lines per import, blank ones included. The same 250,005-label file took 6.2 s to read; 500,000 lines leaves about 2× room over it. |
+| `MAX_IMPORT_BYTES` | 64 MiB (64 × 1024 × 1024) | `labels/bip329.rs` | Import body and decrypted plaintext. A release preview of a 310,000-label wallet export (64,070,000 bytes) took 2.26 s plain (+118 MiB RSS) and 2.68 s encrypted as a 64,085,814-byte `.age` file (+178 MiB RSS), with a 0.78 s confirm; the whole file is read into memory before it can be checked, so the 64 MiB cap (about 5% headroom over that file) stays. Unknown fields are skipped without being built, so a crafted line does not multiply the memory. |
+| `MAX_IMPORT_LINES` | 500 000 | `labels/bip329.rs` | Lines per import, blank ones included. The 310,000-label export is 310,001 lines as parsed, so 500,000 leaves about 1.6× room over it. |
 | `MAX_ORIGIN_LEN` | 512 bytes | `labels/bip329.rs` | A longer `origin` is dropped (the label is still imported). |
 | `SMALL_BODY_LIMIT` | 16 KiB | `server/routes/labels.rs` | The small label POSTs, `/api/wallet-id`, `/unlock`, `/passphrase`. |
 | `IMPORT_TTL` | 10 min | `server/routes/labels.rs` | A previewed import waits this long for its confirm. |

@@ -143,8 +143,38 @@ fn duplicate_lines_merge_field_by_field() {
     );
 }
 
+/// An unknown field is skipped while parsing, not built as a `Value`: nesting past
+/// serde_json's 128-level limit inside it is accepted, and the record still imports.
+#[test]
+fn unknown_fields_are_skipped_without_building_them() {
+    let depth = 300;
+    let line = format!(
+        "{{\"type\":\"tx\",\"ref\":\"{TXID}\",\"label\":\"Rent\",\"unknown\":{}{}}}\n",
+        "[".repeat(depth),
+        "]".repeat(depth)
+    );
+    let p = parse(line.as_bytes()).unwrap();
+    assert_eq!(p.records.len(), 1);
+    assert_eq!(p.records[0].label.as_deref(), Some("Rent"));
+}
+
+/// A repeated key in one JSON object still follows the last value, as `Value` did.
+#[test]
+fn repeated_keys_in_one_line_keep_the_last_value() {
+    let file = format!(
+        "{{\"type\":\"tx\",\"ref\":\"{TXID}\",\"label\":\"First\",\"label\":\"Second\"}}\n"
+    );
+    let p = parse(file.as_bytes()).unwrap();
+    assert_eq!(p.records[0].label.as_deref(), Some("Second"));
+    let bad = format!("{{\"type\":\"tx\",\"ref\":\"{TXID}\",\"label\":\"OK\",\"label\":5}}\n");
+    assert_eq!(
+        parse(bad.as_bytes()).unwrap_err().0,
+        "line 1: \"label\" must be a string"
+    );
+}
+
 // A single line filling the whole byte cap is parsed and shortened, never rejected for its
-// length; deeply nested JSON is an ordinary error, not a stack overflow.
+// length; a deeply nested top-level JSON value is an ordinary error, not a stack overflow.
 #[test]
 fn one_huge_line_at_the_byte_cap_is_shortened_and_deep_nesting_is_an_error() {
     let head = format!("{{\"type\":\"tx\",\"ref\":\"{TXID}\",\"label\":\"");
@@ -168,7 +198,7 @@ fn one_huge_line_at_the_byte_cap_is_shortened_and_deep_nesting_is_an_error() {
         nested.push(']');
     }
     let err = parse(nested.as_bytes()).unwrap_err();
-    assert!(err.0.contains("not valid JSON"), "{err}");
+    assert!(err.0.contains("not a JSON object"), "{err}");
 }
 
 // RUSTSEC-2026-0650: serde_json before 1.0.157 restarted its parser on the string inside a map
@@ -189,7 +219,7 @@ fn crafted_raw_value_nesting_is_rejected_not_a_stack_overflow() {
         "one line within the byte cap"
     );
     let err = parse(nested.as_bytes()).unwrap_err();
-    assert!(err.0.contains("not valid JSON"), "{err}");
+    assert!(err.0.contains("\"type\" and \"ref\" are required"), "{err}");
 }
 
 #[test]
