@@ -204,4 +204,45 @@
       gA.close_in_time[1].level = "caution";
       const CI2 = BT.adviceItemHTML({ kind: "close_in_time", pairs: [[0, 1], [0, 2]], level: "caution" }, [gA, gB, gC], new Map(), 1);
       check((CI2.match(/class="pv-badge/g) || []).length === 3, "…different levels: each line keeps its chip");
+      // Many pairs: three in view (the most serious, then the closest first, wherever the server
+      // lists them), the rest folded, and past 200 a line says how many there are.
+      const letterOf = k => {
+        let n = k + 1, out = "";
+        while (n > 0) { n -= 1; out = String.fromCharCode(65 + n % 26) + out; n = Math.floor(n / 26); }
+        return out;
+      };
+      const pairsOf = (n, serious = -1) => {
+        const g0 = { letter: "A", coins: [], links: [], close_in_time: Array.from({ length: n }, (_, k) => ({ group: k + 1, blocks: k % 7, times: 1, level: k === serious ? "caution" : "note" })) };
+        const gs = [g0, ...Array.from({ length: n }, (_, k) => ({ letter: letterOf(k + 1), coins: [], links: [] }))];
+        return BT.adviceItemHTML({ kind: "close_in_time", pairs: gs.slice(1).map((_, k) => [0, k + 1]), level: serious >= 0 ? "caution" : "note", kyc: serious >= 0 }, gs, new Map(), 1);
+      };
+      const pairItems = h => h.match(/<li[^>]* class="adv-pair"[^>]*>[\s\S]*?<\/li>/g) || [];
+      const pairLinesLength = h => (h.match(/<li[^>]* class="adv-pair"[^>]*>/g) || []).length;
+      const inView = h => pairItems(h).filter(l => !/^<li[^>]*\shidden[ >]/.test(l)).length;
+      const P3 = pairsOf(3);
+      eq(pairLinesLength(P3), 3, "3 close pairs: every one is in the page");
+      eq(inView(P3), 3, "…all three in view");
+      check(!P3.includes("fold-more") && !textOf(P3).includes("pairs in all"), "…no fold and no line about more");
+      const P20 = pairsOf(20, 19);
+      eq(pairLinesLength(P20), 20, "20 close pairs: every one is in the page");
+      eq(inView(P20), 3, "…three in view");
+      check(textOf(P20).includes("Show 17 more pairs"), "…the rest behind one click");
+      const items20 = pairItems(P20);
+      check((items20[0] || "").includes(`group ${letterOf(20)}`), "…the KYC pair first, though the server lists it last");
+      check((items20[1] || "").includes(`group ${letterOf(1)}`) && (items20[2] || "").includes(`group ${letterOf(8)}`),
+            "…then the closest pairs (stable inside one distance)");
+      check(!textOf(P20).includes("pairs in all"), "…all of them listed: no line about more");
+      const P900 = pairsOf(900, 899);
+      eq(pairLinesLength(P900), 200, "900 close pairs: 200 are listed");
+      eq(inView(P900), 3, "…three in view");
+      check(textOf(P900).includes("Show 197 more pairs"), "…the rest behind one click");
+      check(textOf(P900).includes("900 pairs in all; the 200 most serious and closest are listed."), "…and a line says how many there are");
+      check((pairItems(P900)[0] || "").includes(`group ${letterOf(900)}`), "…the KYC pair among them, first");
+      BT.S.fold.add("adv-1-pairs");
+      const P900open = pairsOf(900, 899);
+      eq(pairLinesLength(P900open), 200, "…opened: still 200 lines in the page");
+      eq(inView(P900open), 200, "…all 200 laid out, no more");
+      check(textOf(P900open).includes("Show fewer pairs") && textOf(P900open).includes("900 pairs in all; the 200 most serious and closest are listed."),
+            "…the button folds them again and the total stays said");
+      BT.S.fold.delete("adv-1-pairs");
     }

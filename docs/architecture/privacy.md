@@ -466,10 +466,13 @@ to the item's title).
   a coin chip a button that shows its row (opening its fold, `S.privacy.reveal`), *Fingerprint:
   Savings* a button to that wallet's card. *Don't spend separated groups close together* lists
   each pair with its blocks, transactions and count (`closeHTML`, from the groups'
-  `close_in_time`); *Your change is always the last output* says in how many spends. When the
-  close-in-time sweep stops at a bound, the report carries `close_in_time_truncated: true` and the
-  tab says *Close-in-time analysis reached its limit, so the pairs and counts shown may be
-  incomplete.* The field is absent from a complete report. An unknown kind or level renders nothing.
+  `close_in_time`), sorted by level and then distance in blocks: three in view, the rest folded
+  with `foldMore`, at most `PAIRS_LISTED` (200) in the page — laying out every pair the server
+  may send (up to 32,000) freezes the page for seconds — and past 200 pairs a line gives the
+  total. *Your change is always the last output* says in how many spends. When the close-in-time
+  sweep stops at a bound, the report carries `close_in_time_truncated: true` and the tab says
+  *Close-in-time analysis reached its limit, so the pairs and counts shown may be incomplete.*
+  The field is absent from a complete report. An unknown kind or level renders nothing.
 - **Who knows what** — `whoKnowsHTML(list, P)` over the report's coins and `S.privacy`: the
   *All sources together* row first (`If all your sources shared their data.`; a coin linked to
   more than one source counted once), then one row per source (`whoRowHTML`) with its unspent
@@ -665,8 +668,8 @@ origin, not while hidden, a valid txid) → `data-set-origin` → `setOriginKyc(
 exists; `showTxFocus` focuses the field. Nothing is posted until Save. `traitsText` adds
 *whole-number fee rate (N sat/vB)* (`rateWord`: masked when hidden); `fpLinesHTML` the shares
 and *the same whole number each time*, *oldest coins first N of M spends with 3+ inputs*;
-`FINDINGS.peel_chain` its whole-rate sentence; `ADVICE.close_in_time` with one `closeHTML` line
-per pair (each pair once, as the advice lists it); the Coins filter `payout`. Styles `.pv-act`,
+`FINDINGS.peel_chain` its whole-rate sentence; `ADVICE.close_in_time` with `closeHTML` lines for
+the pairs it lists (each pair once); the Coins filter `payout`. Styles `.pv-act`,
 `.adv-pairs` (no level colour beyond the badge, no red).
 
 ## Change found by its next spend (`privacy/next_spend.rs`, D53)
