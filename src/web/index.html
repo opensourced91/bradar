@@ -189,6 +189,13 @@
       valid but that nobody can spend. Compare more than one address (use <b>Next address</b>):
       with such a mix-up, some addresses can still match.
     </div>
+    <div id="recv-unchecked" class="warn" role="status" hidden>
+      <b>Not checked with your node: this address may already have been used.</b>
+      Wait until the status at the top says Live before you give it out.
+    </div>
+    <div id="recv-paid" class="warn" role="status" hidden>
+      <b>This address was just paid.</b> Take a new one for the next payment.
+    </div>
     <div class="card receive" id="recv-card">
       <div class="qr-box"><img id="recv-qr" alt="" width="300" height="300" hidden>
         <p id="recv-qr-failed" class="qr-failed" hidden>The QR code couldn't be shown. Copy the address instead.</p></div>

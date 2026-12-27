@@ -83,9 +83,11 @@
       renderIfStale("lightning");
       if (!S.ln.view) loadLightning();
     } else if (tab === "receive") {
+      // A visit asks afresh before any QR code is fetched for the old answer. Ask again from the
+      // index shown; a label editor keeps its text and address while the answer updates the flags.
+      S.recv.stale = true;
       renderIfStale("receive");
-      if (!S.recv.data && !S.recv.error) loadReceive();
-      else syncQr(); // back on Receive: the address shown gets its QR code again
+      loadReceive(shownReceive()?.index);
     } else if (tab === "settings") {
       renderIfStale("settings");
       if (S.stale.cfg) loadConfig();
@@ -176,7 +178,8 @@
       showError("load-error", "");
       renderWalletFilters();
       if (S.recv.wallet && !S.p.wallets.some(w => w.id === S.recv.wallet)) {
-        S.recv = { wallet: null, data: null, error: "", gen: S.recv.gen + 1, editing: false };
+        S.recv = { wallet: null, data: null, error: "", gen: S.recv.gen + 1, editing: false,
+                   checked: false, paid: false, pendingCheck: false, stale: true, req: null, recheckAfter: false };
       }
       // The coins' privacy follows the portfolio: fetched again now on Coins or Privacy (whose
       // load then renders them, once), else when one of them is shown.
@@ -187,6 +190,8 @@
         refresh(...Object.keys(RENDERERS).filter(v => v !== S.tab));
         S.dirty.add(S.tab);
       } else renderAll();
+      // Receive opened before the wallets were known (a reload or bookmark on #receive).
+      if (shownView() === "receive" && !S.recv.data && !S.recv.error) loadReceive();
       if (pvShown) loadPrivacy();
       if (S.hist.shown && S.hist.ref) loadCoinHistory();
     } catch (e) {

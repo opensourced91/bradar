@@ -103,3 +103,14 @@ Settings saves one section at a time. The page remembers unit and hide only opti
 - **2026-11-21 — D58.** Five tabs (Overview · Activity · Coins · Privacy · Lightning); Receive is
   the top bar's primary button, Settings a gear; Settings in five sections with the passphrase
   asked on Save.
+- **2026-12-27 — D32.** Receive asks for an address again on every visit and when Live arrives or
+  a live change may have paid it. An unchecked address carries a warning until a Live answer
+  confirms it; an address already checked while Live that is then paid stays on screen with a
+  notice to take a new one for the next payment, instead of changing under a user who may be
+  copying or showing it (alternative: always replace — rejected). A label editor being typed
+  keeps its text and address while checks still update the warning or notice; a replacement for
+  an unchecked used address waits until the editor closes, and Hide amounts hides the editor
+  without stopping checks or the wallet's button. A live recheck that keeps a paid address takes
+  the widened gap limit from the answer so Next address works. On a visit, the QR code is fetched
+  only after a fresh answer confirms the shown address, never for a paid address or one whose
+  fresh answer is still awaited.

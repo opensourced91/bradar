@@ -39,6 +39,29 @@ and `#coins/history/<txid>:<vout>`. A hash change moves focus to the view's `<h1
 the view shown carries `aria-current="page"`. The total lives on Overview only, so the Receive
 view never shows a balance.
 
+### Receive
+
+The page asks `GET /api/receive` every time Receive is opened, starting from the index shown: an
+address reached with **Next address** stays there while unused, and one paid meanwhile gives the
+next unused address. A reload on `#receive` asks once the portfolio has arrived, and a failed
+request is tried again on the next visit. Pressing the wallet's button for the wallet shown asks
+for its first unused address.
+
+An address is marked checked only after the server answers while the app is Live; until then,
+and during a disconnection, Receive shows a warning that the address may already have been used.
+When Live arrives from another phase, the page asks again from the shown index and replaces the
+address if the server now returns a later one. While already Live, a change to the store or
+pending transactions asks again from the shown index: a later index means the shown address was
+paid, so the page keeps it, takes the new `max_index` from that answer, and shows a notice to
+take a new one for the next payment instead of changing it under the user. A label editor being
+typed does not stop the check: a later index on a checked address shows the notice, on an
+unchecked one the warning stays and the replacement waits until the editor closes. Hide amounts
+hides the editor without stopping checks or the wallet's button. A check never supersedes a
+request on its way from a visit, Next address or the wallet buttons: it runs once that answer has
+been applied. On a visit, the QR code is fetched only after the fresh answer confirms the shown
+address, never for a paid address or one waiting on an answer that may replace it. A 409 from
+`/api/receive` clears the shown address with the error so an old address never stays beside it.
+
 ### Settings (D32, D58)
 
 Five sections behind the gear: Wallets · Node · Privacy · Security · Data. Each saves on its
