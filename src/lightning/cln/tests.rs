@@ -2406,12 +2406,12 @@ fn poll_fake(
 }
 
 /// The node, its channels and its balance show while the first invoice decode is still
-/// running, before the first history summary exists.
+/// unanswered, before the first history summary exists.
 #[tokio::test]
-async fn channels_and_balance_are_visible_before_the_last_invoice_is_decoded() {
+async fn channels_and_balance_are_visible_before_the_first_invoice_is_decoded() {
     let fake = FakeCln::start(Mode::Normal).await;
     ledger_invoices(&fake, 100);
-    fake.slow(30, 0);
+    fake.hold_decode(1);
     let (_path, db) = test_db("visible_before_decode");
     let hub = Arc::new(Hub::new());
     let task = poll_fake(
@@ -2434,7 +2434,7 @@ async fn channels_and_balance_are_visible_before_the_last_invoice_is_decoded() {
     task.abort();
     let Some((view, decodes)) = seen else {
         panic!(
-            "channels and balance never showed before the last decode: {:?}",
+            "channels and balance never showed before the first invoice was decoded: {:?}",
             hub.view()
         );
     };
@@ -2445,9 +2445,9 @@ async fn channels_and_balance_are_visible_before_the_last_invoice_is_decoded() {
         view.history.is_none() && view.latest.is_empty(),
         "the first sync has not produced a history summary yet"
     );
-    assert!(
-        (1..100).contains(&decodes),
-        "the view showed while {decodes} of 100 invoices had been decoded"
+    assert_eq!(
+        decodes, 1,
+        "the view showed while the first invoice's decode was still unanswered"
     );
 }
 
@@ -2457,7 +2457,7 @@ async fn channels_and_balance_are_visible_before_the_last_invoice_is_decoded() {
 async fn channels_and_balance_stay_visible_when_the_history_sync_fails() {
     let fake = FakeCln::start(Mode::Normal).await;
     ledger_invoices(&fake, 3);
-    fake.slow(0, 1);
+    fake.hold_decode(1);
     let (_path, db) = test_db("failing_decode_keeps_snapshot");
     let hub = Arc::new(Hub::new());
     let task = poll_fake(
@@ -2542,7 +2542,7 @@ async fn core_lightning_invoice_pages_start_at_fifty_and_keep_five_pages_a_round
 async fn a_lock_in_the_middle_of_the_first_sync_keeps_the_pages_already_read() {
     let fake = FakeCln::start(Mode::Normal).await;
     ledger_invoices(&fake, 120);
-    fake.slow(5, 0);
+    fake.hold_decode(61);
     let (_path, db) = test_db("lock_keeps_invoice_pages");
     let hub = Arc::new(Hub::new());
     let task = poll_fake(
@@ -2553,15 +2553,16 @@ async fn a_lock_in_the_middle_of_the_first_sync_keeps_the_pages_already_read() {
         std::time::Duration::from_millis(30),
     );
     let started = tokio::time::Instant::now();
-    while path_requests(&fake, "/v1/decode") < 60 {
+    while path_requests(&fake, "/v1/decode") < 61 {
         assert!(
             started.elapsed() < std::time::Duration::from_secs(5),
-            "timed out waiting for 60 decodes: {:?}",
+            "timed out waiting for 61 decodes: {:?}",
             hub.view()
         );
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     }
     let before = path_requests(&fake, "/v1/decode");
+    assert_eq!(before, 61, "60 decodes were answered and the 61st is held");
     hub.regenerate(); // Lock: the write gate closes, then the task is aborted
     task.abort();
     let _ = task.await;

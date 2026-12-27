@@ -1280,13 +1280,10 @@ struct Log {
     seen: tokio::sync::Notify,
     targets: Mutex<Vec<String>>,
     ledger: Mutex<Ledger>,
-    /// Test-only: milliseconds to delay each answer before it is prepared (`slow`).
-    #[cfg(test)]
-    delay_ms: std::sync::atomic::AtomicU64,
     /// Test-only: the 1-based `/v1/decode` request that never answers (0 = none).
     #[cfg(test)]
-    drop_decode: std::sync::atomic::AtomicU64,
-    /// Test-only: how many `/v1/decode` requests have been answered or dropped so far.
+    hold_decode: std::sync::atomic::AtomicU64,
+    /// Test-only: how many `/v1/decode` requests have reached the hold check so far.
     #[cfg(test)]
     decodes: std::sync::atomic::AtomicU64,
     /// Answers given instead of the demo's, by route (`/v1/getinfo`, …).
@@ -1451,14 +1448,14 @@ impl FakeCln {
         lock(&self.log.answers).insert(route.to_string(), body);
     }
 
-    /// Test-only: make every answer wait `delay_ms` milliseconds, and never answer the
-    /// `drop_decode`th `/v1/decode` request (1-based; 0 = none). A test can therefore observe
-    /// what the app shows while an invoice decode is slow or has stopped answering.
+    /// Test-only: never answer the `nth` `/v1/decode` request (1-based; 0 = none). Earlier
+    /// decode requests are answered normally, so a test can hold a history sync exactly after
+    /// `nth - 1` decodes without a delay.
     #[cfg(test)]
-    pub fn slow(&self, delay_ms: u64, drop_decode: u64) {
-        use std::sync::atomic::Ordering::SeqCst;
-        self.log.delay_ms.store(delay_ms, SeqCst);
-        self.log.drop_decode.store(drop_decode, SeqCst);
+    pub fn hold_decode(&self, nth: u64) {
+        self.log
+            .hold_decode
+            .store(nth, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -1619,12 +1616,8 @@ async fn answer(
     #[cfg(test)]
     {
         use std::sync::atomic::Ordering::SeqCst;
-        let delay = log.delay_ms.load(SeqCst);
-        if delay > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-        }
         if path == "/v1/decode"
-            && log.decodes.fetch_add(1, SeqCst) + 1 == log.drop_decode.load(SeqCst)
+            && log.decodes.fetch_add(1, SeqCst) + 1 == log.hold_decode.load(SeqCst)
         {
             std::future::pending::<()>().await;
         }
