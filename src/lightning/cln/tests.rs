@@ -2537,7 +2537,7 @@ async fn core_lightning_invoice_pages_start_at_fifty_and_keep_five_pages_a_round
 
 /// A Lock during Core Lightning's first sync keeps the complete 50-invoice pages already
 /// stored; the next session continues from them and decodes only the invoices not stored yet
-/// (the Lock loses at most the current page's 49 decodes).
+/// (the Lock loses at most the current page's 50 decodes).
 #[tokio::test]
 async fn a_lock_in_the_middle_of_the_first_sync_keeps_the_pages_already_read() {
     let fake = FakeCln::start(Mode::Normal).await;

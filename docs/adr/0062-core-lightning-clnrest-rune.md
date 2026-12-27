@@ -630,7 +630,7 @@ For §4, `HistoryMode` adds `invoice_page_max`: LND and every payment list keep 
 while Core Lightning's invoice sync starts at `CLN_INVOICE_PAGE_MAX` = 50 because it decodes each
 new invoice with its own request; an answer over 2 MiB is still halved to `PAGE_MIN` = 25, and
 `CATCH_UP_PAGES` = 5 stays the round bound. A Lock or task restart loses at most the current
-page's 49 decoded invoices (instead of up to 499), and a catch-up round covers at most 250 new
+page's 50 decoded invoices (instead of up to 500), and a catch-up round covers at most 250 new
 invoices (5 × 50). Every new invoice is still decoded once; one `listinvoices` request per 50
 instead of per 500 (plus the short closing page) adds about 2% to the first sync's requests (300
 invoices: 307 against 301 over the rounds; 600: 613 against 602), and payments keep their 500-entry

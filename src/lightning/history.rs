@@ -79,8 +79,8 @@ use std::sync::{Arc, Mutex};
 /// Most entries asked for in one page (a chosen cap; LND accepts more).
 pub const PAGE_MAX: u32 = 500;
 /// Most invoices asked for in one page on Core Lightning: it decodes each new invoice with
-/// its own request, so smaller pages bound what a Lock loses to the current page (≤ 49
-/// decodes instead of ≤ 499) while [`CATCH_UP_PAGES`] pages a round still cover 250 new
+/// its own request, so smaller pages bound what a Lock loses to the current page (≤ 50
+/// decodes instead of ≤ 500) while [`CATCH_UP_PAGES`] pages a round still cover 250 new
 /// invoices. LND's invoice pages and all payment pages keep [`PAGE_MAX`].
 pub const CLN_INVOICE_PAGE_MAX: u32 = 50;
 /// Smallest page the sync shrinks to when answers are too large.

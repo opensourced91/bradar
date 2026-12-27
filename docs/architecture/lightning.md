@@ -349,8 +349,8 @@ flowchart TD
   session continues from what is stored. The snapshot is published before this sync starts, so
   a new node's channels and balance show while the first pages are still coming; the history
   summary and latest movements are published only when `history::sync` returns. Core Lightning's
-  invoice pages start at `CLN_INVOICE_PAGE_MAX` (50): a Lock loses at most the current page's 49
-  decoded invoices instead of up to 499, and 5 pages a round still cover 250 new invoices.
+  invoice pages start at `CLN_INVOICE_PAGE_MAX` (50): a Lock loses at most the current page's 50
+  decoded invoices instead of up to 500, and 5 pages a round still cover 250 new invoices.
 - Starting with ② (from the newest) means a history above `MAX_ROWS` keeps its **newest**
   100,000 rows; ① then adds new ones and the lowest indexes go (`lightning::store::store`'s cap).
 - A page answered over 2 MiB (`NodeError::TooLarge`) is asked again at half the size, down to
