@@ -207,7 +207,10 @@ first expand and caches it, keeps expanded rows open across re-renders (BTC/sats
 stale responses after a filter change (a generation counter), and reloads the list when the
 event stream says the store changed, `pending_version` moved, or the engine entered or left Live
 — or shows the "New transactions · Show" banner instead if the reader loaded more pages or opened
-a row (D30). Every server string goes through `esc()` or `textContent`. No link to any external
+a row (D30). A change that marks the list stale drops the cached details, and the transaction
+opened from a link is read again in place: its old detail stays until the answer (and on a
+failed read), a 404 shows what opening a gone transaction shows today, and the reread keeps the
+focus, the scroll position and an open label editor. Every server string goes through `esc()` or `textContent`. No link to any external
 URL (D25). Pending txs (D31) are a **Pending** group on top of the Activity list, dated by
 `first_seen`, reusing the row and detail components, with a callout on Overview; when
 `pending_available` is false, the page looks at the engine's phase: Offline or Failed → the

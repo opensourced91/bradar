@@ -582,7 +582,11 @@
     if (S.tx.details.has(txid)) return S.tx.details.get(txid);
     const r = await api(`/api/transactions/${encodeURIComponent(txid)}`);
     if (r.status === 401) { goHome(); throw new Error("locked"); }
-    if (r.status === 404) throw new Error("not in your history, nor pending — it may have just confirmed or left the mempool");
+    if (r.status === 404) {
+      const e = new Error("not in your history, nor pending — it may have just confirmed or left the mempool");
+      e.status = 404;
+      throw e;
+    }
     if (!r.ok) throw new Error((await r.text()) || `error ${r.status}`);
     const d = await r.json();
     S.tx.details.set(txid, d);
@@ -609,21 +613,109 @@
   }
 
   // A transaction opened from a link (a coin's "View tx", a recent row): shown expanded on top.
+  // Read it again on a live change in place: the old detail stays until the answer, and stays on
+  // a failed read. One request at a time, one more if a change came meanwhile. A 404 shows what
+  // opening a gone transaction shows today, once, and is not asked again.
+  let focusFlight = null;
+  function loadFocus() {
+    if (!S.tx.focus || S.tx.focus.error) return Promise.resolve();
+    if (focusFlight) { focusFlight.again = true; return focusFlight.promise; }
+    const flight = focusFlight = { again: false, promise: null };
+    const read = async () => {
+      const cur = S.tx.focus;
+      if (!cur) return;
+      const txid = cur.txid;
+      S.tx.details.delete(txid);
+      try {
+        const detail = await fetchDetail(txid);
+        if (S.tx.focus !== cur || flight.again) return;
+        S.tx.focus = { txid, detail, error: null };
+        renderFocus();
+      } catch (e) {
+        if (S.tx.focus !== cur || flight.again) return;
+        if (e.status === 404 || !cur.detail) {
+          S.tx.focus = { txid, detail: null, error: e.message };
+          renderFocus();
+        }
+        // any other failure: the detail already shown stays
+      }
+    };
+    flight.promise = read().then(() => {
+      focusFlight = null;
+      return flight.again ? loadFocus() : undefined;
+    });
+    return flight.promise;
+  }
   async function showTxFocus(txid) {
     S.tx.focus = { txid, detail: null, error: null };
     renderFocus();
-    let detail = null, error = null;
-    try { detail = await fetchDetail(txid); } catch (e) { error = e.message; }
-    if (S.tx.focus?.txid !== txid) return;
-    S.tx.focus = { txid, detail, error };
-    renderFocus();
+    await loadFocus();
     // Opened to edit its label ("Set origin: KYC"): the field takes the focus.
-    if (detail && S.edit?.kind === "tx" && S.edit.ref === txid) $("lbl-edit-input")?.focus();
+    if (S.tx.focus?.detail && S.tx.focus.txid === txid && S.edit?.kind === "tx" && S.edit.ref === txid) {
+      $("lbl-edit-input")?.focus();
+    }
   }
   function closeTxFocus() {
     S.tx.focus = null;
     renderFocus();
     if (window.history?.replaceState) window.history.replaceState(null, "", activityHref(S.tx.source));
+  }
+  // A re-render of the focus box must not move the reader: keep the focused element inside it
+  // (by id, or by its data attributes), an open label editor's unsaved fields and the scroll
+  // position across the innerHTML swap.
+  function focusPlace(box) {
+    const active = document.activeElement;
+    const old = box.innerHTML;
+    const inBox = active && active !== box && (typeof box.contains === "function"
+      ? box.contains(active) : !!active.id && old.includes(`id="${active.id}"`));
+    const fields = {};
+    for (const id of ["lbl-edit-input", "lbl-edit-origin", "lbl-edit-source"]) {
+      if (!old.includes(`id="${id}"`)) continue;
+      const el = document.getElementById(id);
+      if (el) fields[id] = el.value;
+    }
+    let where = null;
+    if (inBox) {
+      if (active.id) where = { id: active.id };
+      else {
+        const attrs = Array.from(active.attributes || []).filter(a => a.name.startsWith("data-"))
+          .map(a => `[${a.name}="${String(a.value).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"]`);
+        where = attrs.length ? { selector: attrs.join("") } : active.tagName ? { tag: active.tagName } : null;
+      }
+    }
+    return {
+      where, value: inBox ? active.value : undefined,
+      selection: inBox && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null,
+      fields, scroll: typeof window.scrollY === "number" ? [window.scrollX, window.scrollY] : null,
+    };
+  }
+  function restorePlace(box, place) {
+    if (!place) return;
+    const has = id => box.innerHTML.includes(`id="${id}"`);
+    for (const [id, v] of Object.entries(place.fields)) {
+      if (!has(id)) continue;
+      const el = document.getElementById(id);
+      if (el) el.value = v;
+    }
+    let el = null;
+    if (place.where?.id) {
+      if (has(place.where.id)) el = document.getElementById(place.where.id);
+    } else if (place.where?.selector && typeof box.querySelector === "function") {
+      try { el = box.querySelector(place.where.selector); } catch (_) { el = null; }
+    } else if (place.where?.tag && typeof box.getElementsByTagName === "function") {
+      el = box.getElementsByTagName(place.where.tag)[0] || null;
+    }
+    if (el) {
+      if (place.value !== undefined && el.value !== undefined) el.value = place.value;
+      el.focus?.({ preventScroll: true });
+      if (place.selection && typeof el.setSelectionRange === "function") {
+        try { el.setSelectionRange(place.selection[0], place.selection[1]); } catch (_) {}
+      }
+    }
+    if (place.scroll && typeof window.scrollTo === "function" &&
+        (window.scrollX !== place.scroll[0] || window.scrollY !== place.scroll[1])) {
+      window.scrollTo(place.scroll[0], place.scroll[1]);
+    }
   }
   function renderFocus() {
     const box = $("tx-focus");
@@ -639,15 +731,18 @@
     } else {
       body = `<p class="msg">${esc(f.error ? `Couldn't show this transaction: ${f.error}` : "Loading…")}</p>`;
     }
+    const place = focusPlace(box);
     box.innerHTML = `<div class="focus-head"><span>Selected transaction</span>
       <button type="button" class="btn-sm" data-act="close-focus">Close</button></div>${body}`;
+    restorePlace(box, place);
   }
 
   // The list never jumps under the reader: with more pages loaded or a row open, a banner
   // offers the new transactions instead of reloading.
   const txListBusy = () => S.tx.pages > 1 || S.tx.open.size > 0;
   function onTxsChanged() {
-    if (S.tab !== "activity") { S.stale.tx = true; return; }
+    if (S.tab !== "activity") { S.stale.tx = true; S.tx.details.clear(); return; }
+    loadFocus();
     if (txListBusy()) $("tx-new").hidden = false;
     else loadTransactions();
   }

@@ -626,3 +626,82 @@
       const all = await amountShown("");
       check(all.includes("−0.00 031 000"), "opened transaction: no wallet filter shows the transaction's own net");
     }
+
+    // ---- 10. an opened transaction: its status follows a live change ----
+    {
+      const pid = fx("detail_pending").txid;
+      const confirmed = JSON.parse(JSON.stringify(fx("detail_pending")));
+      delete confirmed.pending;
+      confirmed.height = 130;
+      confirmed.time = 1600078000;
+      const nextState = n => ({ ...liveState, version: liveState.version + n,
+        store_version: liveState.store_version + n, pending_version: liveState.pending_version + n });
+      const openPending = async () => {
+        BT = boot({ hash: `#activity?tx=${pid}` }); await settle();
+        BT.onState(liveState); await settle();
+        check($("tx-focus").innerHTML.includes("Pending") && $("tx-focus").innerHTML.includes("replaceable"),
+          "an opened pending transaction starts Pending · replaceable");
+      };
+      // Confirmed while shown: the old detail stays until the fresh one arrives.
+      await openPending();
+      const held = [];
+      routes.unshift([`/api/transactions/${pid}`, () => new Promise(ok => held.push(ok))]);
+      BT.onState(nextState(1)); await settle();
+      check(held.length === 1, "a live change reads the open transaction again");
+      check($("tx-focus").innerHTML.includes("Pending") && $("tx-focus").innerHTML.includes("replaceable"),
+        "the old pending detail stays until the answer comes");
+      if (held[0]) { held[0]([200, confirmed]); await settle(); }
+      check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
+        "a transaction opened as pending says Confirmed after its block");
+      // Confirmed while on another tab: back on Activity, and followed from a link again.
+      await openPending();
+      G.location.hash = "#overview"; fire("hashchange"); await settle();
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(2)); await settle();
+      G.location.hash = "#activity"; fire("hashchange"); await settle();
+      check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
+        "a transaction that confirmed on another tab says Confirmed back on Activity");
+      await openPending();
+      G.location.hash = "#overview"; fire("hashchange"); await settle();
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(3)); await settle();
+      G.location.hash = `#activity?tx=${pid}`; fire("hashchange"); await settle();
+      check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
+        "a transaction that confirmed on another tab says Confirmed when its link is followed again");
+      // Replaced while shown: the page says what opening it says today, once.
+      await openPending();
+      const detailGets = () => fetchLog.filter(f => f.url === `/api/transactions/${pid}`).length;
+      const before = detailGets();
+      routes.unshift([`/api/transactions/${pid}`, [404, "transaction not in your stored history, nor pending"]]);
+      BT.onState(nextState(4)); await settle();
+      check(detailGets() === before + 1, "a change reads the open transaction again once");
+      check($("tx-focus").textContent.includes("Couldn't show this transaction: not in your history, nor pending — it may have just confirmed or left the mempool") &&
+            !$("tx-focus").innerHTML.includes("replaceable") && !$("tx-focus").innerHTML.includes(">Pending<"),
+        "a transaction that left the mempool while open shows what opening it shows today");
+      BT.onState(nextState(5)); await settle();
+      check(detailGets() === before + 1, "…and is not asked again on every change");
+      // A failed reread leaves the old text, and a later change tries again.
+      await openPending();
+      routes.unshift([`/api/transactions/${pid}`, [500, "database is locked"]]);
+      BT.onState(nextState(6)); await settle();
+      check($("tx-focus").innerHTML.includes("Pending") && $("tx-focus").innerHTML.includes("replaceable"),
+        "a failed reread leaves the old detail on screen");
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(7)); await settle();
+      check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
+        "…and a later change reads it again and shows the new status");
+      // Reread keeps focus, typed editor text and the open editor.
+      await openPending();
+      const editBtn = tagsIn($("tx-focus").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "edit")[0];
+      $("tx-focus").click(targetFor(editBtn)); await settle();
+      $("lbl-edit-input").value = "Typed note";
+      $("lbl-edit-input").dispatch("input");
+      $("lbl-edit-input").focus();
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(8)); await settle();
+      check(BT.S.edit?.kind === "tx" && BT.S.edit.ref === pid, "a reread leaves an open label editor open");
+      check(document.activeElement === $("lbl-edit-input") && $("lbl-edit-input").value === "Typed note",
+        "…and keeps its focus and typed text");
+      check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
+        "…while the status is read again");
+    }

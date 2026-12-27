@@ -70,7 +70,7 @@
       if (S.stale.recent) loadRecent();
       renderIfStale("overview");
     } else if (tab === "activity") {
-      if (S.stale.tx) loadTransactions();
+      if (S.stale.tx) { loadTransactions(); loadFocus(); }
       else renderIfStale("activity");
     } else if (tab === "coins" || tab === "privacy") {
       // Their notes come with /api/privacy. Stale → the load renders the tab once they arrive;
