@@ -121,7 +121,7 @@
   function lnPaymentsLineHTML(v) {
     const h = v && v.history;
     const waiting = v && !h && v.node && (v.state === "connected" || v.state === "syncing") &&
-      !(UNAVAILABLE(v, "payments") && UNAVAILABLE(v, "invoices"));
+      !UNAVAILABLE(v, "payments") && !UNAVAILABLE(v, "invoices");
     const progress = h && h.loading
       ? `<p class="stat-line pending" role="status">Loading your history from your node… ${fmtNum(h.payments)} payment${h.payments === 1 ? "" : "s"} and ${fmtNum(h.invoices)} invoice${h.invoices === 1 ? "" : "s"} so far</p>`
       : waiting

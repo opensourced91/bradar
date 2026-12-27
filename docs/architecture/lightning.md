@@ -252,7 +252,7 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   reconnection and after a Lightning save; `lightningHTML` / `lightningCardHTML` /
   `lnStatusModel` are pure and follow the view's `kind` for kind-specific words (`Macaroon
   refused` for LND, `Rune refused` for Core Lightning). While a connected or syncing node has no
-  history summary yet and at least one history list is available, the Lightning tab says
+  history summary yet and neither history list is reported unavailable, the Lightning tab says
   *Loading your history from your node…*; once a summary exists its loading line adds the payment
   and invoice counts so far. Settings → Node offers LND and Core Lightning; the form and its
   summary follow that kind (LND's lndconnect link, macaroon steps and `tls.cert`; Core

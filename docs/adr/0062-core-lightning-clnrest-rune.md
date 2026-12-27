@@ -620,7 +620,7 @@ and the history-unavailable reasons stay until then. The snapshot update uses th
 generation gate as the final update, so a stale task publishes neither. If the sync then fails
 (unreachable or refused), the state becomes `offline` or `refused` and the snapshot stays shown,
 without reporting the history as synced. While a connected or syncing node has no history
-summary yet and at least one history list is available, the page shows the existing
+summary yet and neither history list is reported unavailable, the page shows the existing
 *Loading your history from your node…* line without counts; a summary's loading line adds the
 counts. This changes when the page says `connected`, not the requests of the snapshot or the
 sync.

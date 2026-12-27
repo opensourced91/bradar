@@ -326,6 +326,12 @@
     await settle();
     check($("ln-body").innerHTML.includes("peer-alpha") && !$("ln-body").innerHTML.includes("Loading your history from your node…"),
       "offline with no history yet: the snapshot stays, and nothing claims to be loading");
+    // A finished round whose history couldn't be stored must not keep saying it is loading.
+    BT = boot({ hash: "#lightning", ln: { ...lnFx, history: null, latest: [],
+      unavailable: [{ feature: "payments", reason: "Your payments couldn't be stored (disk full)." }] } });
+    await settle();
+    check(!$("ln-body").innerHTML.includes("Loading your history from your node…"),
+      "a finished round whose history couldn't be stored doesn't claim to be loading");
     // The stream's nudge reads the feed again only when the history changed.
     G.location.hash = "#activity"; fire("hashchange"); await settle();
     const feedReads = () => fetchLog.filter(f => /^\/api\/transactions(\?|$)/.test(f.url)).length;
