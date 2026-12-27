@@ -631,14 +631,18 @@ while Core Lightning's invoice sync starts at `CLN_INVOICE_PAGE_MAX` = 50 becaus
 new invoice with its own request; an answer over 2 MiB is still halved to `PAGE_MIN` = 25, and
 `CATCH_UP_PAGES` = 5 stays the round bound. A Lock or task restart loses at most the current
 page's 50 decoded invoices (instead of up to 500), and a catch-up round covers at most 250 new
-invoices (5 × 50). Every new invoice is still decoded once; one `listinvoices` request per 50
-instead of per 500 (plus the short closing page) adds about 2% to the first sync's requests (300
-invoices: 307 against 301 over the rounds; 600: 613 against 602), and payments keep their 500-entry
-pages. In steady state a stored invoice is not decoded; a node with up to 50 open invoices rereads
-them in one page a minute (1,440 requests a day, as before, each covering at most 50 entries),
-while more open invoices take `ceil(N/50)` pages a minute (100 open: 2 pages, 2,880 a day, each
-about half the bytes; bounded by `REREAD_PAGES` = 5 pages a round). The page-size change adds no
-node request type and no schema change.
+invoices (5 × 50). Every new invoice is still decoded once. The cost includes the repeated
+snapshot: each extra round adds 8 requests (3 of them `listpeerchannels`, whose answer grows with
+the channel count) and the 2 s catch-up pause; measured on the fake until the first sync ends,
+600 invoices went from 610 to 637 requests (+4.4%, 1 → 3 rounds, `listpeerchannels` 3 → 9) and
+2,500 from 2,522 to 2,639 (+4.6%, 2 → 11 rounds, `listpeerchannels` 6 → 33), with `listinvoices`
+2 → 13 and 6 → 51. In steady state stored invoices are not decoded: a round visits at most
+`REREAD_PAGES` = 5 pages of ≤ 50 entries (250 entries; ordinarily 0.3–7 KB each for BOLT11), one
+page a minute for ≤ 50 open invoices (1,440 requests a day), two pages a minute for 100 open
+(2,880 a day), and with more than 250 open invoices each is checked about every `ceil(N/250)`
+minutes (1,000 open: 5 pages a minute, at most 7,200 requests a day while rotating, every 4
+minutes instead of every minute), so a paid invoice shows that much later. The page-size change
+adds no node request type and no schema change.
 
 **2026-12-26 — Core Lightning payment-head lookups use the hash index.**
 Choice 5's `store::cln_head` query orders by `+idx` instead of `idx`: the unary plus stops SQLite

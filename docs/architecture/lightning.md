@@ -457,23 +457,30 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
   after another node's rows are purged), filled on first decode, and bounded by
   `MAX_INVOICE_CACHE` = 100,000 entries (a few MB, dropped with the task); when full, the lowest
   created index is dropped first, matching the store's eviction of the oldest invoices. A
-  steady-state reread of stored invoices costs one `listinvoices` page per round for an ordinary
-  node (up to `REREAD_PAGES` = 5 if more than 50 open invoices rotate) and no `decode` requests:
-  the trigger holds when at least one open invoice exists, and with at most 50 open invoices
-  that is one page of ≤ 50 entries a minute (1,440 requests a day, roughly unchanged, each entry
-  carrying its invoice string of ordinarily 0.3–7 KB for BOLT11); with a rare 100 open invoices
-  it is 2 pages a minute (2,880 a day, each about half the size, bounded by 5 pages a round).
-  The worst case is 5 pages × 50 = 250 `decode` requests in a catch-up round for genuinely new
-  invoices (one per new invoice, bounded by the 5-page catch-up budget, plus at most one reread
-  page reaching past the last new one). Each `decode` request carries an invoice string
-  (ordinarily 0.3–7 KB for BOLT11) and answers with ~1–4 KB. An ordinary node with 1–10
+  steady-state reread of stored invoices issues no `decode` requests and visits at most
+  `REREAD_PAGES` = 5 pages, i.e. 250 entries, a round (each entry carries its invoice string,
+  ordinarily 0.3–7 KB for BOLT11):
+  - The trigger holds when at least one open invoice exists. With at most 50 open invoices, one
+    `listinvoices` page of ≤ 50 entries covers them each round: one request a minute (1,440 a
+    day, unchanged); with 100 open invoices it is two pages a minute (2,880 a day, each about
+    half the size).
+  - With more than 250 open invoices, a round checks only 250 entries, so each open invoice is
+    checked about once every `ceil(N/250)` minutes (1,000 open: 5 pages a minute, at most 7,200
+    requests a day while the rotation is active, and each checked every 4 minutes instead of
+    every minute), and a paid invoice shows that much later.
+  The first catch-up decodes each invoice it reads once (≤ 5 pages of 50 = 250 new invoices a
+  round, at the 2 s catch-up pace; one per new invoice, plus at most one reread page reaching
+  past the last new one); a new task decodes only invoices that are not stored yet. Each extra
+  round repeats the whole snapshot (8 requests, 3 of them `listpeerchannels`, whose answer grows
+  with the channel count) and adds the 2 s catch-up pause, so smaller pages cost more than the
+  extra `listinvoices` requests alone: measured on the fake, all requests until the first sync
+  ends went from 610 to 637 for 600 invoices (+4.4%, 1 → 3 rounds, `listpeerchannels` 3 → 9)
+  and from 2,522 to 2,639 for 2,500 invoices (+4.6%, 2 → 11 rounds, `listpeerchannels` 6 → 33);
+  `listinvoices` went from 2 to 13 and from 6 to 51. Each `decode` request carries an invoice
+  string (ordinarily 0.3–7 KB for BOLT11) and answers with ~1–4 KB; an ordinary node with 1–10
   invoices a day decodes 1–10 requests a day (~1–10 KB of requests, a few KB of answers), and
-  they fit one page of 50. The first catch-up decodes each invoice it reads once (≤ 5 pages of
-  50 a round, at the 2 s catch-up pace); one `listinvoices` request per 50 invoices instead of
-  per 500 adds about 2% to the first sync's requests (300 invoices: 307 requests over the rounds
-  against 301; 600: 613 against 602), while a new task decodes only invoices that are not stored
-  yet. `decode` needs the rune's `decode` method (`Call::Invoices` requires both `listinvoices`
-  and `decode`).
+  they fit one page of 50. `decode` needs the rune's `decode` method (`Call::Invoices` requires
+  both `listinvoices` and `decode`).
 
 ### The store: one node at a time
 
