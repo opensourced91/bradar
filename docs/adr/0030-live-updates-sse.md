@@ -85,11 +85,11 @@ stand-in, but no browser.
 
 **2026-12-27 — the total names only a block the app checked up to.** `LiveView` gains
 `checked_tip`: the block up to which the store was last completely checked. It is set when a
-catch-up ends well; while Live it moves to a new block's tip only once a quiet `block_settle`
-(30 s, matching ElectrumX's limit for sending a block's changed statuses after its header) has
-passed since the header and no notification is queued, every changed address announced before
-then stored; it is cleared when a rescan from scratch begins and kept while Offline; an unlock or
-a restart starts without one. The total's age
+catch-up ends well; while Live it moves to a new block's tip only once `block_settle` (30 s,
+matching ElectrumX's limit for sending a block's changed statuses after its header) has passed
+since the header and a quiet moment has no notification queued, every changed address announced
+before then stored; it is cleared when a rescan from scratch begins and kept while Offline; an
+unlock or a restart starts without one. The total's age
 (`asOfText`) names `checked_tip`, never the node's `tip`, and says *from the history stored here ·
 not fully checked with your node yet* when there is none; the pill, confirmations and the overlay
 still use `tip`.

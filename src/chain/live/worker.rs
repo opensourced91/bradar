@@ -279,8 +279,8 @@ impl Worker {
             }
             let Some(first) = client.wait_notification(self.timing.poll)? else {
                 // No notification arrived during this wait: once the block's settle time has
-                // passed in quiet, its late statuses are not still on their way, so name it as
-                // the checked block.
+                // passed since its header, this quiet moment means its late statuses are not
+                // still on their way, so name it as the checked block.
                 if let Some((tip, seen)) = settled
                     && seen.elapsed() >= self.timing.block_settle
                 {

@@ -1927,11 +1927,23 @@ fn a_drop_before_a_new_blocks_changes_are_stored_keeps_the_previous_checked_bloc
 }
 
 // ElectrumX sends a new block's header first and computes and sends the changed statuses
-// afterwards (within 30 s): the checked block waits in quiet for the settle time after the
-// header, so the late change is stored before the block is named checked.
+// afterwards (within 30 s): the checked block is named only once the settle time has passed
+// since the header and a quiet moment has no notification queued, so the late change is stored
+// before the block is named checked. The settle time is several seconds, so a slow machine
+// cannot run it out before the late statuses' short sleep has passed.
 #[test]
 fn late_statuses_after_a_header_are_stored_before_the_block_is_named_checked() {
-    let (node, _path, db, engine) = start_demo(fake::demo_chain(), "live_block_settle");
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let path = TempPath::db("live_block_settle");
+    let db = open_db(&path);
+    let engine = start(
+        &node,
+        &db,
+        Timing {
+            block_settle: Duration::from_secs(5),
+            ..timing()
+        },
+    );
     assert_eq!(live(&engine).checked_tip, Some(140));
     assert_eq!(node.mine_split(Duration::from_millis(300)), 141);
     let view = engine.wait_for("block 141 settled and checked", |v| {
