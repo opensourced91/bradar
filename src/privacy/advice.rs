@@ -26,7 +26,8 @@
 //!   separated groups close together. One, listing every pair the bounded analysis retained; the
 //!   report's truncation flag says when that analysis stopped at a bound.
 //! - [`AdviceKind::SameAddress`] (**Note**) — coins at one address: already linked, so
-//!   spending them together costs nothing more. One per address.
+//!   spending them together costs nothing more. One per address, dust-noted coins left out
+//!   (they stay frozen).
 //!
 //! Sorted by level, most serious first — a **stable** sort by the derived order of [`Level`],
 //! so within a level the advice keeps the order above.
@@ -104,6 +105,7 @@ pub enum AdviceKind {
         kyc: bool,
     },
     /// These coins share one address: already linked, spending them together costs nothing.
+    /// Dust-noted coins are never listed (they stay frozen).
     SameAddress {
         /// Their group.
         group: usize,
@@ -299,8 +301,18 @@ pub fn advice(
         kinds.push(AdviceKind::CloseInTime { pairs, kyc });
     }
 
+    // Dust stays frozen: it is left out of the same-address runs below, so no coin is told
+    // both to stay frozen and that spending it with its address's other coins is fine.
+    let frozen = |r: &str| {
+        coin(r).is_some_and(|c| {
+            c.notes
+                .iter()
+                .any(|n| matches!(n.kind, FindingKind::Dust { .. }))
+        })
+    };
     // Same address: the runs of coins a group lists joined by "same address" (the groups list
-    // the coins at one address next to each other).
+    // the coins at one address next to each other). Dust-noted coins are skipped, so a run
+    // with fewer than two other coins leaves no advice.
     for (g, group) in groups.iter().enumerate() {
         let mut run: Vec<String> = Vec::new();
         for (k, r) in group.coins.iter().enumerate() {
@@ -310,7 +322,9 @@ pub fn advice(
             if !joined {
                 flush_same_address(&mut kinds, g, &mut run);
             }
-            run.push(r.clone());
+            if !frozen(r) {
+                run.push(r.clone());
+            }
         }
         flush_same_address(&mut kinds, g, &mut run);
     }
