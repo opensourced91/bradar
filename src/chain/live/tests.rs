@@ -1245,6 +1245,15 @@ fn a_queue_overflow_triggers_a_full_recheck() {
     assert!(engine.stop(Duration::from_secs(5)));
 }
 
+/// Bound for `stop_is_prompt_and_closes_the_connection`: production's poll is 1 s, and a
+/// loaded Intel CI runner (where a 10 ms sleep once stretched to 33 ms) needs several seconds
+/// of slack for that wait to end and the thread to close the connection and finish.
+const STOP_PROMPT: Duration = Duration::from_secs(5);
+
+/// The wait given to `Engine::stop` in that test: much longer than `STOP_PROMPT`, so a Stop
+/// that waited for the node (which sends nothing here) would hit it and fail.
+const STOP_WAIT: Duration = Duration::from_secs(30);
+
 // Stop is seen within the poll interval: the thread ends and the connection closes.
 #[test]
 fn stop_is_prompt_and_closes_the_connection() {
@@ -1255,8 +1264,12 @@ fn stop_is_prompt_and_closes_the_connection() {
     live(&engine);
     assert_eq!(node.clients(), 1);
     let started = Instant::now();
-    assert!(engine.stop(Duration::from_secs(5)));
-    assert!(started.elapsed() < Duration::from_millis(1_500)); // production poll: 1 s
+    assert!(engine.stop(STOP_WAIT), "the engine had to be detached");
+    assert!(
+        started.elapsed() < STOP_PROMPT,
+        "stop took {:?} (bound {STOP_PROMPT:?})",
+        started.elapsed()
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     while node.clients() > 0 {
         assert!(Instant::now() < deadline, "the connection stayed open");
