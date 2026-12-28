@@ -17,6 +17,9 @@ how the payments you made were spent next (see [Settings → Privacy](settings.m
 - How many of your coins are **Exposed**, how many need **caution**, how many have a note and how
   many have none.
 - How many **groups** an observer could link, and how many coins aren't linked to any other.
+  When no link is found between any two coins, it says what this app found (*This app found no
+  link on the blockchain between any two of your coins.*), and when some were spent close in
+  time it points to that advice below.
 - How many coins have their **public key visible on the blockchain**, and their total:
   *N coins (X BTC) have their public key visible on the blockchain* (with the page's unit and
   subject to *Hide amounts*). It counts the keys already visible — Taproot outputs and
@@ -51,7 +54,7 @@ and **Why? · What you can do**:
 | **Don't merge mixed coins together** | Caution | You hold two mixed coinjoin outputs or more. |
 | **Your change is always the last output in Savings** | Caution | A wallet's change took the same place in every one of 5 spends or more. The fix is in the signing wallet: a setting that shuffles or sorts the outputs, or a wallet that does. |
 | **Don't spend separated groups close together** | Caution when a group tied to a coin known to a KYC source and one of only non-KYC coins are among them, else Note | Two of your groups were spent within 6 blocks (about an hour) of each other. One line per pair (with its own level when the pairs differ): *Group A and group B were spent close in time: 2 blocks apart (the two transactions, each a link) — 3 times within 6 blocks.* The most serious and closest pairs come first: three are shown, the rest open with *Show N more pairs*. At most 200 pairs are listed; when there are more, a line gives the total. Timing alone can link groups that share no transaction — one person spending from two wallets in one sitting. A pair is a **Caution** when one group is tied to a coin known to a KYC source (marked KYC, a wallet's default, or spent in a deposit) and the other holds only non-KYC coins, a **Note** otherwise. Only confirmed spends count, and never a coinjoin. Let hours or days pass between spending from groups you keep apart. |
-| **Coins at the same address are already linked — spending them together costs no extra privacy** | Note | Two coins or more sit at one address. |
+| **Coins at the same address are already linked — spending them together costs no extra privacy** | Note | Two coins or more sit at one address, not counting coins with a dust note: the advice for those is to keep them frozen. |
 
 When close-in-time analysis reaches its work limit, the tab warns that the pairs and counts shown
 may be incomplete; the rest of the privacy report is still shown.
@@ -113,8 +116,9 @@ each of them can tie to you:
 - A card lists only the coins you hold. When its KYC link comes from a coin you have already
   spent, it says so: *Linked to a coin known to a KYC source and already spent.* — on a KYC + non-KYC
   card, the advice item about the group says it instead.
-- **Not linked** lists the coins an observer can't tie to any other coin you hold: those with
-  notes first (the most serious first), then the largest — five, then **Show N more coins**.
+- **Not linked** lists the coins for which this app found no link to another coin you hold:
+  those with notes first (the most serious first), then the largest — five, then **Show N more
+  coins**.
 - **A long card** keeps its five most important coins (the most serious level first, then the
   largest) in their place in the chain; the coins between them, with the lines that link them,
   fold where they are into a row like *▸ 3 more coins · 0.00 120 000 BTC* that opens in place.
@@ -167,7 +171,8 @@ With a [Lightning node](lightning.md#lightning) connected, a last section says w
 watching the Lightning network or the chain could learn about the node itself — worked out from
 what your node already tells this app with its read-only credential. Each finding has a line of
 **what an observer sees**, and **Why? · What you can do**. Your node's addresses are only ever
-shown by kind (onion, IPv4, IPv6), never the address itself.
+shown by kind or count (onion, IPv4, IPv6, or addresses this app can't classify), never the
+address itself.
 
 ![Your Lightning node: "Open channels: 2 public · 1 private · 0 Taproot."; Exposed — "Your node announces 1 IPv4 address to the Lightning network." with what an observer sees and Why? · What you can do opened; Caution — "Your node announces both an onion address and a clearnet one."; Caution — "2 invoices you issued carried route hints"; then What you can do: Exposed "Announce only your onion address", Caution "Prefer private or Taproot channels", Caution "Keep the change of a public channel's funding apart" with the coin](../images/privacy-lightning.png)
 
@@ -185,7 +190,9 @@ page says so:
 | **A public channel of your node was funded with coins you marked KYC** | Caution | The channel's announcement points at its funding: coins tied to your identity there tie your node to it. Channels that may have been public count too. | Fund channels with coins you marked non-KYC. |
 
 A node that announces **only an onion address** is told so — that is the private setup, not a
-finding. Invoices stored before the app recorded route hints are counted as *not checked yet*;
+finding. A node that announces an address this app can't classify (such as a host name, or an
+old onion address) is told how many, and that a name can lead to where it runs; it is not told
+that nothing stands out. Invoices stored before the app recorded route hints are counted as *not checked yet*;
 **Rescan from scratch** (Settings → Data) fetches them again. With a Core Lightning node, the
 report uses its closed-channel list too, and its stored invoices' route-hint counts. Core
 Lightning does not say whether a channel is Taproot, so the Taproot count is left out and the
@@ -281,8 +288,10 @@ At 100 %, every step shows its details:
 ![The same history with Hide amounts on: amounts and labels masked, the tree unchanged](../images/coin-history-hidden.png)
 
 The history is worked out when you open it, and again when your coins change, from your local
-history and the pending transactions. Nothing is stored and no request goes anywhere. A coin
-that isn't yours, or that your node hasn't seen yet, shows a message instead.
+history, the pending transactions, and the stored answers of your own server about the addresses
+you paid ([Settings → Privacy](settings.md#settings--privacy)). The history itself is not stored,
+and opening it sends no request. A coin that isn't yours, or that your node hasn't seen yet, shows
+a message instead.
 
 ---
 

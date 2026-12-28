@@ -596,6 +596,67 @@ fn same_address_runs_give_one_note_each() {
     assert!(advice::advice(&[plain], &coins, &[], &[]).is_empty());
 }
 
+/// Dust at an address that still holds your coins: the dust coin keeps its freeze advice and
+/// is left out of the same-address runs, so no coin is told both to stay frozen and to be fine
+/// to spend with its address's other coins.
+#[test]
+fn dust_at_an_address_is_left_out_of_same_address_advice() {
+    let at_address = |two_other: bool| {
+        let a = addr('w', 1);
+        let mut rows = vec![
+            funding(1, 500_000, &a),
+            tx(2)
+                .foreign(Some(10_000))
+                .out(546, Some(a.clone()), MINE)
+                .out(9_000, Some(addr('w', 0xaa)), EXT),
+        ];
+        if two_other {
+            rows.push(funding(3, 300_000, &a));
+        }
+        let txs = history(&rows);
+        let ix = history::coins_index(&txs, &LabelIndex::default(), &config(), &Default::default());
+        let report = super::report(&txs, &ix, &settings());
+        let refs: Vec<String> = rows.iter().map(|r| r.at(0)).collect();
+        (report, refs)
+    };
+    let same = |report: &Report| -> Vec<Vec<String>> {
+        report
+            .advice
+            .iter()
+            .filter_map(|a| match &a.kind {
+                AdviceKind::SameAddress { coins, .. } => Some(coins.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let frozen = |report: &Report| -> Vec<String> {
+        report
+            .advice
+            .iter()
+            .filter_map(|a| match &a.kind {
+                AdviceKind::FreezeDust { coins } => Some(coins.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    };
+    // The dust coin and one other coin at the address: only the freeze advice stays.
+    let (one, refs) = at_address(false);
+    assert_eq!(frozen(&one), [refs[1].clone()]);
+    assert!(
+        same(&one).is_empty(),
+        "leaving the dust out leaves one coin at the address: no same-address advice"
+    );
+    // The dust coin and two other coins: the same-address advice names those two only.
+    let (two, refs) = at_address(true);
+    assert_eq!(frozen(&two), [refs[1].clone()]);
+    assert_eq!(
+        same(&two),
+        [vec![refs[0].clone(), refs[2].clone()]],
+        "the dust coin stays out of the run; the other two still share the advice"
+    );
+}
+
 #[test]
 fn advice_is_sorted_most_serious_first_and_stable_within_a_level() {
     use Origin::{Kyc, NonKyc, Unknown};

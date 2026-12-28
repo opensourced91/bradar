@@ -39,13 +39,14 @@
   const coinAmt = (x, opts) => known(x.u.value) ? amt(x.u.value, opts)
     : `<span class="muted">amount unknown</span>`;
 
-  // The summary's first two sentences (pure): counts per level, groups and loose coins.
-  function summaryText(counts, named, loose) {
+  // The summary's first two sentences (pure): counts per level, groups and loose coins. With no
+  // named group it says what this app found; a close-in-time pair points below.
+  function summaryText(counts, named, loose, close = false) {
     const n = counts.total;
     const e = counts.exposed, c = counts.caution, t = counts.note, z = counts.none;
     const groups = named
       ? `Your coins form <b>${fmtNum(named)} ${plural2(named, "group", "groups")} an observer could link</b>.`
-      : "An observer couldn't link any two of your coins.";
+      : `This app found no link on the blockchain between any two of your coins.${close ? " Some were spent close in time, though: see below." : ""}`;
     const looseText = named && loose
       ? ` ${fmtNum(loose)} ${plural2(loose, "coin isn't", "coins aren't")} linked to any other.` : "";
     if (!e && !c && !t) {
@@ -142,7 +143,9 @@
     const held = groups.filter(g => g.coins.length);
     const named = held.filter(g => g.letter).length;
     const loose = held.filter(g => !g.letter).length;
-    const t = summaryText(counts, named, loose);
+    const close = advice.some(a => a?.kind === "close_in_time" && hasOwn(LEVEL_NAMES, a.level) &&
+      Array.isArray(a.pairs) && a.pairs.length > 0);
+    const t = summaryText(counts, named, loose, close);
     const visible = list.filter(x => {
       const k = keyReason(x.c);
       return k === "taproot" || k === "spent_from";
@@ -857,8 +860,16 @@
     const a = L.announced;
     if (a && typeof a === "object") {
       const clear = (Number(a.ipv4) || 0) + (Number(a.ipv6) || 0);
-      if (!clear && Number(a.onion) > 0) parts.push("Your node announces only an onion address — an observer can reach it without learning where it runs.");
-      else if (!clear && !Number(a.onion) && !Number(a.other)) parts.push("Your node announces no address.");
+      const onion = Number(a.onion) || 0;
+      const other = Number(a.other) || 0;
+      if (other > 0) {
+        const n = plural2(other, "address", "addresses");
+        parts.push(onion > 0
+          ? `Your node announces an onion address and ${fmtNum(other)} other ${n} this app can't classify. A name can lead to where it runs.`
+          : `Your node announces ${fmtNum(other)} ${n} this app can't classify. A name can lead to where it runs.`);
+      }
+      if (!clear && !(other > 0) && onion > 0) parts.push("Your node announces only an onion address — an observer can reach it without learning where it runs.");
+      else if (!clear && !(other > 0) && !(onion > 0)) parts.push("Your node announces no address.");
     }
     const c = L.channels;
     if (c && typeof c === "object") {
@@ -875,10 +886,11 @@
     const facts = lnFactsText(L).map(t => `<p class="stat-line">${esc(t)}</p>`).join("");
     const notChecked = lnUnavailableHTML(L);
     const unchecked = Number(L.invoices_unchecked) || 0;
+    const unclear = Number(L.announced?.other) > 0;
     return `<section aria-labelledby="h-pv-ln"><h2 id="h-pv-ln">Your Lightning node</h2>
       <p class="hint">What someone watching the Lightning network or the chain could learn about your node — worked out on this device from what your node already shares with this app.</p>
       ${facts}
-      ${findings.length ? `<ul class="pv-list">${findings.join("")}</ul>` : (notChecked ? "" : `<p class="msg">Nothing an observer could learn about your node stands out.</p>`)}
+      ${findings.length ? `<ul class="pv-list">${findings.join("")}</ul>` : (notChecked || unclear ? "" : `<p class="msg">Nothing an observer could learn about your node stands out.</p>`)}
       ${notChecked}
       ${unchecked ? `<p class="note">${esc(lnPlural(unchecked, "older invoice"))} ${unchecked === 1 ? "hasn't" : "haven't"} been checked for route hints yet. <b>Rescan from scratch</b> (Settings → Data) fetches ${unchecked === 1 ? "it" : "them"} again.</p>` : ""}
       ${advice.length ? `<h3>What you can do</h3><ol class="pv-list advice">${advice.join("")}</ol>` : ""}</section>`;

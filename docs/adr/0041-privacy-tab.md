@@ -96,3 +96,14 @@ can do*: one row for all sources together, then one per source. A source is link
 of a group in which it directly knows at least one coin, so the groups and the links that explain
 them stay the ones decided here. The advice gets one new item, *Keep each source's coins apart*
 (Caution).
+
+**2026-12-28 — dust stays out of same-address advice.** A dust-noted coin is told to stay
+frozen; it is also left out of the same-address run, so no coin gets both pieces of advice. A
+run with fewer than two other coins leaves no same-address advice.
+
+**2026-12-28 — the summary says what the app found.** With no named group the summary says
+*This app found no link on the blockchain between any two of your coins.* instead of *An
+observer couldn't link any two of your coins.* (timing or a picked change can still link them),
+and adds *Some were spent close in time, though: see below.* when a close-in-time advice item is
+shown. The guide's *Not linked* wording follows: the coins for which this app found no link to
+another coin you hold.

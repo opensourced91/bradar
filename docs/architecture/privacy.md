@@ -368,7 +368,8 @@ without an address is alone). For each group:
 - **order** — a depth-first walk (preorder) of its tree from the address of its oldest coin,
   links in the order they were found; the coins at one address listed together, oldest first.
   Neighbours in a tree walk are close, so the path between two listed coins is short, and coins at
-  one address are always next to each other (which the *same address* advice relies on);
+  one address are always next to each other (which the *same address* advice relies on, skipping
+  dust-noted coins);
 - **links** — `links[i]` explains `coins[i]` and `coins[i + 1]`: `[same_address]`, or the tree's
   path between their addresses, in order;
 - **`kyc` / `non_kyc`** — `kyc`: the group holds a coin **known to a KYC source** (D67 §2), **spent
@@ -396,7 +397,7 @@ source names, returning data (`AdviceKind`, tagged JSON) that the page words:
 | `freeze_dust` | Caution | unspent coins with a dust note | `coins` |
 | `change_with_mixed` | Caution | coinjoin change **and** mixed outputs | `change`, `mixed` |
 | `mixed_together` | Caution | two mixed outputs or more | `coins` |
-| `same_address` | Note | coins at one address (a run joined by `same_address`) | `group`, `coins` |
+| `same_address` | Note | coins at one address (a run joined by `same_address`), dust-noted coins left out | `group`, `coins` |
 
 Groups are indexes into `groups`, coins `txid:vout` in the groups' order. The rules push in the
 order above, then `sort_by_key(|a| Reverse(a.level))` — a **stable** sort over the derived `Ord`
@@ -427,8 +428,10 @@ hold facts and end with *Advice: ↑ 1 · ↑ 5* buttons (`adviceIndex` numbers 
 each to the groups and wallets it is about, `backLinksHTML` writes the links; the focus moves
 to the item's title).
 
-- **Summary** — `summaryText` (coins per level and groups in sentences, never a score), and
-  `levelBarHTML`: a thin stacked SVG bar (rect
+- **Summary** — `summaryText` (coins per level and groups in sentences, never a score; with no
+  named group it says *This app found no link on the blockchain between any two of your coins.*,
+  and adds *Some were spent close in time, though: see below.* when a valid close-in-time advice
+  item is present), and `levelBarHTML`: a thin stacked SVG bar (rect
   geometry as attributes — the CSP forbids `style`), weighed by value, or **counted** when
   *Hide amounts* is on (and it says so), with a key and an `aria-label`. When any coin's key is
   visible (`taproot` or `spent_from`, D66), `privacySummaryHTML` adds one sentence from the same

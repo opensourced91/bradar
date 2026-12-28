@@ -72,8 +72,36 @@
     check(!$("privacy-body").innerHTML.includes("Your Lightning node"), "no node: no Lightning section");
     eq(BT.lnFactsText({ announced: { onion: 2, ipv4: 0, ipv6: 0, other: 0 } }),
        ["Your node announces only an onion address — an observer can reach it without learning where it runs."], "only an onion: said to be fine");
+    eq(BT.lnFactsText({ announced: { onion: 1, ipv4: 0, ipv6: 0, other: 1 } }),
+       ["Your node announces an onion address and 1 other address this app can't classify. A name can lead to where it runs."],
+       "an onion and one unclassified address: not only an onion");
+    eq(BT.lnFactsText({ announced: { onion: 1, ipv4: 0, ipv6: 0, other: 3 } }),
+       ["Your node announces an onion address and 3 other addresses this app can't classify. A name can lead to where it runs."],
+       "an onion and several unclassified addresses");
+    eq(BT.lnFactsText({ announced: { onion: 0, ipv4: 0, ipv6: 0, other: 1 } }),
+       ["Your node announces 1 address this app can't classify. A name can lead to where it runs."],
+       "one unclassified address alone: said, never nothing");
+    eq(BT.lnFactsText({ announced: { onion: 0, ipv4: 0, ipv6: 0, other: 2 } }),
+       ["Your node announces 2 addresses this app can't classify. A name can lead to where it runs."],
+       "several unclassified addresses alone");
+    eq(BT.lnFactsText({ announced: { onion: 0, ipv4: 1, ipv6: 1, other: 0 } }), [],
+       "clear-net addresses: the findings speak, not the facts line");
+    eq(BT.lnFactsText({ announced: { onion: 0, ipv4: 1, ipv6: 0, other: 1 } }),
+       ["Your node announces 1 address this app can't classify. A name can lead to where it runs."],
+       "a clear-net address does not hide an unclassified one");
     eq(BT.lnFactsText({ announced: { onion: 0, ipv4: 0, ipv6: 0, other: 0 } }), ["Your node announces no address."], "nothing announced: said");
     check(BT.lnPrivacyHTML({ findings: [], advice: [] }, new Map()).includes("Nothing an observer could learn about your node stands out."), "no findings: says so");
+    const lnNameOnly = unesc(BT.lnPrivacyHTML({ announced: { onion: 0, ipv4: 0, ipv6: 0, other: 1 }, findings: [], advice: [] }, new Map()));
+    check(lnNameOnly.includes("Your node announces 1 address this app can't classify.") &&
+          !lnNameOnly.includes("Nothing an observer could learn about your node stands out."),
+          "an unclassified address only: not shown as nothing stands out");
+    const lnOnionName = unesc(BT.lnPrivacyHTML({ announced: { onion: 1, ipv4: 0, ipv6: 0, other: 1 }, findings: [], advice: [] }, new Map()));
+    check(lnOnionName.includes("Your node announces an onion address and 1 other address this app can't classify.") &&
+          !lnOnionName.includes("only an onion") &&
+          !lnOnionName.includes("Nothing an observer could learn about your node stands out."),
+          "an onion and an unclassified address: not only an onion, not nothing stands out");
+    const lnHostileOther = BT.lnPrivacyHTML({ announced: { onion: 0, ipv4: 0, ipv6: 0, other: "<img src=x>" }, findings: [], advice: [] }, new Map());
+    check(!lnHostileOther.includes("<img") && !lnHostileOther.includes("classify"), "a non-numeric count from the node is ignored, never printed");
     // Core Lightning: no Taproot marker — not reported, never "0 Taproot"; a finding with no
     // source is named as not checked (escaped), never shown as "nothing stands out".
     const lnUnknown = BT.lnPrivacyHTML({
