@@ -44,8 +44,7 @@ score, and amber is used, never red (D37).
   - **Don't spend coinjoin change with mixed coins** (Caution) — when you hold both.
   - **Don't merge mixed coins together** (Caution) — when you hold two mixed coins or more.
   - **Coins at the same address are already linked — spending them together costs no extra
-    privacy** (Note) — one per address with two coins or more; dust-noted coins stay out of
-    the run (they are told to stay frozen), so fewer than two other coins leave no advice.
+    privacy** (Note) — one per address with two coins or more.
   - Nothing to advise: the page says so (and repeats the basics: a fresh address, coin control).
 - **Hide amounts**: amounts masked as everywhere, the value bars dropped, labels masked; each coin
   keeps its address and origin dot; the summary bar **counts coins** instead of weighing them,
@@ -99,8 +98,8 @@ them stay the ones decided here. The advice gets one new item, *Keep each source
 (Caution).
 
 **2026-12-28 — dust stays out of same-address advice.** A dust-noted coin is told to stay
-frozen; it is also left out of the same-address run, so no coin gets both advice. A run with
-fewer than two other coins leaves no same-address advice.
+frozen; it is also left out of the same-address run, so no coin gets both pieces of advice. A
+run with fewer than two other coins leaves no same-address advice.
 
 **2026-12-28 — the summary says what the app found.** With no named group the summary says
 *This app found no link on the blockchain between any two of your coins.* instead of *An
