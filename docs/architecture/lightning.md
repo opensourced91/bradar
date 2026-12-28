@@ -668,7 +668,9 @@ unknown are not rewritten, and rows a channel list no longer names stay as histo
 | `ln_channel_close` (coin) | the coin came out of a **classic** channel's close: the funding output's script type as the close's input shows it (P2WSH classic, P2TR Taproot), else what the node said; unknown → nothing | Note |
 
 An onion-only node is not a finding: `LightningReport.announced` lets the page say it is fine.
-The funding tx's own merge stays the common-input-ownership finding (Activity's sentence says
+An address of kind `other` (a name, an old onion) is not a clearnet finding either, but the page
+says how many it can't classify and that a name can lead to where the node runs, never that
+nothing stands out. The funding tx's own merge stays the common-input-ownership finding (Activity's sentence says
 *to open a Lightning channel*). "From a channel" follows the coin history's rule (D48): a tx
 spending a channel point, a close's output that isn't yours (a sweep), or a recorded close. The
 funding change is any coin of yours a funding tx created (the funding output is never yours) — no

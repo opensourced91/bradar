@@ -83,3 +83,11 @@ node's addresses are only counted, never kept, and aliases are escaped and shown
 The Privacy tab gains one section, and the Lightning tab one line pointing to it. A failure to
 read the facts for `privacy_findings` only leaves that field out, so the Lightning view still
 loads.
+
+## Amendments
+
+**2026-12-28 — announced addresses the app can't classify.** An address of kind `other` (a DNS
+name, an old onion, no port) stays out of `clearnet()` and is not a finding. The page no longer
+calls a node with one "only an onion" or says nothing stands out: it says how many addresses it
+can't classify (with the onion, when there is one) and that a name can lead to where it runs.
+Only a node that announces nothing else is called *only an onion* or fine.

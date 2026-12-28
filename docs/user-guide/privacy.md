@@ -167,7 +167,8 @@ With a [Lightning node](lightning.md#lightning) connected, a last section says w
 watching the Lightning network or the chain could learn about the node itself — worked out from
 what your node already tells this app with its read-only credential. Each finding has a line of
 **what an observer sees**, and **Why? · What you can do**. Your node's addresses are only ever
-shown by kind (onion, IPv4, IPv6), never the address itself.
+shown by kind or count (onion, IPv4, IPv6, or addresses this app can't classify), never the
+address itself.
 
 ![Your Lightning node: "Open channels: 2 public · 1 private · 0 Taproot."; Exposed — "Your node announces 1 IPv4 address to the Lightning network." with what an observer sees and Why? · What you can do opened; Caution — "Your node announces both an onion address and a clearnet one."; Caution — "2 invoices you issued carried route hints"; then What you can do: Exposed "Announce only your onion address", Caution "Prefer private or Taproot channels", Caution "Keep the change of a public channel's funding apart" with the coin](../images/privacy-lightning.png)
 
@@ -185,7 +186,9 @@ page says so:
 | **A public channel of your node was funded with coins you marked KYC** | Caution | The channel's announcement points at its funding: coins tied to your identity there tie your node to it. Channels that may have been public count too. | Fund channels with coins you marked non-KYC. |
 
 A node that announces **only an onion address** is told so — that is the private setup, not a
-finding. Invoices stored before the app recorded route hints are counted as *not checked yet*;
+finding. A node that announces an address this app can't classify (such as a host name, or an
+old onion address) is told how many, and that a name can lead to where it runs; it is not told
+that nothing stands out. Invoices stored before the app recorded route hints are counted as *not checked yet*;
 **Rescan from scratch** (Settings → Data) fetches them again. With a Core Lightning node, the
 report uses its closed-channel list too, and its stored invoices' route-hint counts. Core
 Lightning does not say whether a channel is Taproot, so the Taproot count is left out and the
