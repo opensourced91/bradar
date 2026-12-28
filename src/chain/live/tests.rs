@@ -1696,6 +1696,8 @@ fn an_over_budget_pending_refresh_goes_offline_without_partial_results() {
         &db,
         Timing {
             pending_budget: ReplyBudget::new("pending test", 1024 * 1024, 0),
+            backoff_min: Duration::from_secs(30),
+            backoff_max: Duration::from_secs(30),
             ..timing()
         },
     );
@@ -1790,8 +1792,11 @@ fn every_connection_identifies_itself_first_and_once() {
     assert_eq!(node.requests_for("server.version", ""), 1);
 
     node.drop_clients();
-    engine.wait_for("offline", |v| v.phase == "offline");
-    live(&engine);
+    // The second connection stays true; the short Offline moment (50 ms backoff) can pass
+    // between looks, and then never comes back.
+    engine.wait_for("reconnected", |v| {
+        v.phase == "live" && node.requests_of("server.version") >= 2
+    });
     assert_eq!(node.targets().len(), 2);
     assert_eq!(node.requests_of("server.version"), 2);
     assert_eq!(node.requests_for("server.version", ""), 2);
@@ -2354,7 +2359,18 @@ fn past_the_depth_limit_spent_coins_stay_unknown() {
 // pending txs are unavailable (not an empty list).
 #[test]
 fn too_many_pending_txs_is_misbehaving() {
-    let (node, _path, _db, engine) = start_demo(fake::demo_chain(), "live_pending_cap");
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let path = TempPath::db("live_pending_cap");
+    let db = open_db(&path);
+    let engine = start(
+        &node,
+        &db,
+        Timing {
+            backoff_min: Duration::from_secs(30),
+            backoff_max: Duration::from_secs(30),
+            ..timing()
+        },
+    );
     live(&engine);
     node.pay_many(&fake::address(&seg(), 0, 5), 1_000, MAX_PENDING_TXS); // + the demo's
     let view = engine.wait_for("offline", |v| v.phase == "offline");
