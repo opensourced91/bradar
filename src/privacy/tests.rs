@@ -18,9 +18,10 @@ use serde_json::json;
 // BIP84 test-vector account xpub (public test data, never a real wallet).
 const XPUB: &str = "xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V";
 
-/// Two wallet ids.
+/// Three wallet ids.
 pub(super) const W: &str = "wallet1a";
 pub(super) const W2: &str = "wallet2b";
+pub(super) const W3: &str = "wallet3c";
 
 /// A mainnet address of script type `kind` (`'w'` p2wpkh, `'t'` p2tr, `'s'` p2wsh, `'h'` p2sh,
 /// `'l'` p2pkh), distinct per `tag`. Nobody's keys: just well-formed programs.
@@ -595,19 +596,22 @@ fn change_heuristics_pointing_at_the_wrong_output_stay_silent() {
 }
 
 #[test]
-fn change_needs_a_spend_with_one_change_and_an_external_output() {
+fn change_needs_a_spend_with_one_change() {
     // Received: no input of yours.
     let received = Tx::default()
         .input(Some(50_000), Some(addr('w', 9)), EXT)
         .output(30_000, Some(addr('w', 1)), MINE)
         .output(19_000, Some(addr('w', 0xaa)), EXT);
     assert_eq!(change_reasons(&received, &no_index()), None);
-    // To yourself: no external output.
+    // To yourself: no external output; the single change-chain output is the change.
     let internal = Tx::default()
         .input(Some(50_000), Some(addr('w', 1)), MINE)
         .output(30_000, Some(addr('w', 2)), MINE)
         .output(19_000, Some(addr('w', 3)), MY_CHANGE);
-    assert_eq!(change_reasons(&internal, &no_index()), None);
+    assert_eq!(
+        change_reasons(&internal, &no_index()),
+        Some((vec![ChangeReason::RoundPayment], vec![1]))
+    );
     // Two owned outputs + an external one: the change chain decides which is the change.
     let both = Tx::default()
         .input(Some(100_000), Some(addr('w', 1)), MINE)
@@ -625,6 +629,51 @@ fn change_needs_a_spend_with_one_change_and_an_external_output() {
         .output(50_000, Some(addr('w', 2)), MINE)
         .output(19_000, Some(addr('w', 3)), MINE);
     assert_eq!(change_reasons(&unclear, &no_index()), None);
+}
+
+#[test]
+fn a_move_between_your_own_wallets_needs_one_change_output() {
+    // One change-chain output among your outputs: the move's change is identifiable.
+    let one_change = Tx::default()
+        .input(Some(100_000), Some(addr('w', 1)), MINE)
+        .output(30_000, Some(addr('w', 2)), Some((W2, 0)))
+        .output(19_000, Some(addr('w', 3)), MY_CHANGE);
+    assert_eq!(
+        change_reasons(&one_change, &no_index()),
+        Some((vec![ChangeReason::RoundPayment], vec![1]))
+    );
+    // Two change-chain outputs: the app can't tell which one is the change.
+    let two_change = Tx::default()
+        .input(Some(100_000), Some(addr('w', 1)), MINE)
+        .output(60_000, Some(addr('w', 2)), MY_CHANGE)
+        .output(39_000, Some(addr('w', 3)), MY_CHANGE);
+    assert_eq!(change_reasons(&two_change, &no_index()), None);
+    // No output on the change chain: no change is known.
+    let no_change = Tx::default()
+        .input(Some(100_000), Some(addr('w', 1)), MINE)
+        .output(60_000, Some(addr('w', 2)), MINE)
+        .output(39_000, Some(addr('w', 3)), Some((W2, 0)));
+    assert_eq!(change_reasons(&no_change, &no_index()), None);
+    // Three of your wallets: input from one, the payment in the second, the change in the third.
+    let three = Tx::default()
+        .input(Some(100_000), Some(addr('w', 1)), MINE)
+        .output(30_000, Some(addr('w', 2)), Some((W2, 0)))
+        .output(19_000, Some(addr('w', 3)), Some((W3, 1)));
+    assert_eq!(
+        change_reasons(&three, &no_index()),
+        Some((vec![ChangeReason::RoundPayment], vec![1]))
+    );
+    // A consolidation (three inputs, one owned output): a consolidation, not a change.
+    let consolidation = Tx::default()
+        .input(Some(50_000), Some(addr('w', 1)), MINE)
+        .input(Some(40_000), Some(addr('w', 2)), MINE)
+        .input(Some(30_000), Some(addr('w', 3)), MINE)
+        .output(118_000, Some(addr('w', 4)), MINE);
+    assert_eq!(change_reasons(&consolidation, &no_index()), None);
+    assert_eq!(
+        kinds(&analyze(&consolidation.view(), &no_index(), &settings())),
+        vec![&FindingKind::Consolidation { count: 3 }]
+    );
 }
 
 #[test]

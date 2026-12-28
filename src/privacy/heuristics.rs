@@ -314,6 +314,21 @@ pub(super) fn real_change(tx: &TxView<'_>) -> Option<usize> {
     }
 }
 
+/// The change of a move between your own addresses: every output is yours (at least two)
+/// and exactly one sits on the change chain. An observer sees an ordinary payment and can pick
+/// it as well.
+fn self_transfer_change(tx: &TxView<'_>) -> Option<usize> {
+    if tx.owned_inputs().next().is_none()
+        || tx.outputs.len() < 2
+        || tx.outputs.iter().any(|o| o.owned.is_none())
+    {
+        return None;
+    }
+    single(positions(&tx.outputs, |o| {
+        o.owned.is_some_and(|w| w.chain == CHANGE_CHAIN)
+    }))
+}
+
 /// Positions (not `n`) of the coins matching `pred`.
 fn positions(coins: &[Coin<'_>], pred: impl Fn(&Coin<'_>) -> bool) -> Vec<usize> {
     coins
@@ -393,9 +408,11 @@ fn by_reused_address(tx: &TxView<'_>, index: &HistoryIndex) -> Option<usize> {
     single(positions(&tx.outputs, reused))
 }
 
-/// **Change identifiable — Caution.** For a spend with one real change output of yours (see
-/// [`real_change`]) and at least one external output, run the observer's four change
-/// heuristics **without** using ownership — [script type](by_script_type),
+/// **Change identifiable — Caution.** For a spend with one real change output of yours — one
+/// owned output beside an external output ([`real_change`]), or the single output on the change
+/// chain when every output is yours (a move between your own wallets;
+/// [`self_transfer_change`]) — run the observer's four change heuristics **without** using
+/// ownership — [script type](by_script_type),
 /// [round payment](by_round_payment), [unnecessary input](by_unnecessary_input),
 /// [reused address](by_reused_address), and your wallet's
 /// [change position](super::fingerprint::by_position) habit (D43). Each either picks one output
@@ -404,7 +421,7 @@ fn by_reused_address(tx: &TxView<'_>, index: &HistoryIndex) -> Option<usize> {
 /// guess right, and the finding lists the reasons. When a pick points at another output, the
 /// heuristics disagree or are wrong about you — nothing is reported. Not for a coinjoin.
 pub fn change_identifiable(tx: &TxView<'_>, index: &HistoryIndex, _: &Settings) -> Vec<Finding> {
-    let Some(change) = real_change(tx) else {
+    let Some(change) = real_change(tx).or_else(|| self_transfer_change(tx)) else {
         return Vec::new();
     };
     if detect_coinjoin(tx).is_some() {
