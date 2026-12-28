@@ -39,13 +39,14 @@
   const coinAmt = (x, opts) => known(x.u.value) ? amt(x.u.value, opts)
     : `<span class="muted">amount unknown</span>`;
 
-  // The summary's first two sentences (pure): counts per level, groups and loose coins.
-  function summaryText(counts, named, loose) {
+  // The summary's first two sentences (pure): counts per level, groups and loose coins. With no
+  // named group it says what this app found; a close-in-time pair points below.
+  function summaryText(counts, named, loose, close = false) {
     const n = counts.total;
     const e = counts.exposed, c = counts.caution, t = counts.note, z = counts.none;
     const groups = named
       ? `Your coins form <b>${fmtNum(named)} ${plural2(named, "group", "groups")} an observer could link</b>.`
-      : "An observer couldn't link any two of your coins.";
+      : `This app found no link on the blockchain between any two of your coins.${close ? " Some were spent close in time, though: see below." : ""}`;
     const looseText = named && loose
       ? ` ${fmtNum(loose)} ${plural2(loose, "coin isn't", "coins aren't")} linked to any other.` : "";
     if (!e && !c && !t) {
@@ -142,7 +143,9 @@
     const held = groups.filter(g => g.coins.length);
     const named = held.filter(g => g.letter).length;
     const loose = held.filter(g => !g.letter).length;
-    const t = summaryText(counts, named, loose);
+    const close = advice.some(a => a?.kind === "close_in_time" && hasOwn(LEVEL_NAMES, a.level) &&
+      Array.isArray(a.pairs) && a.pairs.length > 0);
+    const t = summaryText(counts, named, loose, close);
     const visible = list.filter(x => {
       const k = keyReason(x.c);
       return k === "taproot" || k === "spent_from";

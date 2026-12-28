@@ -309,9 +309,33 @@
           "a failed report: the error, nothing made up");
     // Pure wording.
     eq(BT.summaryText({ total: 4, exposed: 0, caution: 0, note: 0, none: 4 }, 0, 4),
-       { levels: "None of your 4 coins have a privacy note.", groups: "An observer couldn't link any two of your coins." }, "summary: nothing to note, nothing linked");
+       { levels: "None of your 4 coins have a privacy note.", groups: "This app found no link on the blockchain between any two of your coins." }, "summary: nothing to note, nothing linked");
+    eq(BT.summaryText({ total: 4, exposed: 0, caution: 0, note: 0, none: 4 }, 0, 4, true),
+       { levels: "None of your 4 coins have a privacy note.", groups: "This app found no link on the blockchain between any two of your coins. Some were spent close in time, though: see below." },
+       "summary: nothing linked, with coins spent close in time");
     eq(BT.summaryText({ total: 3, exposed: 0, caution: 1, note: 1, none: 1 }, 1, 0).levels,
        "None of your 3 coins is Exposed, but 1 needs caution. 1 has a note; the other 1 has none.", "summary: no Exposed, some caution");
+    // No named group, but two coins spent close in time: the summary says what the app found
+    // and points to the close-in-time advice below.
+    {
+      const loose = pvRep.groups.filter(g => !g.letter).slice(-2);
+      const refs = loose.flatMap(g => g.coins);
+      const closePair = { kind: "close_in_time", pairs: [[0, 1]], kyc: false, level: "note" };
+      const closeRep = {
+        ...pvRep,
+        coins: pvRep.coins.filter(c => refs.includes(`${c.txid}:${c.vout}`)),
+        groups: loose.map((g, i) => ({ ...g, close_in_time: [{ group: 1 - i, txid: "ab".repeat(32), other_txid: "cd".repeat(32), blocks: 2, times: 1, level: "note" }] })),
+        advice: [closePair],
+        wallets: [],
+      };
+      BT = boot({ hash: "#overview" }); await settle();
+      routes.unshift(["/api/privacy", [200, closeRep]]);
+      G.location.hash = "#privacy"; fire("hashchange"); await settle();
+      const closeText = unesc($("privacy-body").innerHTML.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ");
+      check(closeText.includes("This app found no link on the blockchain between any two of your coins. Some were spent close in time, though: see below.") &&
+            !closeText.includes("An observer couldn't link any two of your coins."),
+            "summary with no link but a close-in-time pair: what the app found, and points below");
+    }
     check(BT.levelBarHTML([{ c: { level: "exposed" }, u: { value: 1 } }, { c: { level: null }, u: { value: 100000 } }]).includes("Exposed <b>&lt;1%</b>"),
           "a share that rounds to 0 but isn't nothing reads <1%");
     eq(BT.linkStepsHTML([{ kind: "same_address" }]), "same address", "link: same address");

@@ -428,8 +428,10 @@ hold facts and end with *Advice: ↑ 1 · ↑ 5* buttons (`adviceIndex` numbers 
 each to the groups and wallets it is about, `backLinksHTML` writes the links; the focus moves
 to the item's title).
 
-- **Summary** — `summaryText` (coins per level and groups in sentences, never a score), and
-  `levelBarHTML`: a thin stacked SVG bar (rect
+- **Summary** — `summaryText` (coins per level and groups in sentences, never a score; with no
+  named group it says *This app found no link on the blockchain between any two of your coins.*,
+  and adds *Some were spent close in time, though: see below.* when a valid close-in-time advice
+  item is present), and `levelBarHTML`: a thin stacked SVG bar (rect
   geometry as attributes — the CSP forbids `style`), weighed by value, or **counted** when
   *Hide amounts* is on (and it says so), with a key and an `aria-label`. When any coin's key is
   visible (`taproot` or `spent_from`, D66), `privacySummaryHTML` adds one sentence from the same

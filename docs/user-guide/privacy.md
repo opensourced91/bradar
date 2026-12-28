@@ -17,6 +17,9 @@ how the payments you made were spent next (see [Settings → Privacy](settings.m
 - How many of your coins are **Exposed**, how many need **caution**, how many have a note and how
   many have none.
 - How many **groups** an observer could link, and how many coins aren't linked to any other.
+  When no link is found between any two coins, it says what this app found (*This app found no
+  link on the blockchain between any two of your coins.*), and when some were spent close in
+  time it points to that advice below.
 - How many coins have their **public key visible on the blockchain**, and their total:
   *N coins (X BTC) have their public key visible on the blockchain* (with the page's unit and
   subject to *Hide amounts*). It counts the keys already visible — Taproot outputs and
@@ -113,8 +116,9 @@ each of them can tie to you:
 - A card lists only the coins you hold. When its KYC link comes from a coin you have already
   spent, it says so: *Linked to a coin known to a KYC source and already spent.* — on a KYC + non-KYC
   card, the advice item about the group says it instead.
-- **Not linked** lists the coins an observer can't tie to any other coin you hold: those with
-  notes first (the most serious first), then the largest — five, then **Show N more coins**.
+- **Not linked** lists the coins for which this app found no link to another coin you hold:
+  those with notes first (the most serious first), then the largest — five, then **Show N more
+  coins**.
 - **A long card** keeps its five most important coins (the most serious level first, then the
   largest) in their place in the chain; the coins between them, with the lines that link them,
   fold where they are into a row like *▸ 3 more coins · 0.00 120 000 BTC* that opens in place.
@@ -284,8 +288,10 @@ At 100 %, every step shows its details:
 ![The same history with Hide amounts on: amounts and labels masked, the tree unchanged](../images/coin-history-hidden.png)
 
 The history is worked out when you open it, and again when your coins change, from your local
-history and the pending transactions. Nothing is stored and no request goes anywhere. A coin
-that isn't yours, or that your node hasn't seen yet, shows a message instead.
+history, the pending transactions, and the stored answers of your own server about the addresses
+you paid ([Settings → Privacy](settings.md#settings--privacy)). The history itself is not stored,
+and opening it sends no request. A coin that isn't yours, or that your node hasn't seen yet, shows
+a message instead.
 
 ---
 
