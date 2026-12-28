@@ -7,7 +7,7 @@ use super::coins::{self, CoinPrivacy, KeyVisible, PEEL_CHAIN_MIN};
 use super::graph::{self, Graph, LinkKind};
 use super::groups::LinkStep;
 use super::sources::{self, KnownSource, Knows};
-use super::tests::{EXT, MINE, MY_CHANGE, W, Who, addr, settings};
+use super::tests::{EXT, MINE, MY_CHANGE, W, W2, Who, addr, settings};
 use super::*;
 use crate::labels::{LabelIndex, LabelType, Origin, OriginFrom, outpoint_ref};
 use crate::wallet::config::Config;
@@ -303,6 +303,62 @@ fn change_is_linked_only_when_the_observer_would_pick_it() {
 }
 
 #[test]
+fn the_change_of_a_move_to_your_own_wallet_is_linked_like_a_payment() {
+    let (input, change, payee) = (addr('w', 1), addr('w', 2), addr('w', 0xaa));
+    let mut seen = Vec::new();
+    for to in [EXT, Some((W2, 0))] {
+        let fund = funding(1, 5_000_000, &input);
+        let spend = tx(2)
+            .spend(&fund, 0)
+            .out(3_000_000, Some(payee.clone()), to)
+            .out(1_998_000, Some(change.clone()), MY_CHANGE);
+        let rows = [fund, spend];
+        let mut labels = LabelIndex::default();
+        labels.insert(LabelType::Tx, rows[0].txid.clone(), "#kyc".into());
+        let r = report(&rows, &labels);
+        let c = coin(&r, &rows[1].at(1));
+        let g = graph_of(&rows);
+        seen.push((
+            g.group(&input) == g.group(&change),
+            c.level,
+            c.notes.clone(),
+            c.linked.clone(),
+            c.kyc_linked,
+        ));
+        if to.is_some() {
+            let arrived = coin(&r, &rows[1].at(0));
+            assert_eq!(
+                (arrived.level, &arrived.notes),
+                (None, &Vec::new()),
+                "the coin in your other wallet has no notes"
+            );
+            assert!(
+                arrived.linked.is_empty(),
+                "the coin in your other wallet is not linked to the change"
+            );
+            assert!(
+                g.group(&payee) != g.group(&change) && g.group(&payee) != g.group(&input),
+                "the arrived address is in another group"
+            );
+        }
+    }
+    assert_eq!(seen[0], seen[1], "same link and notes as a payment");
+    assert!(seen[1].0, "the change is linked to the spent input");
+    assert_eq!(seen[1].1, Some(Level::Caution));
+    assert!(seen[1].2.iter().any(|n| matches!(
+        n.kind,
+        FindingKind::ChangeIdentifiable { ref reasons }
+            if reasons == &vec![ChangeReason::RoundPayment]
+    )));
+    assert!(
+        seen[1]
+            .2
+            .iter()
+            .any(|n| matches!(n.kind, FindingKind::KycLink { kyc_coins: 1, .. }))
+    );
+}
+
+#[test]
 fn a_sweep_links_the_inputs_with_its_one_output() {
     let (a1, a2) = (addr('w', 1), addr('w', 2));
     let fund = funding(1, 50_000, &a1);
@@ -561,6 +617,50 @@ fn a_chain_of_whole_number_fee_rates_says_so() {
     unknown[1].meta.fee = None;
     assert!(!graph_of(&unknown).peel_fee_rates_whole(&unknown[3].txid));
     assert_eq!(graph_of(&unknown).peel_chain(&unknown[3].txid, 1), 3);
+}
+
+#[test]
+fn a_peel_chain_passes_through_a_move_to_your_own_wallet() {
+    let fund = funding(1, 100_000, &addr('w', 1));
+    let pay = tx(2)
+        .spend(&fund, 0)
+        .out(30_000, Some(addr('w', 0xa0)), EXT)
+        .out(69_000, Some(addr('w', 2)), MY_CHANGE);
+    let moved = tx(3)
+        .spend(&pay, 1)
+        .out(40_000, Some(addr('w', 0xaa)), Some((W2, 0)))
+        .out(28_000, Some(addr('w', 3)), MY_CHANGE);
+    let pay_again = tx(4)
+        .spend(&moved, 1)
+        .out(20_000, Some(addr('w', 0xa1)), EXT)
+        .out(7_000, Some(addr('w', 4)), MY_CHANGE);
+    let rows = [fund, pay, moved, pay_again];
+    let g = graph_of(&rows);
+    assert_eq!(
+        g.peel_chain(&rows[2].txid, 1),
+        2,
+        "the internal move is a payment"
+    );
+    assert_eq!(g.peel_chain(&rows[3].txid, 1), 3);
+    let r = report(&rows, &LabelIndex::default());
+    let change = coin(&r, &rows[3].at(1));
+    assert!(
+        note_kinds(change).contains(&&FindingKind::PeelChain {
+            length: 3,
+            whole_fee_rates: false
+        }),
+        "{change:?}"
+    );
+    assert_eq!(
+        g.group(&addr('w', 2)),
+        g.group(&addr('w', 4)),
+        "every change of the chain is one group"
+    );
+    assert_ne!(
+        g.group(&addr('w', 0xaa)),
+        g.group(&addr('w', 3)),
+        "the coin in your other wallet stays unlinked"
+    );
 }
 
 // ---------- origins and KYC ----------

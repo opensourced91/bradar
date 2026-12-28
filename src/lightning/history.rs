@@ -909,9 +909,11 @@ pub async fn sync<N: LightningNode>(
     if kinds.is_empty() {
         return Ok(synced);
     }
-    let failed = |e: String| Unavailable {
-        feature: "payments",
-        reason: format!("Your payments couldn't be stored ({e})."),
+    // A shared failure (binding the node, seeding metadata, reading the summary) is filed under
+    // payments; a failure inside the per-list loop is filed under and names that list.
+    let failed = |kind: Kind, e: String| Unavailable {
+        feature: kind.name(),
+        reason: format!("Your {} couldn't be stored ({e}).", kind.name()),
     };
     // Rows of another node (a different pubkey behind the configured address) go first.
     let key = pubkey.to_string();
@@ -919,7 +921,7 @@ pub async fn sync<N: LightningNode>(
         Ok(deleted) => deleted > 0,
         Err(DbStop::Stale) => return Ok(synced),
         Err(DbStop::Failed(e)) => {
-            synced.unavailable.push(failed(e));
+            synced.unavailable.push(failed(Kind::Payments, e));
             return Ok(synced);
         }
     };
@@ -935,7 +937,7 @@ pub async fn sync<N: LightningNode>(
             }
             Err(DbStop::Stale) => return Ok(synced),
             Err(DbStop::Failed(e)) => {
-                synced.unavailable.push(failed(e));
+                synced.unavailable.push(failed(Kind::Payments, e));
                 return Ok(synced);
             }
         }
@@ -951,7 +953,7 @@ pub async fn sync<N: LightningNode>(
                 reason: e.to_string(),
             }),
             Err(Stop::Db(DbStop::Stale)) => return Ok(synced),
-            Err(Stop::Db(DbStop::Failed(e))) => synced.unavailable.push(failed(e)),
+            Err(Stop::Db(DbStop::Failed(e))) => synced.unavailable.push(failed(kind, e)),
         }
     }
     let key = pubkey.to_string();
@@ -969,7 +971,7 @@ pub async fn sync<N: LightningNode>(
             synced.latest = latest;
         }
         Err(DbStop::Stale) => {}
-        Err(DbStop::Failed(e)) => synced.unavailable.push(failed(e)),
+        Err(DbStop::Failed(e)) => synced.unavailable.push(failed(Kind::Payments, e)),
     }
     Ok(synced)
 }

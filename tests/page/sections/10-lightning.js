@@ -438,3 +438,109 @@
         "Hide amounts: the fee keeps its words and plus sign, the figure is masked");
       $("hide-toggle").click(); await settle();
     }
+
+    // A stopped Lightning list says its reason under the payments line, for either list, in LND
+    // and Core Lightning words, with and without stored rows; both lists fine says nothing.
+    {
+      const reasons = {
+        lnd: {
+          payments: "Your macaroon doesn't allow ListPayments, so your payments aren't shown.",
+          invoices: "your node's invoice list doesn't page the way this app reads it, so it isn't shown",
+        },
+        cln: {
+          payments: "your node's payment list has an amount sum out of range, so it isn't shown",
+          invoices: "Your rune doesn't allow listinvoices + decode, so your invoices aren't shown.",
+        },
+      };
+      const histories = [["with stored rows", lnFx.history], ["without stored rows", null]];
+      const sets = [["payments only", ["payments"]], ["invoices only", ["invoices"]], ["both lists", ["payments", "invoices"]], ["none", []]];
+      for (const kind of ["lnd", "cln"]) {
+        for (const [where, history] of histories) {
+          for (const [which, features] of sets) {
+            const v = { ...lnFx, kind, history,
+              unavailable: features.map(f => ({ feature: f, reason: reasons[kind][f] })) };
+            BT = boot({ hash: "#lightning", ln: v }); await settle();
+            const text = $("ln-body").textContent;
+            const others = ["payments", "invoices"].filter(f => !features.includes(f));
+            check(features.every(f => text.includes(reasons[kind][f])) &&
+                  others.every(f => !text.includes(reasons[kind][f])) &&
+                  $("ln-status").textContent.startsWith("Connected · block 140") &&
+                  $("ln-status").className.includes("t-live"),
+              `the Lightning tab shows stopped list reasons (${kind}, ${where}, ${which})`);
+          }
+        }
+      }
+      // A list can carry two reasons (a missing permission or refused list, then a failed
+      // write): every distinct reason shows, and the same text filed twice shows once.
+      const twice = { ...lnFx, unavailable: [
+        { feature: "payments", reason: "Your macaroon doesn't allow ListPayments, so your payments aren't shown." },
+        { feature: "payments", reason: "Your payments couldn't be stored (disk full)." }] };
+      BT = boot({ hash: "#lightning", ln: twice }); await settle();
+      const twiceText = $("ln-body").textContent;
+      check(twiceText.includes("doesn't allow ListPayments") &&
+            twiceText.includes("couldn't be stored (disk full)"),
+        "a missing permission doesn't hide a failed write");
+      const duplicate = { ...lnFx, unavailable: [
+        { feature: "payments", reason: "Your payments couldn't be stored (disk full)." },
+        { feature: "payments", reason: "Your payments couldn't be stored (disk full)." }] };
+      BT = boot({ hash: "#lightning", ln: duplicate }); await settle();
+      check(($("ln-body").textContent.match(/couldn't be stored \(disk full\)/g) || []).length === 1,
+        "the same storage reason filed twice is shown once");
+      // A failed write says why, and node-supplied reason text is escaped.
+      const failed = { ...lnFx, unavailable: [{ feature: "payments", reason: "Your payments couldn't be stored (disk full)." }] };
+      BT = boot({ hash: "#lightning", ln: failed }); await settle();
+      check($("ln-body").textContent.includes("Your payments couldn't be stored (disk full)."),
+        "the Lightning tab shows why a write failed");
+      const hostile = { ...lnFx, unavailable: [{ feature: "invoices",
+        reason: "your node's invoice list has <img src=x onerror=alert(1)> for one entry, so it isn't shown" }] };
+      BT = boot({ hash: "#lightning", ln: hostile }); await settle();
+      const hb = $("ln-body").innerHTML;
+      check(hb.includes("&lt;img src=x onerror=alert(1)&gt;") && !hb.includes("<img"),
+        "a Lightning list reason is escaped");
+      check(!BT.lnPaymentsLineHTML(lnFx).includes('class="msg"') &&
+            !/doesn't allow|couldn't be stored|isn't shown/.test(BT.lnPaymentsLineHTML(lnFx)),
+        "both Lightning lists fine: the payments line shows no reason");
+    }
+
+    // Activity says its Lightning rows may be incomplete, pointing to the Lightning tab without
+    // copying the reason; a missing permission keeps its existing explanation only.
+    {
+      const reasonOf = f => `The ${f} list stopped for a test-only reason`;
+      const stopped = features => ({ ...lnFx, unavailable: features.map(f => ({ feature: f, reason: reasonOf(f) })) });
+      const line = 'Your Lightning rows may be incomplete — <a class="link" href="#lightning">the Lightning tab says why</a>.';
+      for (const [where, feed] of [["with rows", feedLn], ["without rows", { items: [], next_cursor: null }]]) {
+        for (const [which, features] of [["payments only", ["payments"]], ["invoices only", ["invoices"]], ["both lists", ["payments", "invoices"]], ["none", []]]) {
+          BT = boot({ hash: "#overview", ln: stopped(features) }); await settle();
+          routes.unshift([/^\/api\/transactions\?source=lightning$/, [200, feed]]);
+          await toLnActivity();
+          const act = $("tx-list").innerHTML;
+          check(features.length
+            ? act.includes(line) && (act.match(/may be incomplete/g) || []).length === 1 &&
+              !act.includes(reasonOf("payments")) && !act.includes(reasonOf("invoices"))
+            : !act.includes("may be incomplete") && !act.includes('href="#lightning"') &&
+              !act.includes(reasonOf("payments")) && !act.includes(reasonOf("invoices")),
+            `Activity points to the Lightning tab without copying the reason (${where}, ${which})`);
+        }
+      }
+      BT = boot({ hash: "#overview", ln: stopped(["payments"]) }); await settle();
+      routes.unshift([/^\/api\/transactions\?source=lightning$/, [200, { ...feedLn,
+        ln_missing: ["/lnrpc.Lightning/ListPayments"] }]]);
+      await toLnActivity();
+      const miss = $("tx-list");
+      check(miss.textContent.includes("doesn't allow ListPayments") &&
+            !miss.innerHTML.includes("may be incomplete") && !miss.innerHTML.includes('href="#lightning"') &&
+            (miss.textContent.match(/doesn't allow ListPayments/g) || []).length === 1,
+        "a missing permission: Activity explains it once, without the incomplete line");
+      // One missing call plus another stopped list: the existing warning still explains the
+      // missing call once, and the incomplete line points to the other reason on the tab.
+      BT = boot({ hash: "#overview", ln: stopped(["payments", "invoices"]) }); await settle();
+      routes.unshift([/^\/api\/transactions\?source=lightning$/, [200, { ...feedLn,
+        ln_missing: ["/lnrpc.Lightning/ListPayments"] }]]);
+      await toLnActivity();
+      const mixed = $("tx-list");
+      check(mixed.textContent.includes("doesn't allow ListPayments") &&
+            (mixed.textContent.match(/doesn't allow ListPayments/g) || []).length === 1 &&
+            mixed.innerHTML.includes(line) && (mixed.innerHTML.match(/may be incomplete/g) || []).length === 1 &&
+            !mixed.innerHTML.includes(reasonOf("invoices")),
+        "a missing permission plus a refused list: the warning explains the permission once and the line points to the tab");
+    }

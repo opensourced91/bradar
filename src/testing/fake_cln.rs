@@ -224,7 +224,7 @@ fn decode_invoice(invoice: &str) -> Option<Value> {
             "currency": "bc",
             "created_at": created,
             "expiry": expiry,
-            "payee": pubkey(0x11),
+            "payee": pubkey(0x12),
             "payment_hash": hash_hex(hash_tag),
             "min_final_cltv_expiry": 80,
             "signature": hex(&[0x55; 64]),
@@ -282,9 +282,11 @@ fn decode_invoice(invoice: &str) -> Option<Value> {
 
 /// The demo node's `POST /v1/getinfo`: a mainnet node, synced to the chain (no warning fields),
 /// with an onion and a clearnet IPv4 announced (documentation range, RFC 5737) — D62's counts.
+/// Its key is `0x12`, unlike the fake LND's `0x11`, so the two fakes can be connected one after
+/// the other without sharing stored rows.
 pub fn info_json() -> Value {
     json!({
-        "id": pubkey(0x11),
+        "id": pubkey(0x12),
         "alias": "fake-node",
         "color": "336699",
         "num_peers": 3,
@@ -884,7 +886,7 @@ impl Ledger {
                 30_000_000,
                 0,
                 now.saturating_sub(4 * d).saturating_add(1),
-                &pubkey(0x11),
+                &pubkey(0x12),
             ),
             // Second MPP part of the group begun at index 3 (a gap at 5); created two seconds
             // later, before part 0 completes at created + 4s.
@@ -909,7 +911,7 @@ impl Ledger {
                 30_000_000,
                 12_000,
                 now.saturating_sub(2 * d),
-                &pubkey(0x11),
+                &pubkey(0x12),
             ),
             // Pending (a gap at 8).
             payment_json(
