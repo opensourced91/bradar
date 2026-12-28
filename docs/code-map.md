@@ -195,7 +195,7 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
   `head.js` (opens the IIFE: `api`, state), `format.js` (`amt`, masks, `foldMore` / `foldRuns` /
   `toggleFold` — the long lists, D58; `sourceListHTML` — source names in a sentence, folded when
   long; `msatText`; `satsAmt` — Lightning outside Activity), `router.js`
-  (`parseHash`, `route`, `showTab`, `activityHref`), `overview.js` (`totalSplitHTML`,
+  (`parseHash`, `route`, `showTab`, `activityHref`, `oneAtATime`), `overview.js` (`totalSplitHTML`,
   `totalMovingHTML`, `chartTitle`, `chartText` — the total's parts and age, moving channel money,
   the chart's title and text), `activity.js` (`FINDINGS`, `ioListHTML`,
   `lnTxRowHTML`, `waitingRowHTML`, `setTxSource` — the feed's Lightning rows, D58), `coins.js` (`coinRows`, `coinDetailHTML`,

@@ -603,3 +603,338 @@
     eq(["btc_tracker.unit", "btc_tracker.hide_amounts"].filter(k => k in storage), [],
        "…and the old keys are dropped all the same");
 
+
+    // ---- 9. an opened transaction: its amount under a wallet filter ----
+    {
+      const split = JSON.parse(JSON.stringify(fx("detail_sent")));
+      split.txid = "ab".repeat(32);
+      split.net = -31000;
+      split.nets = [{ wallet: "3r0wrtd9", net: -11000 }, { wallet: "8vjeplfv", net: -20000 }];
+      BT = boot({ hash: "#activity" }); await settle();
+      routes.unshift([`/api/transactions/${split.txid}`, [200, split]]);
+      const amountShown = async wallet => {
+        $("act-wallet").value = wallet;
+        $("act-wallet").dispatch("change"); await settle();
+        G.location.hash = `#activity?tx=${split.txid}`;
+        fire("hashchange"); await settle();
+        return $("tx-focus").innerHTML;
+      };
+      const share = await amountShown("8vjeplfv");
+      check(share.includes("−0.00 020 000") && !share.includes("0.00 000 000"), "opened transaction: the filtered wallet's share");
+      const other = await amountShown("sg6uwpvu");
+      check(other.includes("−0.00 031 000") && !other.includes("0.00 000 000"), "opened transaction: a wallet with no share falls back to the transaction's own net");
+      const all = await amountShown("");
+      check(all.includes("−0.00 031 000"), "opened transaction: no wallet filter shows the transaction's own net");
+    }
+
+    // ---- 10. an opened transaction: its status follows a live change ----
+    {
+      const pid = fx("detail_pending").txid;
+      const confirmed = JSON.parse(JSON.stringify(fx("detail_pending")));
+      delete confirmed.pending;
+      confirmed.height = 130;
+      confirmed.time = 1600078000;
+      const nextState = n => ({ ...liveState, version: liveState.version + n,
+        store_version: liveState.store_version + n, pending_version: liveState.pending_version + n });
+      const openPending = async () => {
+        BT = boot({ hash: `#activity?tx=${pid}` }); await settle();
+        BT.onState(liveState); await settle();
+        check($("tx-focus").innerHTML.includes("Pending") && $("tx-focus").innerHTML.includes("replaceable"),
+          "an opened pending transaction starts Pending · replaceable");
+      };
+      // Confirmed while shown: the old detail stays until the fresh one arrives.
+      await openPending();
+      const held = [];
+      routes.unshift([`/api/transactions/${pid}`, () => new Promise(ok => held.push(ok))]);
+      BT.onState(nextState(1)); await settle();
+      check(held.length === 1, "a live change reads the open transaction again");
+      check($("tx-focus").innerHTML.includes("Pending") && $("tx-focus").innerHTML.includes("replaceable"),
+        "the old pending detail stays until the answer comes");
+      if (held[0]) { held[0]([200, confirmed]); await settle(); }
+      check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
+        "a transaction opened as pending says Confirmed after its block");
+      // Confirmed while on another tab: back on Activity, and followed from a link again.
+      await openPending();
+      G.location.hash = "#overview"; fire("hashchange"); await settle();
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(2)); await settle();
+      G.location.hash = "#activity"; fire("hashchange"); await settle();
+      check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
+        "a transaction that confirmed on another tab says Confirmed back on Activity");
+      await openPending();
+      G.location.hash = "#overview"; fire("hashchange"); await settle();
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(3)); await settle();
+      G.location.hash = `#activity?tx=${pid}`; fire("hashchange"); await settle();
+      check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
+        "a transaction that confirmed on another tab says Confirmed when its link is followed again");
+      // Replaced while shown: the page says what opening it shows, then reads again on a change.
+      await openPending();
+      const detailGets = () => fetchLog.filter(f => f.url === `/api/transactions/${pid}`).length;
+      const before = detailGets();
+      routes.unshift([`/api/transactions/${pid}`, [404, "transaction not in your stored history, nor pending"]]);
+      BT.onState(nextState(4)); await settle();
+      check(detailGets() === before + 1, "a change reads the open transaction again once");
+      check($("tx-focus").textContent.includes("Couldn't show this transaction: not in your history, nor pending — it may have just confirmed or left the mempool") &&
+            !$("tx-focus").innerHTML.includes("replaceable") && !$("tx-focus").innerHTML.includes(">Pending<"),
+        "a transaction that left the mempool while open shows the page's not-found message");
+      BT.onState(nextState(5)); await settle();
+      check(detailGets() === before + 2 && $("tx-focus").textContent.includes("Couldn't show this transaction:"),
+        "a later change reads it once again, not in a loop, and keeps the message");
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(6)); await settle();
+      check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
+        "a read after that error recovers");
+      // While not Live the server has no pending list: a 404 keeps the detail, and a later read
+      // after reconnecting and at the block shows Confirmed.
+      await openPending();
+      routes.unshift([`/api/transactions/${pid}`, [404, "transaction not in your stored history, nor pending"]]);
+      BT.onState({ ...nextState(1), phase: "offline" }); await settle();
+      check($("tx-focus").innerHTML.includes("Pending") && $("tx-focus").innerHTML.includes("replaceable"),
+        "a dropped connection keeps the pending detail on screen");
+      routes.unshift([`/api/transactions/${pid}`, [200, fx("detail_pending")]]);
+      BT.onState(nextState(2)); await settle();
+      check($("tx-focus").innerHTML.includes("Pending") && $("tx-focus").innerHTML.includes("replaceable"),
+        "live again: the pending transaction is read and still pending");
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(3)); await settle();
+      check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
+        "the block after a reconnect says Confirmed");
+      // A failed reread leaves the old text, and a later change tries again.
+      await openPending();
+      routes.unshift([`/api/transactions/${pid}`, [500, "database is locked"]]);
+      BT.onState(nextState(7)); await settle();
+      check($("tx-focus").innerHTML.includes("Pending") && $("tx-focus").innerHTML.includes("replaceable"),
+        "a failed reread leaves the old detail on screen");
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(8)); await settle();
+      check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
+        "…and a later change reads it again and shows the new status");
+      // Reread keeps focus, typed editor text and the open editor.
+      await openPending();
+      const editBtn = tagsIn($("tx-focus").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "edit")[0];
+      $("tx-focus").click(targetFor(editBtn)); await settle();
+      $("lbl-edit-input").value = "Typed note";
+      $("lbl-edit-input").dispatch("input");
+      $("lbl-edit-input").focus();
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(9)); await settle();
+      check(BT.S.edit?.kind === "tx" && BT.S.edit.ref === pid, "a reread leaves an open label editor open");
+      check(document.activeElement === $("lbl-edit-input") && $("lbl-edit-input").value === "Typed note",
+        "…and keeps its focus and typed text");
+      check($("tx-focus").innerHTML.includes(">Confirmed<") && !$("tx-focus").innerHTML.includes("replaceable"),
+        "…while the status is read again");
+      // A reread keeps the editor's counter, Source field and focus in line with the typed text.
+      await openPending();
+      const editBtn2 = tagsIn($("tx-focus").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "edit")[0];
+      $("tx-focus").click(targetFor(editBtn2)); await settle();
+      $("lbl-edit-input").value = "Bought #kyc";
+      $("lbl-edit-input").dispatch("input");
+      await settle();
+      $("lbl-edit-source").value = "exchange-a";
+      $("lbl-edit-source").dispatch("input");
+      $("lbl-edit-source").focus();
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(10)); await settle();
+      eq([$("lbl-edit-input").value, $("lbl-edit-count").textContent, $("lbl-edit-source-field").hidden, $("lbl-edit-source").value],
+        ["Bought #kyc", "11 / 255", false, "exchange-a"],
+        "a reread restores the editor's text, counter and Source field");
+      check(document.activeElement === $("lbl-edit-source"), "…and keeps focus in the Source field");
+      // A reread keeps the editor's refused-save message with its unsaved text.
+      await openPending();
+      const editBtn3 = tagsIn($("tx-focus").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "edit")[0];
+      $("tx-focus").click(targetFor(editBtn3)); await settle();
+      $("lbl-edit-input").value = "Unsaved";
+      $("lbl-edit-input").dispatch("input");
+      routes.unshift(["/api/labels", [500, "database is locked"]]);
+      $("tx-focus").click(targetFor(tagsIn($("tx-focus").innerHTML,
+        (n, a) => n === "button" && a["data-label-act"] === "save")[0])); await settle();
+      check($("lbl-edit-error").textContent.includes("database is locked"),
+        "a refused save shows its message in the editor");
+      const errBox = $("tx-focus");
+      const errDesc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(errBox), "innerHTML");
+      Object.defineProperty(errBox, "innerHTML", { configurable: true,
+        get() { return errDesc.get.call(this); },
+        set(v) { errDesc.set.call(this, v); $("lbl-edit-error").textContent = ""; $("lbl-edit-error").hidden = true; } });
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(11)); await settle();
+      eq([$("lbl-edit-input").value, $("lbl-edit-error").textContent, $("lbl-edit-error").hidden],
+        ["Unsaved", "database is locked", false], "a reread keeps the refused-save message with the editor's text");
+      // Switching to another label's editor opens that label's own text.
+      const other = JSON.parse(JSON.stringify(fx("detail_sent")));
+      other.txid = "cd".repeat(32);
+      BT = boot({ hash: "#activity" }); await settle();
+      BT.onState(liveState); await settle();
+      routes.unshift([`/api/transactions/${other.txid}`, [200, other]]);
+      G.location.hash = `#activity?tx=${other.txid}`; fire("hashchange"); await settle();
+      const labelBtn = kind => tagsIn($("tx-focus").innerHTML,
+        (n, a) => n === "button" && a["data-label-act"] === "edit" && a["data-kind"] === kind)[0];
+      $("tx-focus").click(targetFor(labelBtn("tx"))); await settle();
+      $("lbl-edit-input").value = "Typed for the transaction";
+      $("tx-focus").click(targetFor(labelBtn("output"))); await settle();
+      check($("lbl-edit-input").value === "" && BT.S.edit?.kind === "output",
+        "another label's editor opens with its own text");
+      // Keyboard focus on a later note's Why? stays on that note across a reread.
+      await openPending();
+      const noteBox = $("tx-focus");
+      const s1 = document.createElement("summary"), s2 = document.createElement("summary");
+      s2.focus();
+      noteBox.contains = () => true;
+      noteBox.getElementsByTagName = tag => tag === "SUMMARY" ? [s1, s2] : [];
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(12)); await settle();
+      check(document.activeElement === s2, "a reread keeps focus on the same note's Why?");
+      // A reread restores the scroll position when swapping the focus box resets it.
+      await openPending();
+      const box = $("tx-focus");
+      const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "innerHTML");
+      Object.defineProperty(box, "innerHTML", { configurable: true,
+        get() { return desc.get.call(this); },
+        set(v) { desc.set.call(this, v); G.scrollX = 0; G.scrollY = 0; } });
+      G.scrollX = 15; G.scrollY = 240;
+      routes.unshift([`/api/transactions/${pid}`, [200, confirmed]]);
+      BT.onState(nextState(11)); await settle();
+      check(G.scrollX === 15 && G.scrollY === 240, "a reread restores the scroll position");
+      G.scrollX = 0; G.scrollY = 0;
+    }
+
+    // ---- a reread sent before a label save answers after it ----
+    {
+      const d = JSON.parse(JSON.stringify(fx("detail_sent"))); d.txid = "ab".repeat(32);
+      const named = t => ({ ...d, labels: { ...(d.labels || {}), tx: t,
+        inputs: d.labels?.inputs ?? d.inputs.map(() => null), outputs: d.labels?.outputs ?? d.outputs.map(() => null) } });
+      const url = `/api/transactions/${d.txid}`;
+      const btn = act => tagsIn($("tx-focus").innerHTML,
+        (n, a) => n === "button" && a["data-label-act"] === act && a["data-kind"] === "tx")[0];
+      BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
+      routes.unshift([url, [200, named("Old name")]]);
+      routes.unshift(["/api/labels", (u, o) => [200, { label: JSON.parse(o.body).label }]]);
+      G.location.hash = `#activity?tx=${d.txid}`; fire("hashchange"); await settle();
+      $("tx-focus").click(targetFor(btn("edit"))); await settle();
+      const held = [];
+      routes.unshift([url, () => new Promise(ok => held.push(ok))]);
+      BT.onState({ ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 }); await settle();
+      check(held.length === 1, "a reread is on its way when the label is saved");
+      routes.unshift([url, [200, named("New name")]]);
+      $("lbl-edit-input").value = "New name";
+      $("tx-focus").click(targetFor(btn("save"))); await settle();
+      if (held[0]) { held[0]([200, named("Old name")]); await settle(); }
+      check($("tx-focus").innerHTML.includes("New name") && !$("tx-focus").innerHTML.includes("Old name"),
+        "the saved label stays when an older reread answers last");
+    }
+
+    // ---- the same transaction opened from a link and expanded in the list ----
+    {
+      const pid = fx("detail_pending").txid, url = `/api/transactions/${pid}`;
+      const st = (n, o = {}) => ({ ...liveState, version: liveState.version + n, ...o });
+      const row = () => $("tx-list").innerHTML.split(`id="txd-${pid}"`)[1]?.slice(0, 80) ?? "";
+      for (const [name, reply, state] of [
+        ["not Live", [404, "x"], st(1, { phase: "offline" })],
+        ["a failed read", [500, "database is locked"], st(1, { store_version: liveState.store_version + 1 })]]) {
+        BT = boot({ hash: `#activity?tx=${pid}` }); await settle(); BT.onState(liveState); await settle();
+        const b = tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-tx"] === pid)[0];
+        $("tx-list").click(targetFor(b)); await settle();
+        BT.renderAll(); await settle();
+        check(row() && !row().includes("Loading"), `${name}: the open list row starts with its detail`);
+        routes.unshift([url, reply]);
+        BT.onState(state); await settle();
+        BT.renderAll(); await settle();
+        check(row() && !row().includes("Loading"), `${name}: the open list row keeps its detail`);
+        check($("tx-focus").innerHTML.includes("replaceable"), `${name}: the opened transaction keeps its detail`);
+      }
+    }
+
+    // ---- a change on another tab, then the list can't be loaded ----
+    {
+      const id = fx("detail_sent").txid;
+      const row = () => $("tx-list").innerHTML.split(`id="txd-${id}"`)[1]?.slice(0, 80) ?? "";
+      BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
+      const b = tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-tx"] === id)[0];
+      $("tx-list").click(targetFor(b)); await settle();
+      G.location.hash = "#overview"; fire("hashchange"); await settle();
+      BT.onState({ ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 }); await settle();
+      routes.unshift(["/api/transactions", [500, "database is locked"]]);
+      G.location.hash = "#activity"; fire("hashchange"); await settle();
+      BT.renderAll(); await settle();
+      check(row() && !row().includes("Loading"), "off tab: an open list row keeps its detail when the list can't be loaded");
+    }
+
+    // ---- the portfolio answers while the opened transaction is being read again ----
+    for (const [name, reply] of [["the answer comes", () => [200, fx("detail_pending")]], ["the read fails", () => [500, "database is locked"]]]) {
+      const pid = fx("detail_pending").txid, held = [];
+      const row = () => $("tx-list").innerHTML.split(`id="txd-${pid}"`)[1]?.slice(0, 80) ?? "";
+      BT = boot({ hash: `#activity?tx=${pid}` }); await settle(); BT.onState(liveState); await settle();
+      const b = tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-tx"] === pid)[0];
+      $("tx-list").click(targetFor(b)); await settle();
+      BT.renderAll(); await settle();
+      check(row() && !row().includes("Loading"), `${name}: the open list row starts with its detail`);
+      routes.unshift([`/api/transactions/${pid}`, () => new Promise(ok => held.push(ok))]);
+      BT.onState({ ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 }); await settle();
+      check(row() && !row().includes("Loading"), `${name}: a redraw during the read keeps the open list row's detail`);
+      if (held[0]) { held[0](reply()); await settle(); }
+      check(row() && !row().includes("Loading"), `${name}: the open list row isn't left on Loading`);
+    }
+
+    // ---- the opened transaction's read fails after the list has loaded: its closed row reads afresh ----
+    {
+      const pid = fx("detail_pending").txid, url = `/api/transactions/${pid}`, held = [];
+      BT = boot({ hash: `#activity?tx=${pid}` }); await settle(); BT.onState(liveState); await settle();
+      routes.unshift([url, () => new Promise(ok => held.push(ok))]);
+      BT.onState({ ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 }); await settle();
+      if (held[0]) { held[0]([500, "database is locked"]); await settle(); }
+      routes.unshift([url, [200, fx("detail_pending")]]);
+      const gets = () => fetchLog.filter(f => f.url === url).length, before = gets();
+      const b = tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-tx"] === pid)[0];
+      $("tx-list").click(targetFor(b)); await settle();
+      check(gets() === before + 1, "a row opened after a failed reread asks for its detail");
+    }
+
+    // ---- 11. Overview loads: the chart and recent list keep the newer answer ----
+    {
+      const stateN = n => ({ ...liveState, version: liveState.version + n, store_version: liveState.store_version + n });
+      // The chart: one /api/history request at a time, one more after it when a change came.
+      const hist0 = fx("history");
+      const histOld = JSON.parse(JSON.stringify(hist0));
+      const histNew = JSON.parse(JSON.stringify(hist0));
+      histNew[histNew.length - 1][1] = 60000;
+      const heldHist = [];
+      BT = boot({ hash: "#overview" }); await settle();
+      BT.onState(liveState); await settle();
+      routes.unshift(["/api/history", () => new Promise(ok => heldHist.push(ok))]);
+      BT.onState(stateN(1)); await settle();
+      BT.onState(stateN(2)); await settle();
+      check(heldHist.length === 1, "two chart changes while a load runs ask once, then once more after it");
+      if (heldHist.length === 1) {
+        heldHist[0]([200, histOld]); await settle();
+        check(heldHist.length === 2, "the one more chart request starts after the first answer");
+        heldHist[1]([200, histNew]); await settle();
+      } else if (heldHist.length > 1) {
+        heldHist[heldHist.length - 1]([200, histNew]); await settle();
+        heldHist[heldHist.length - 2]([200, histOld]); await settle();
+      }
+      check(JSON.stringify(BT.S.history) === JSON.stringify(histNew) && $("chart").innerHTML.includes(asBtc(60000)),
+        "the chart keeps the newer answer whichever order they arrive in");
+      // The recent list: the same rule for /api/transactions?limit=5.
+      const recent0 = JSON.parse(JSON.stringify(fx("tx_recent")));
+      const recentOld = JSON.parse(JSON.stringify(recent0));
+      const recentNew = JSON.parse(JSON.stringify(recent0));
+      recentOld.items[0].net = -31000;
+      recentNew.items[0].net = -41000;
+      const heldRecent = [];
+      BT = boot({ hash: "#overview" }); await settle();
+      BT.onState(liveState); await settle();
+      routes.unshift(["/api/transactions?limit=5", () => new Promise(ok => heldRecent.push(ok))]);
+      BT.onState(stateN(3)); await settle();
+      BT.onState(stateN(4)); await settle();
+      check(heldRecent.length === 1, "two recent-list changes while a load runs ask once, then once more after it");
+      if (heldRecent.length === 1) {
+        heldRecent[0]([200, recentOld]); await settle();
+        check(heldRecent.length === 2, "the one more recent request starts after the first answer");
+        heldRecent[1]([200, recentNew]); await settle();
+      } else if (heldRecent.length > 1) {
+        heldRecent[heldRecent.length - 1]([200, recentNew]); await settle();
+        heldRecent[heldRecent.length - 2]([200, recentOld]); await settle();
+      }
+      check(BT.S.recent.items[0].net === -41000 && $("recent").innerHTML.includes("−0.00 041 000"),
+        "the recent list keeps the newer answer whichever order they arrive in");
+    }

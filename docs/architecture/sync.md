@@ -514,10 +514,11 @@ any same-origin GET.
   pending notes); on a store or pending-tx change (`store_version`, `pending_version`, or
   entering/leaving Live) the chart (store only) and the transaction lists; progress or
   `last_contact` alone change only the pill.
-- **One portfolio request at a time** (`loadPortfolio`, D47). The first state event of a page
-  shares the load the page sent as it opened (both ask for "now"); any later caller — a change,
-  a label save, a config save — marks the request in flight and gets exactly one more after it,
-  so its data is never older than its change. Startup fetches the portfolio once.
+- **One request at a time** (`oneAtATime`, D47). The portfolio, the chart (`/api/history`),
+  Overview's recent rows and the transaction opened from a link use it: a call while one runs
+  marks it and gets exactly one more after its answer, so the data shown is never older than its
+  change. For the portfolio, the first state event of a page shares the load the page sent as it
+  opened (both ask for "now"); startup fetches the portfolio once.
 - **Only the view on screen is rendered** (D47). `refresh(...views)` re-renders the shown view
   (`shownView`: the tab, or the coin-history view) and adds the others to `S.dirty`;
   `onTabShown` renders a marked view when it is shown (`renderIfStale`). `renderAll` — a new

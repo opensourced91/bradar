@@ -31,10 +31,11 @@
     resetLabelSources(); // suggestions may name a new source
     const tx = S.tx;
     const ids = new Set(tx.open);
-    if (tx.focus?.txid) ids.add(tx.focus.txid);
     tx.details.clear();
     await Promise.all([...ids].map(id => fetchDetail(id).catch(() => null)));
-    if (tx.focus?.txid && tx.details.has(tx.focus.txid)) tx.focus.detail = tx.details.get(tx.focus.txid);
+    // The opened transaction goes through the same one-at-a-time read, so a reread already in
+    // flight gets one more after it and cannot put the old label back.
+    if (tx.focus?.txid) await loadFocus();
     S.stale.recent = true;
     if (S.tab === "overview") loadRecent();
     if (tx.loaded && tx.pages <= 1) await loadTransactions(false, true);
