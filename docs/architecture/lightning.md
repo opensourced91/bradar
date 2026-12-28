@@ -254,12 +254,16 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   refused` for LND, `Rune refused` for Core Lightning). While a connected or syncing node has no
   history summary yet and neither history list is reported unavailable, the Lightning tab says
   *Loading your history from your node…*; once a summary exists its loading line adds the payment
-  and invoice counts so far. Settings → Node offers LND and Core Lightning; the form and its
-  summary follow that kind (LND's lndconnect link, macaroon steps and `tls.cert`; Core
-  Lightning's rune create command, rune field and `server.pem`). Missing calls name the kind's
-  own advice in Activity (`lncli bakemacaroon` or `lightning-cli createrune`), and the
-  unavailable on-chain wallet phrase is plain information, never a missing permission. The
-  Overview total is on-chain + `balance.local`.
+  and invoice counts so far. `lnPaymentsLineHTML` shows every `unavailable` reason for `payments`
+  and `invoices` under the payments line, each distinct text once, escaped, without changing the
+  node's state or status line. When a history list is unavailable and Activity's own missing-call warning doesn't
+  cover every stopped list, Activity adds one line linking to `#lightning`; its separate
+  `payments_inexact` note is unchanged. Missing calls name the kind's own advice in Activity
+  (`lncli bakemacaroon` or `lightning-cli createrune`); a missing call is explained once there.
+  Settings → Node offers LND and Core Lightning; the form and its summary follow that kind
+  (LND's lndconnect link, macaroon steps and `tls.cert`; Core Lightning's rune create command,
+  rune field and `server.pem`). The unavailable on-chain wallet phrase is plain information,
+  never a missing permission. The Overview total is on-chain + `balance.local`.
 - **Lock** drops the session's `Lightning`: its generation moves on, queued history writes become
   stale and the poll task is aborted. The snapshot and its DB handle are freed once any step already
   inside its DB closure finishes; that one step may commit, but no later step starts.
