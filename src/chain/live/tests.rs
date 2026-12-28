@@ -1954,7 +1954,8 @@ fn late_statuses_after_a_header_are_stored_before_the_block_is_named_checked() {
 }
 
 // A drop after a block's header but before its late statuses arrive keeps the previous checked
-// block: the quiet settle time never passed, so the header named nothing.
+// block: quiet moments pass (the pings) without naming it, and the settle time cannot run out
+// during the test.
 #[test]
 fn a_drop_before_late_statuses_arrive_keeps_the_previous_checked_block() {
     let node = FakeElectrum::start(fake::demo_chain()).unwrap();
@@ -1968,15 +1969,30 @@ fn a_drop_before_late_statuses_arrive_keeps_the_previous_checked_block() {
         Timing {
             backoff_min: Duration::from_secs(30),
             backoff_max: Duration::from_secs(30),
+            block_settle: Duration::from_secs(30),
+            ping_after: Duration::from_millis(200),
             ..timing()
         },
     );
     assert_eq!(live(&engine).checked_tip, Some(140));
-    assert_eq!(node.mine_split(Duration::from_secs(5)), 141);
+    assert_eq!(node.mine_split(Duration::from_secs(60)), 141);
     let view = engine.wait_for("the header before the late statuses", |v| {
         v.phase == "live" && v.tip == Some(141)
     });
     assert_eq!(view.checked_tip, Some(140), "{view:?}");
+    // A ping is sent only at a quiet moment, after the settle check: with the settle wait
+    // missing, the first of these quiet moments would have named block 141.
+    let pings = node.requests_of("server.ping");
+    let until = Instant::now() + Duration::from_secs(4);
+    while node.requests_of("server.ping") < pings + 2 {
+        assert!(Instant::now() < until, "no quiet moment");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        engine.view().checked_tip,
+        Some(140),
+        "the quiet moments did not name block 141 before its changes"
+    );
     node.drop_clients();
     let view = engine.wait_for("offline before the late statuses", |v| v.phase == "offline");
     assert_eq!(view.tip, Some(141), "{view:?}");
@@ -1986,6 +2002,7 @@ fn a_drop_before_late_statuses_arrive_keeps_the_previous_checked_block() {
 }
 
 // A drop while the late statuses' histories are being read keeps the previous checked block.
+// The settle time cannot run out during the test, so the drop is what keeps it old.
 #[test]
 fn a_drop_while_reading_late_statuses_keeps_the_previous_checked_block() {
     let node = FakeElectrum::start(fake::demo_chain()).unwrap();
@@ -1999,6 +2016,7 @@ fn a_drop_while_reading_late_statuses_keeps_the_previous_checked_block() {
         Timing {
             backoff_min: Duration::from_secs(30),
             backoff_max: Duration::from_secs(30),
+            block_settle: Duration::from_secs(30),
             ..timing()
         },
     );

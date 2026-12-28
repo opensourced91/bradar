@@ -30,8 +30,10 @@
 //!   pending overlay: one batched `get_balance` + `listunspent` over
 //!   the used addresses, and the history of each one showing mempool activity (D31).
 //! - **Live**: wait for notifications (≤ 1 s at a time, so `Stop` is seen within a second),
-//!   coalesce them per scripthash for ~1 s, then process the changed addresses; a new tip only
-//!   updates the tip. History fetches keep the 600-per-sliding-minute ceiling: surplus targets
+//!   coalesce them per scripthash for ~1 s, then process the changed addresses; a new tip
+//!   updates the tip and starts the settle time (`block_settle`), and a quiet moment after it
+//!   names the tip as the checked block (a node may send the changed statuses after the header).
+//!   History fetches keep the 600-per-sliding-minute ceiling: surplus targets
 //!   stay deduplicated in the watched-address-bound work set and wait for room, without going
 //!   `Offline` or changing phase. An address in the gap window becoming used subscribes further
 //!   addresses, so `gap_limit` unused ones always follow the last used one. `server.ping` after

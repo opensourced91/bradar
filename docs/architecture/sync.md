@@ -165,7 +165,9 @@ per address.
 - `wait_notification(poll = 1 s)` — between waits the engine checks its commands, so a Stop is
   seen within a second when idle (during a call, the call's own deadline bounds the delay).
 - On a notification it **coalesces** for `coalesce = 1 s`: the last status per scripthash, the
-  last tip. A new tip updates the tip (and `version`); statuses of watched scripthashes go
+  last tip. A new tip updates the tip (and `version`) and starts the settle time (`block_settle`
+  = 30 s), and a quiet moment after it names the tip as the checked block (a node may send the
+  changed statuses after the header); statuses of watched scripthashes go
   through [processing](#processing-addresses) (unknown scripthashes are ignored), then the
   pending overlay is recomputed. A burst beyond the history-fetch ceiling is paced, not an
   error: coalescing leaves one queued status per watched address, `refresh` retains the surplus
