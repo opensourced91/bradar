@@ -178,6 +178,11 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   amendment: Core Lightning writes `delayed_to_us` only once spent). Closed channels carry
   `listclosedchannels`' `private`, so publicity is recorded even for a channel never seen open;
   `ClosedChannel.private` is `None` for LND (its closed list says neither).
+- **One channel list a round.** `info`, the first call of a round, clears the kept
+  `listpeerchannels` answer. `channels`, `pending_channels` and `balance` share that one read
+  (the mutex is never held across the request), so the three features see one state and make
+  one `listpeerchannels` request; a mapping error in one leaves the raw answer available to
+  the others. The answer is kept until the next `info`.
 - **Chain moves.** `listchainmoves` is read forwards (`start = offset + 1`, inclusive;
   `limit = PAGE_MAX`), at most `CHAIN_MOVE_PAGES` pages per snapshot call, keeping only the
   `channel_close` move per channel account and the sweep-tag moves (`to_wallet`, `htlc_timeout`,
@@ -484,12 +489,9 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
   The first catch-up decodes each invoice it reads once (≤ 5 pages of 50 = 250 new invoices a
   round, at the 2 s catch-up pace; one per new invoice, plus at most one reread page reaching
   past the last new one); a new task decodes only invoices that are not stored yet. Each extra
-  round repeats the whole snapshot (8 requests, 3 of them `listpeerchannels`, whose answer grows
-  with the channel count) and adds the 2 s catch-up pause, so smaller pages cost more than the
-  extra `listinvoices` requests alone: measured on the fake, all requests until the first sync
-  ends went from 610 to 637 for 600 invoices (+4.4%, 1 → 3 rounds, `listpeerchannels` 3 → 9)
-  and from 2,522 to 2,639 for 2,500 invoices (+4.6%, 2 → 11 rounds, `listpeerchannels` 6 → 33);
-  `listinvoices` went from 2 to 13 and from 6 to 51. Each `decode` request carries an invoice
+  round repeats the whole snapshot (5 requests, one of them `listpeerchannels`, whose answer
+  grows with the channel count) and adds the 2 s catch-up pause, so smaller pages cost more than
+  the extra `listinvoices` requests alone. Each `decode` request carries an invoice
   string (ordinarily 0.3–7 KB for BOLT11) and answers with ~1–4 KB; an ordinary node with 1–10
   invoices a day decodes 1–10 requests a day (~1–10 KB of requests, a few KB of answers), and
   they fit one page of 50. `decode` needs the rune's `decode` method (`Call::Invoices` requires

@@ -196,12 +196,11 @@ async fn reads_the_fake_node_through_socks_and_tls() {
         [
             "/v1/getinfo",
             "/v1/listpeerchannels",
-            "/v1/listpeerchannels",
             "/v1/listchainmoves",
             "/v1/listclosedchannels",
             "/v1/listchainmoves",
-            "/v1/listpeerchannels",
-        ]
+        ],
+        "one listpeerchannels answer serves the whole round"
     );
     assert!(requests.iter().all(|r| r.method == "POST"), "POST only");
     assert!(
@@ -215,11 +214,11 @@ async fn reads_the_fake_node_through_socks_and_tls() {
         "only the fixed read params"
     );
     assert_eq!(
-        requests[3].body,
+        requests[2].body,
         r#"{"index":"created","start":1,"limit":500}"#
     );
     assert_eq!(
-        requests[5].body, r#"{"index":"created","start":20,"limit":500}"#,
+        requests[4].body, r#"{"index":"created","start":20,"limit":500}"#,
         "the cursor asks only for newer moves"
     );
     assert_eq!(
@@ -495,6 +494,7 @@ async fn a_channel_with_a_value_out_of_range_is_refused() {
             let mut ledger = fake.ledger();
             ledger.peer_channels[0] = hostile;
         }
+        node.info().await.unwrap(); // a new round: the channel list is read again
         let err = node.channels().await.unwrap_err();
         assert!(matches!(err, NodeError::Invalid(_)), "{what}: {err:?}");
         {
@@ -509,6 +509,7 @@ async fn a_channel_with_a_value_out_of_range_is_refused() {
     let total = opening["total_msat"].as_u64().unwrap();
     opening["to_us_msat"] = json!(total + 1);
     fake.ledger().peer_channels[3] = opening;
+    node.info().await.unwrap(); // a new round
     assert!(matches!(
         node.pending_channels().await,
         Err(NodeError::Invalid(_))
@@ -744,6 +745,7 @@ async fn an_unknown_state_is_a_pending_channel_outside_the_balance() {
         "opener": "remote",
         "features": [],
     }));
+    node.info().await.unwrap(); // a new round
     let pending = node.pending_channels().await.unwrap();
     let bare = pending
         .channels
@@ -3150,4 +3152,37 @@ async fn cln_findings_and_unavailable_sources() {
         missing.contains(&"ln_leaf_node") && missing.contains(&"ln_kyc_link"),
         "{missing:?}"
     );
+}
+
+/// One `listpeerchannels` answer serves a round (channels, pending and balance), cleared by
+/// `info` at the start of the next round; a mapping error in one feature does not hide the
+/// others from the same answer.
+#[tokio::test]
+async fn one_listpeerchannels_answer_serves_the_round() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let node = cln(&fake, None);
+    node.info().await.unwrap();
+    let channels = node.channels().await.unwrap();
+    assert_eq!(channels.len(), 3);
+    fake.ledger().peer_channels.clear();
+    let balance = node.balance().await.unwrap();
+    assert_eq!(balance.local, 1_880_000, "the same round's cached answer");
+    assert_eq!(path_requests(&fake, "/v1/listpeerchannels"), 1);
+    // A new round (info) clears the cached answer, so the changed list is read.
+    node.info().await.unwrap();
+    let balance = node.balance().await.unwrap();
+    assert_eq!(balance.local, 0, "a new round reads the new list");
+    assert_eq!(path_requests(&fake, "/v1/listpeerchannels"), 2);
+
+    // A mapping error in channels does not hide pending channels or balance from the same
+    // answer, and costs no extra request.
+    let fake = FakeCln::start(Mode::Normal).await;
+    let node = cln(&fake, None);
+    fake.ledger().peer_channels[0]["peer_id"] = json!("not-a-key");
+    node.info().await.unwrap();
+    assert!(matches!(node.channels().await, Err(NodeError::Invalid(_))));
+    assert!(node.pending_channels().await.is_ok());
+    let balance = node.balance().await.unwrap();
+    assert_eq!(balance.local, 1_880_000);
+    assert_eq!(path_requests(&fake, "/v1/listpeerchannels"), 1);
 }
