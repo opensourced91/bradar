@@ -494,8 +494,8 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
   2,100-entry history need `P` = 10 pages and are each checked every 3 minutes; 105 open
   invoices every 20th entry need `P` = 35 and are checked every 8 minutes; 1,000 adjacent open
   invoices need `P` = 20 and are checked every 5 minutes. An isolated old open invoice asks for
-  two entries (about 1–1.6 KB of invoice strings) rather than a full 50-entry page (about
-  24–40 KB). The trigger holds when at least one open invoice exists. In steady state a round
+  two entries (about 1–1.6 KB of entries) rather than a full 50-entry page (about 24–40 KB of
+  entries). The trigger holds when at least one open invoice exists. In steady state a round
   reads one newer page plus the reread pages it uses: with no open invoices, one request a
   minute (1,440 requests a day); with one reread page, two a minute (2,880 a day); with 100
   adjacent open invoices (`P` = 2), three a minute (4,320 a day); while a rotation uses all five

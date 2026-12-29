@@ -87,7 +87,8 @@ pub const PAGE_MAX: u32 = 500;
 /// decodes instead of ≤ 500) while [`CATCH_UP_PAGES`] pages a round still cover 250 new
 /// invoices. LND's invoice pages and all payment pages keep [`PAGE_MAX`].
 pub const CLN_INVOICE_PAGE_MAX: u32 = 50;
-/// Smallest page the sync shrinks to when answers are too large.
+/// Smallest page the kind's page size shrinks to when answers are too large; a request already
+/// capped below it (a small reread) halves only itself, down to one entry.
 pub const PAGE_MIN: u32 = 25;
 /// Invoices read by the canceled-top reconciliation in one round. Deleted indexes do not occupy
 /// the page, so a deleted canceled run of any length still leaves the remaining and reused top
