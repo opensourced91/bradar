@@ -1843,8 +1843,8 @@ fn a_drop_during_a_reconnect_keeps_the_last_checked_block() {
         &node,
         &db,
         Timing {
-            backoff_min: Duration::from_millis(300),
-            backoff_max: Duration::from_millis(300),
+            backoff_min: Duration::from_secs(3),
+            backoff_max: Duration::from_secs(3),
             ..timing()
         },
     );
@@ -1872,7 +1872,18 @@ fn a_drop_during_a_reconnect_keeps_the_last_checked_block() {
 // after the live loop has refreshed them (and also for a block with no change to our addresses).
 #[test]
 fn a_new_block_moves_the_checked_block_while_live() {
-    let (node, _path, db, engine) = start_demo(fake::demo_chain(), "live_block_checked");
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let path = TempPath::db("live_block_checked");
+    let db = open_db(&path);
+    let engine = start(
+        &node,
+        &db,
+        Timing {
+            backoff_min: Duration::from_secs(30),
+            backoff_max: Duration::from_secs(30),
+            ..timing()
+        },
+    );
     let view = live(&engine);
     assert_eq!((view.tip, view.checked_tip), (Some(140), Some(140)));
 
@@ -1940,6 +1951,8 @@ fn late_statuses_after_a_header_are_stored_before_the_block_is_named_checked() {
         &node,
         &db,
         Timing {
+            backoff_min: Duration::from_secs(30),
+            backoff_max: Duration::from_secs(30),
             block_settle: Duration::from_secs(5),
             ..timing()
         },

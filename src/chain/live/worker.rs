@@ -321,14 +321,11 @@ impl Worker {
                 .into_iter()
                 .filter(|(sh, _)| watch.by_scripthash.contains_key(sh))
                 .collect();
-            let changed = !targets.is_empty();
-            if changed {
+            if !targets.is_empty() {
                 let processed = self.refresh(client, watch, targets, true, false)?;
                 if processed > 0 {
                     eprintln!("live: {processed} address(es) changed");
                 }
-            }
-            if changed {
                 let mut budget = self.timing.pending_budget.fresh();
                 self.update_pending(client, watch, &mut budget)?;
             }
