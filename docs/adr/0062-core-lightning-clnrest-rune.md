@@ -668,7 +668,9 @@ The answer stays in memory until the next `info`, bounded by the transport's res
 steady-state snapshot is 5 requests, one of them `listpeerchannels`.
 
 **2026-12-28 — no Core Lightning payment reread while catching up.** For choice 5, while the
-newer pass still has pages to fetch, its pages are the open groups' update and the Core
-Lightning payments reread is skipped; once a short newer page reaches the end, the reread runs
-from the saved offset and asks only through the last unfinished head or pending part within one
-page plus one more entry (the rule in D46's 2026-12-28 amendment).
+newer pass still has pages to fetch, the Core Lightning payments reread is skipped: pages are
+listed by created index, so the newer pages keep the groups first read during the catch-up
+fresh while an older open group waits until a short newer page reaches the end. Once a short
+newer page reaches the end, the reread runs from the saved offset and asks only through the last
+unfinished head or pending part within one page plus one more entry (the rule in D46's
+2026-12-28 amendment).

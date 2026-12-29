@@ -1482,7 +1482,7 @@ async fn a_full_reread_page_does_not_compact_a_fresh_mpp_group() {
     assert_eq!(
         mpp(&db),
         ("succeeded".into(), 30_000, 30, 1, 0),
-        "the next newer page read the remaining 16 parts and compacted the full sums"
+        "the next newer pages read the remaining 29 parts and compacted the full sums"
     );
 }
 

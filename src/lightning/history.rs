@@ -724,9 +724,11 @@ async fn sync_grouped_payments<N: LightningNode>(
         let key = key.clone();
         db.run(move |c| store::seal_cln_payments(c, &key)).await?;
     }
-    // While the newer pass is still catching up, its pages are the open groups' update; a
-    // reread would fetch the pages just read again. Once the end was reached, each reread page
-    // asks only through the last unfinished index within one page plus one entry.
+    // While the newer pass is still catching up, the reread is skipped: it would fetch the
+    // pages just read again. Those pages keep the groups first read during this catch-up fresh
+    // (pages are listed by created index), while an older open group waits until a short newer
+    // page reaches the end. Once the end was reached, each reread page asks only through the
+    // last unfinished index within one page plus one entry.
     let rereads = if at_end { REREAD_PAGES } else { 0 };
     for _ in 0..rereads {
         let after = state.reread_after[slot];

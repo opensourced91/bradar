@@ -429,9 +429,11 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
   watermark (so folded indexes stay ignored), and a later seal moves the watermark on. The reread
   set is the non-compacted heads (in flight, or succeeded not yet compacted) and their pending
   part indexes, fetched forward from `next - 1` for ≤ `REREAD_PAGES` pages rotating. While the
-  newer pass still has pages to fetch, the Core Lightning payments reread is skipped: those pages
-  already update the open groups, and a reread would fetch them again. Once a short newer page
-  reaches the end, the reread runs from the saved offset as in ④.
+  newer pass still has pages to fetch, the Core Lightning payments reread is skipped: the newer
+  pages keep the groups first read during this catch-up fresh (pages are listed by created
+  index), while an older open group waits until a short newer page reaches the end; a reread
+  would fetch the pages just read again. Once a short newer page reaches the end, the reread
+  runs from the saved offset as in ④.
 - **Bounds** (`lightning/store.rs`, in [Limits and caps](security.md#limits-and-caps)):
   `CLN_PARTS_PER_GROUP = 4_096` live part rows per open group (pending and complete; one failed
   part separate). A wider group becomes a `not_stored` tombstone head (`compacted = 1`, no
