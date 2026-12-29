@@ -510,7 +510,7 @@ async fn unfinished_entries_are_read_again_until_final() {
             "payments",
             PageRequest {
                 offset: 2,
-                max: 5,
+                max: 2,
                 reversed: false
             }
         )),
@@ -536,6 +536,214 @@ async fn unfinished_entries_are_read_again_until_final() {
             && !pages.iter().any(|(k, p)| *k == "invoices" && p.offset < 2),
         "only the forward pages after the highest index: {pages:?}"
     );
+}
+
+/// One old open invoice with 600 newer entries costs a reread of a few entries, not a full
+/// page: the page asks through the last unfinished index within one page plus one more entry.
+#[tokio::test]
+async fn an_old_open_invoice_costs_a_reread_of_a_few_entries() {
+    let (_path, db) = test_db("old_open_invoice");
+    let node = Arc::new(MemoryNode::new());
+    let mut invoices = vec![invoice(1, InvoiceStatus::Open)];
+    invoices.extend((2..=601).map(|i| invoice(i, InvoiceStatus::Settled)));
+    *locked(&node.invoices) = invoices;
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(500, 1_000);
+    let mut synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    while synced.more {
+        synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+            .await
+            .unwrap();
+    }
+    assert_eq!(rows(&db, "ln_invoices"), 601);
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let invoice_pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "invoices")
+        .map(|(_, page)| page)
+        .collect();
+    assert_eq!(
+        invoice_pages,
+        [
+            PageRequest {
+                offset: 601,
+                max: 500,
+                reversed: false,
+            },
+            PageRequest {
+                offset: 0,
+                max: 2,
+                reversed: false,
+            },
+        ],
+        "one newer page and a two-entry reread of the one old open invoice"
+    );
+    assert_eq!(invoice_status(&db, 1), "open");
+}
+
+/// Reread pages cover gaps in the node's indexes and several open entries within one page;
+/// absence is still proven from the first unfinished index through the page's last index
+/// (canceled for LND), while open entries beyond it stay open. A deleted open invoice is
+/// canceled, a settled one is updated, and no other row changes.
+#[tokio::test]
+async fn a_reread_with_gaps_and_several_open_entries_keeps_its_absence_proof() {
+    let (_path, db) = test_db("reread_gaps");
+    let node = Arc::new(MemoryNode::new());
+    let gaps = [
+        2, 5, 6, 7, 20, 21, 22, 23, 24, 25, 38, 39, 41, 46, 47, 48, 49,
+    ];
+    *locked(&node.invoices) = (1..=100)
+        .filter(|i| !gaps.contains(i))
+        .map(|i| {
+            let status = if matches!(i, 3 | 40 | 44 | 90) {
+                InvoiceStatus::Open
+            } else {
+                InvoiceStatus::Settled
+            };
+            invoice(i, status)
+        })
+        .collect();
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(50, 1_000);
+    let mut synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    while synced.more {
+        synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+            .await
+            .unwrap();
+    }
+    let before = rows(&db, "ln_invoices");
+    assert_eq!(
+        (invoice_status(&db, 3), invoice_status(&db, 40)),
+        ("open".into(), "open".into())
+    );
+    assert_eq!(
+        (invoice_status(&db, 44), invoice_status(&db, 90)),
+        ("open".into(), "open".into())
+    );
+    {
+        let mut invoices = locked(&node.invoices);
+        invoices.retain(|inv| inv.index != 40);
+        let settled = invoices
+            .iter_mut()
+            .find(|inv| inv.index == 44)
+            .expect("open invoice 44");
+        settled.status = InvoiceStatus::Settled;
+        settled.settled = Some(T0 + 500);
+    }
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            invoice_status(&db, 3),
+            invoice_status(&db, 40),
+            invoice_status(&db, 44),
+            invoice_status(&db, 90),
+        ),
+        (
+            "open".into(),
+            "canceled".into(),
+            "settled".into(),
+            "open".into(),
+        ),
+        "open 3 and 90 stay, deleted 40 cancels, settled 44 updates"
+    );
+    assert_eq!(rows(&db, "ln_invoices"), before, "no other row changes");
+    let invoice_pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "invoices")
+        .map(|(_, page)| page)
+        .collect();
+    assert_eq!(
+        invoice_pages[1..],
+        [
+            PageRequest {
+                offset: 2,
+                max: 43,
+                reversed: false,
+            },
+            PageRequest {
+                offset: 89,
+                max: 2,
+                reversed: false,
+            },
+        ],
+        "the reread covers through open 44 (44 - 3 + 2), then through open 90"
+    );
+}
+
+/// Open entries more than a page apart are each reread by their own small page in the same
+/// round, without asking for a full page for the first one.
+#[tokio::test]
+async fn reread_reaches_open_entries_more_than_a_page_apart() {
+    let (_path, db) = test_db("reread_apart");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = (1..=15)
+        .map(|i| {
+            let status = if matches!(i, 1 | 12) {
+                InvoiceStatus::Open
+            } else {
+                InvoiceStatus::Settled
+            };
+            invoice(i, status)
+        })
+        .collect();
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 1_000);
+    let mut synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    while synced.more {
+        synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+            .await
+            .unwrap();
+    }
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let invoice_pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "invoices")
+        .map(|(_, page)| page)
+        .collect();
+    assert_eq!(
+        invoice_pages,
+        [
+            PageRequest {
+                offset: 15,
+                max: 5,
+                reversed: false,
+            },
+            PageRequest {
+                offset: 0,
+                max: 2,
+                reversed: false,
+            },
+            PageRequest {
+                offset: 11,
+                max: 2,
+                reversed: false,
+            },
+        ],
+        "the newer page and one two-entry reread page for each open entry"
+    );
+    assert_eq!(invoice_status(&db, 1), "open");
+    assert_eq!(invoice_status(&db, 12), "open");
 }
 
 /// LND stores an accepted hold invoice as `Open`: expiry doesn't stop its later settlement
@@ -945,7 +1153,7 @@ async fn an_open_top_invoice_has_no_canceled_top_reread() {
             },
             PageRequest {
                 offset: 0,
-                max: 5,
+                max: 2,
                 reversed: false,
             },
         ],

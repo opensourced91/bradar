@@ -14,8 +14,9 @@
 //!                  of ≤ CANCELED_TOP_PAGE entries ending there, when the backend's history
 //!                  treats absence as cancellation
 //!       ④ unfinished (in flight / open, any expiry): re-read from the lowest, ≤ REREAD_PAGES
-//!                    a checked page proves an open invoice absent → canceled (LND) or
-//!                    deleted_unknown (Core Lightning, never canceled)
+//!                    pages a round, each asking only through the last unfinished index within
+//!                    one page plus one entry; a checked page proves an open invoice absent →
+//!                    canceled (LND) or deleted_unknown (Core Lightning, never canceled)
 //!     summary + the latest movements → the view
 //! ```
 //!
@@ -38,9 +39,11 @@
 //! after its earliest completion (D62's 2026-12-22 amendment), otherwise only once the newer
 //! pass reached a short page: a succeeded group sets `compacted = 1` and drops its parts, an
 //! all-failed group becomes `failed` with `sealed_upto` and ignores entries at or below it (a
-//! retry part above the watermark reopens it). A reread page compacts only when that page is
-//! itself short. An entry at or below the cursor whose group has no stored head is ignored, so a
-//! reread never resurrects an evicted payment. Invoices are read with `listinvoices` and each
+//! retry part above the watermark reopens it). While the newer pass still has pages to fetch,
+//! the Core Lightning payments reread is skipped until a short newer page reaches the end. A
+//! reread page compacts only when that page is itself short. An entry at or below the cursor
+//! whose group has no stored head is ignored, so a reread never resurrects an evicted payment.
+//! Invoices are read with `listinvoices` and each
 //! entry is decoded in memory for its creation time and route hints only when its index is not
 //! already remembered from `history.db` or a prior decode (seeded by `seed_invoice_metadata`);
 //! `cancel_absent` is never run for CLN — a checked reread proving an open invoice absent
@@ -55,7 +58,8 @@
 //! forward catch-up ends with the newest groups.
 //!
 //! **Bounded.** ≤ [`PAGE_MAX`] entries a page (halved, down to [`PAGE_MIN`], while an answer is
-//! larger than the 2 MiB cap; Core Lightning's invoice pages start at
+//! larger than the 2 MiB cap; a reread request already capped below the page size halves only
+//! itself, down to one entry; Core Lightning's invoice pages start at
 //! [`CLN_INVOICE_PAGE_MAX`] because it decodes each new invoice one request at a time),
 //! ≤ [`MAX_ROWS`] stored per kind (older ones are then not fetched
 //! and the oldest are dropped as new ones come), one canceled-top invoice page of at most
@@ -561,22 +565,31 @@ fn not_allowed(allowed: Allowed, kind: Kind) -> String {
     )
 }
 
-/// Ask for one payment page with the backend's raw-page metadata, at the kind's current size,
-/// halved while the answer is too large, and check it against the paging contract (including
-/// the raw count and highest index a backend reports after skipping an unamountable entry).
+/// Ask for one payment page with the backend's raw-page metadata, at most `most` entries and
+/// never more than the kind's current size, halved while the answer is too large, and check it
+/// against the paging contract (including the raw count and highest index a backend reports
+/// after skipping an unamountable entry).
 async fn fetch_payment_page<N: LightningNode>(
     node: &N,
     offset: u64,
+    most: u32,
     size: &mut u32,
 ) -> Result<(PageRequest, PaymentPage), NodeError> {
+    let mut max = most.min(*size);
     loop {
         let request = PageRequest {
             offset,
-            max: *size,
+            max,
             reversed: false,
         };
         match node.payments_page(request).await {
-            Err(NodeError::TooLarge(_)) if *size > PAGE_MIN => *size = (*size / 2).max(PAGE_MIN),
+            Err(NodeError::TooLarge(_)) if *size > PAGE_MIN && max == *size => {
+                *size = (*size / 2).max(PAGE_MIN);
+                max = *size;
+            }
+            // A request capped below the kind's page size (a small reread) halves only
+            // itself, down to one entry, without changing the next page's size.
+            Err(NodeError::TooLarge(_)) if max > 1 && max < *size => max = (max / 2).max(1),
             Err(e) => return Err(e),
             Ok(page) => {
                 check_payment_page(request, &page).map_err(NodeError::Invalid)?;
@@ -586,19 +599,21 @@ async fn fetch_payment_page<N: LightningNode>(
     }
 }
 
-/// Ask for one page — the [`PageRequest`] at the kind's current size, halved while the node's
-/// answer is too large — and check that it pages as documented.
+/// Ask for one page — at most `most` entries and never more than the kind's current size,
+/// halved while the node's answer is too large — and check that it pages as documented.
 async fn fetch_page<N: LightningNode>(
     node: &N,
     kind: Kind,
     offset: u64,
     reversed: bool,
+    most: u32,
     size: &mut u32,
 ) -> Result<(PageRequest, Batch), NodeError> {
+    let mut max = most.min(*size);
     loop {
         let request = PageRequest {
             offset,
-            max: *size,
+            max,
             reversed,
         };
         let page = match kind {
@@ -606,7 +621,13 @@ async fn fetch_page<N: LightningNode>(
             Kind::Invoices => node.invoices(request).await.map(Batch::Invoices),
         };
         match page {
-            Err(NodeError::TooLarge(_)) if *size > PAGE_MIN => *size = (*size / 2).max(PAGE_MIN),
+            Err(NodeError::TooLarge(_)) if *size > PAGE_MIN && max == *size => {
+                *size = (*size / 2).max(PAGE_MIN);
+                max = *size;
+            }
+            // A request capped below the kind's page size (a small reread) halves only
+            // itself, down to one entry, without changing the next page's size.
+            Err(NodeError::TooLarge(_)) if max > 1 && max < *size => max = (max / 2).max(1),
             Err(e) => return Err(e),
             Ok(batch) => {
                 check_page(request, &batch).map_err(NodeError::Invalid)?;
@@ -614,6 +635,14 @@ async fn fetch_page<N: LightningNode>(
             }
         }
     }
+}
+
+/// How many entries a reread from `next` asks for: enough to reach `last`, the highest
+/// unfinished index within one page of `next`, plus one more entry. Indexes are unique, so that
+/// many entries always cover `next ..= last`; the extra entry leaves the page short when `last`
+/// is the node's last entry, which lets a Core Lightning group compact at once.
+fn reread_size(next: u64, last: u64) -> u32 {
+    u32::try_from(last.saturating_sub(next).saturating_add(2)).unwrap_or(PAGE_MAX)
 }
 
 /// Why a kind's sync stopped early.
@@ -662,7 +691,8 @@ async fn sync_grouped_payments<N: LightningNode>(
     let mut at_end = false;
     while budget > 0 {
         budget -= 1;
-        let (request, page) = fetch_payment_page(node, cursor, &mut state.page_size[slot]).await?;
+        let (request, page) =
+            fetch_payment_page(node, cursor, PAGE_MAX, &mut state.page_size[slot]).await?;
         let full = page.raw_count as usize == request.max as usize;
         let raw_count = page.raw_count;
         let parts = page.rows;
@@ -694,19 +724,29 @@ async fn sync_grouped_payments<N: LightningNode>(
         let key = key.clone();
         db.run(move |c| store::seal_cln_payments(c, &key)).await?;
     }
-    for _ in 0..REREAD_PAGES {
+    // While the newer pass is still catching up, its pages are the open groups' update; a
+    // reread would fetch the pages just read again. Once the end was reached, each reread page
+    // asks only through the last unfinished index within one page plus one entry.
+    let rereads = if at_end { REREAD_PAGES } else { 0 };
+    for _ in 0..rereads {
         let after = state.reread_after[slot];
+        let size = state.page_size[slot];
         let next = {
             let key = key.clone();
-            db.run(move |c| store::next_unfinished_cln_payments(c, &key, after))
-                .await?
+            db.run(move |c| {
+                let next = store::next_unfinished_cln_payments(c, &key, after)?;
+                next.map(|n| Ok((n, store::last_unfinished_cln_payments(c, &key, n, size)?)))
+                    .transpose()
+            })
+            .await?
         };
-        let Some(next) = next else {
+        let Some((next, last_open)) = next else {
             state.reread_after[slot] = 0;
             break;
         };
+        let most = reread_size(next, last_open);
         let (request, page) =
-            fetch_payment_page(node, next - 1, &mut state.page_size[slot]).await?;
+            fetch_payment_page(node, next - 1, most, &mut state.page_size[slot]).await?;
         let full = page.raw_count as usize == request.max as usize;
         let raw_count = page.raw_count;
         let parts = page.rows;
@@ -774,7 +814,7 @@ async fn sync_kind<N: LightningNode>(
     while budget > 0 && (count > 0 || backfilled) {
         budget -= 1;
         let (request, batch) =
-            fetch_page(node, kind, max, false, &mut state.page_size[slot]).await?;
+            fetch_page(node, kind, max, false, PAGE_MAX, &mut state.page_size[slot]).await?;
         let full = batch.indexes().len() == request.max as usize;
         let key = key.clone();
         let stored = db
@@ -797,8 +837,15 @@ async fn sync_kind<N: LightningNode>(
             break;
         }
         let offset = if count == 0 { 0 } else { min };
-        let (request, batch) =
-            fetch_page(node, kind, offset, true, &mut state.page_size[slot]).await?;
+        let (request, batch) = fetch_page(
+            node,
+            kind,
+            offset,
+            true,
+            PAGE_MAX,
+            &mut state.page_size[slot],
+        )
+        .await?;
         let full = batch.indexes().len() == request.max as usize;
         let mark = if full {
             store::Mark::Older
@@ -827,7 +874,8 @@ async fn sync_kind<N: LightningNode>(
             .await?;
         if canceled_top {
             let mut page_size = CANCELED_TOP_PAGE;
-            let (_, batch) = fetch_page(node, kind, max + 1, true, &mut page_size).await?;
+            let (_, batch) =
+                fetch_page(node, kind, max + 1, true, PAGE_MAX, &mut page_size).await?;
             let key = key.clone();
             db.run(move |c| store::store(c, &key, &batch, store::Mark::Reread, cap))
                 .await?;
@@ -841,17 +889,30 @@ async fn sync_kind<N: LightningNode>(
     // HistoryMode says absence cancels.
     for _ in 0..REREAD_PAGES {
         let after = state.reread_after[slot];
+        let size = state.page_size[slot];
         let next = {
             let key = key.clone();
-            db.run(move |c| store::next_unfinished(c, &key, kind, after))
-                .await?
+            db.run(move |c| {
+                let next = store::next_unfinished(c, &key, kind, after)?;
+                next.map(|n| Ok((n, store::last_unfinished(c, &key, kind, n, size)?)))
+                    .transpose()
+            })
+            .await?
         };
-        let Some(next) = next else {
+        let Some((next, last_open)) = next else {
             state.reread_after[slot] = 0; // all reached: start from the lowest next round
             break;
         };
-        let (request, batch) =
-            fetch_page(node, kind, next - 1, false, &mut state.page_size[slot]).await?;
+        let most = reread_size(next, last_open);
+        let (request, batch) = fetch_page(
+            node,
+            kind,
+            next - 1,
+            false,
+            most,
+            &mut state.page_size[slot],
+        )
+        .await?;
         let indexes = batch.indexes();
         let full = indexes.len() == request.max as usize;
         let last = indexes.iter().copied().max().unwrap_or(next);

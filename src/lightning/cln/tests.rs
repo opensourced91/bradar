@@ -1429,7 +1429,7 @@ async fn a_full_reread_page_does_not_compact_a_fresh_mpp_group() {
     let t = 1_790_000_000i64;
     let mut initial = Vec::new();
     for i in 1..=100u64 {
-        let (status, settled) = if i == 90 {
+        let (status, settled) = if i == 100 {
             (PaymentStatus::InFlight, None)
         } else {
             (PaymentStatus::Succeeded, Some(t + i as i64))
@@ -1443,7 +1443,7 @@ async fn a_full_reread_page_does_not_compact_a_fresh_mpp_group() {
             created: t + i as i64,
             settled,
             destination: None,
-            groupid: Some(if i == 90 { 1 } else { 0 }),
+            groupid: Some(if i == 100 { 1 } else { 0 }),
         });
     }
     let node = StepPayments {
@@ -1472,8 +1472,8 @@ async fn a_full_reread_page_does_not_compact_a_fresh_mpp_group() {
     };
     assert_eq!(
         mpp(&db),
-        ("succeeded".into(), 14_000, 14, 0, 14),
-        "a full reread page kept the fresh MPP group open on the 14 parts read so far"
+        ("succeeded".into(), 1_000, 1, 0, 1),
+        "a full reread page kept the fresh MPP group open on the one part read so far"
     );
     let synced = history::sync(&node, Allowed::all(), &writer, &demo_pubkey(), &mut state)
         .await
@@ -3154,6 +3154,98 @@ async fn cln_findings_and_unavailable_sources() {
     );
 }
 
+/// One old open invoice with 600 newer entries costs a two-entry reread, not a full page; one
+/// steady round reads `listpeerchannels` once and `listinvoices` twice.
+#[tokio::test]
+async fn a_steady_round_rereads_one_old_open_invoice_in_two_entries() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let now = 1_790_000_000u64;
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments.clear();
+        ledger.invoices = (1..=601)
+            .map(|i| {
+                if i == 1 {
+                    invoice_json(
+                        1,
+                        "unpaid",
+                        Some(1_000),
+                        "old open",
+                        now,
+                        86_400 * 365,
+                        1,
+                        false,
+                        0,
+                    )
+                } else {
+                    invoice_json(
+                        i,
+                        "paid",
+                        Some(1_000 * i),
+                        "Order",
+                        now + i,
+                        3_600,
+                        (i % 250) as u8,
+                        false,
+                        0,
+                    )
+                }
+            })
+            .collect();
+    }
+    let node = cln(&fake, None);
+    let (_path, _db, writer) = history_setup("steady_round");
+    let mut state = SyncState::default();
+    let mut synced = history::sync(&node, Allowed::all(), &writer, &demo_pubkey(), &mut state)
+        .await
+        .unwrap();
+    while synced.more {
+        synced = history::sync(&node, Allowed::all(), &writer, &demo_pubkey(), &mut state)
+            .await
+            .unwrap();
+    }
+    let before = fake.requests().len();
+    crate::lightning::fetch_all(&node, Allowed::all())
+        .await
+        .unwrap();
+    history::sync(&node, Allowed::all(), &writer, &demo_pubkey(), &mut state)
+        .await
+        .unwrap();
+    let requests = &fake.requests()[before..];
+    let paths: Vec<&str> = requests.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(
+        paths
+            .iter()
+            .filter(|p| **p == "/v1/listpeerchannels")
+            .count(),
+        1,
+        "{paths:?}"
+    );
+    assert_eq!(
+        paths.iter().filter(|p| **p == "/v1/getinfo").count(),
+        1,
+        "{paths:?}"
+    );
+    assert_eq!(
+        paths.iter().filter(|p| **p == "/v1/listsendpays").count(),
+        1,
+        "{paths:?}"
+    );
+    let invoice_bodies: Vec<&str> = requests
+        .iter()
+        .filter(|r| r.path == "/v1/listinvoices")
+        .map(|r| r.body.as_str())
+        .collect();
+    assert_eq!(
+        invoice_bodies,
+        [
+            r#"{"index":"created","start":602,"limit":50}"#,
+            r#"{"index":"created","start":1,"limit":2}"#,
+        ],
+        "one newer page and a two-entry reread of the old open invoice"
+    );
+}
+
 /// One `listpeerchannels` answer serves a round (channels, pending and balance), cleared by
 /// `info` at the start of the next round; a mapping error in one feature does not hide the
 /// others from the same answer.
@@ -3185,4 +3277,69 @@ async fn one_listpeerchannels_answer_serves_the_round() {
     let balance = node.balance().await.unwrap();
     assert_eq!(balance.local, 1_880_000);
     assert_eq!(path_requests(&fake, "/v1/listpeerchannels"), 1);
+}
+
+/// While Core Lightning's payments are still catching up, the round does not fetch the pages
+/// its newer pass just read again; the reread runs once the newer pass reached the end.
+#[tokio::test]
+async fn cln_payment_catch_up_does_not_reread_until_the_newer_pass_reaches_the_end() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let now = 1_790_000_000u64;
+    let dest = format!("02{}", "33".repeat(32));
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments = (1..=12u64)
+            .map(|i| {
+                let status = if i == 1 { "pending" } else { "complete" };
+                payment_json(
+                    i,
+                    status,
+                    0x10 + i as u8,
+                    0,
+                    0,
+                    1_000 * i,
+                    10,
+                    now + i,
+                    &dest,
+                )
+            })
+            .collect();
+    }
+    let node = cln(&fake, None);
+    let (_path, _db, writer) = history_setup("cln_catch_up_no_reread");
+    let mut state = SyncState::small(2, 1_000);
+    let bodies = |fake: &FakeCln, before: usize| -> Vec<String> {
+        fake.requests()[before..]
+            .iter()
+            .filter(|r| r.path == "/v1/listsendpays")
+            .map(|r| r.body.clone())
+            .collect()
+    };
+    let before = fake.requests().len();
+    let synced = history::sync(&node, Allowed::all(), &writer, &demo_pubkey(), &mut state)
+        .await
+        .unwrap();
+    assert!(synced.more, "still catching up after five pages");
+    assert_eq!(
+        bodies(&fake, before),
+        [
+            r#"{"index":"created","start":1,"limit":2}"#,
+            r#"{"index":"created","start":3,"limit":2}"#,
+            r#"{"index":"created","start":5,"limit":2}"#,
+            r#"{"index":"created","start":7,"limit":2}"#,
+            r#"{"index":"created","start":9,"limit":2}"#,
+        ],
+        "no reread pages while the newer pass has not reached the end"
+    );
+    let before = fake.requests().len();
+    let synced = history::sync(&node, Allowed::all(), &writer, &demo_pubkey(), &mut state)
+        .await
+        .unwrap();
+    assert!(!synced.more);
+    let bodies = bodies(&fake, before);
+    assert_eq!(
+        bodies.last().map(String::as_str),
+        Some(r#"{"index":"created","start":1,"limit":2}"#),
+        "the reread runs once the newer pass reached the end: {bodies:?}"
+    );
 }

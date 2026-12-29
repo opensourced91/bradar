@@ -109,3 +109,11 @@ removal begun under an earlier version — is refused unchanged by `access::chec
 from the listing `store::listing_at` reads through a read-only connection before any migration.
 The rule "no node configured, no rows" therefore holds after a confirmed removal finishes, not
 for unmarked stored history.
+
+**2026-12-28 — bounded unfinished rereads.** Step ④ asks at most the current page size and only
+through the last unfinished index within one page of the first plus one more entry
+(`last − first + 2`), so one old open entry followed by newer entries costs a few entries rather
+than a full page while the full/short absence proof stays the same; the extra entry leaves the
+page short when that unfinished index is the node's last entry. Open entries more than a page
+apart take separate small pages, and a request capped below the page size for a small reread
+halves only itself when the answer is too large.
