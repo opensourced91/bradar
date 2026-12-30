@@ -47,6 +47,16 @@
     $("tx-new").hidden = true;
   }
 
+  // Put the focus back on the filter button that started a load, after either answer. A failed
+  // "show failed payments" switch has no button left: focus goes to the pressed source instead.
+  function focusFilterButton(failedSwitch = false) {
+    const id = S.tx.refocus;
+    if (!id) return;
+    const target = failedSwitch && id === "tx-failed-btn" ? `act-src-${S.tx.source}` : id;
+    $(target)?.focus();
+    S.tx.refocus = null;
+  }
+
   // `more` = append the next page; otherwise start over (filter change, new data). `keep` =
   // start over but keep the open rows and their (fresh) details — after a label save.
   async function loadTransactions(more = false, keep = false) {
@@ -82,15 +92,17 @@
       tx.error = "";
       draw("activity");
       // A filter's button is drawn again: the focus goes back to it.
-      if (tx.refocus) { $(tx.refocus)?.focus(); tx.refocus = null; }
+      focusFilterButton();
     } catch (e) {
       if (gen === tx.gen) {
         tx.error = e.message;
         // No rows belong to this filter: drop the old list's state and show only the error.
-        if (!tx.loaded || filters !== tx.shown) {
+        const stale = !tx.loaded || filters !== tx.shown;
+        if (stale) {
           tx.loaded = false;
           dropFilteredRows(tx);
           renderActivity();
+          focusFilterButton(true);
         }
         S.stale.tx = true;
         showError("tx-error", `Couldn't load activity: ${e.message}`);

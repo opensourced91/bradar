@@ -338,6 +338,26 @@
       await BT.afterLabelsChanged(); await settle();
       await go("#activity");
       check(rowCount() > 0, "a label saved before Activity opens doesn't leave it on Loading…");
+
+      // A failed source switch restores the focus to its button.
+      const sourceBtn = id => targetFor(tagsIn($("act-source").innerHTML, (n, a) => n === "button" && a["data-source"] === id)[0]);
+      BT = boot({ hash: "#activity", ln: fx("lightning") }); await settle(); BT.onState(liveState); await settle();
+      routes.unshift([/^\/api\/transactions\?source=onchain$/, [500, "database error"]]);
+      document.activeElement = null;
+      $("act-source").click(sourceBtn("onchain")); await settle();
+      check(document.activeElement === $("act-src-onchain") && BT.S.tx.refocus === null && !$("tx-error").hidden,
+            "a failed source filter restores the focus to its button");
+
+      // A failed show-failed-payments switch has no button left: focus goes to the pressed source.
+      BT = boot({ hash: "#overview", ln: fx("lightning") }); await settle(); BT.onState(liveState); await settle();
+      routes.unshift([/^\/api\/transactions\?source=lightning$/, [200, fx("feed_lightning")]]);
+      await go("#activity?source=lightning");
+      check($("tx-list").innerHTML.includes("data-ln-failed"), "the failed-payments switch is shown");
+      routes.unshift([/^\/api\/transactions\?source=lightning&failed=1$/, [500, "database error"]]);
+      const failedBtn = tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && "data-ln-failed" in a)[0];
+      $("tx-list").click(targetFor(failedBtn)); await settle();
+      check(document.activeElement === $("act-src-lightning") && BT.S.tx.refocus === null && !$("tx-error").hidden,
+            "a failed failed-payments switch focuses the pressed source button");
     }
 
 
