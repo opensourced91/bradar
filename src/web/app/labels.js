@@ -5,7 +5,10 @@
   async function postLabel(kind, ref, text, errorId, edit = null) {
     const say = msg => {
       if (errorId === "lbl-edit-error") {
-        if (S.edit !== edit) return; // a late answer never writes into another editor
+        if (S.edit !== edit) {
+          if (msg) toast(`Label not saved: ${msg}`);
+          return;
+        }
         showError(errorId, msg);
         S.edit.error = msg || "";
         return;

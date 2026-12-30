@@ -129,20 +129,26 @@ part:
   transaction can be shown in the list and the selected panel. Only one editor is in the
   document: opening or closing one also redraws a hidden view that still held an old editor.
   A save remembers the editor it started from, so a late answer closes or writes an error into
-  that editor only, never another one opened meanwhile. `draw` captures the focused element
+  that editor only; a failure whose editor is gone or replaced says `Label not saved: …` in a
+  toast, never in another editor opened meanwhile. `draw` captures the focused element
   and restores it afterwards with `focus({ preventScroll: true })` (`keepFocus`, `focusId`),
   without scrolling: by id, or for a control without one by its tag, href and data attributes,
-  its words and its place among equal controls in its nearest id container. The redraws caused
-  by data go through `draw` too (coin history, recent rows, the Coins search), and a waiting
+  with words and place among equal controls in its nearest id container choosing between
+  several matches (a wallet card, recent row and the pending line carry stable ids, so a
+  changed balance, amount or count keeps the focus). The redraws caused by data go through
+  `draw` too (coin history, recent rows, the Coins search), and a waiting
   focus / a focus after a save or an import gives way when the user moves the focus meanwhile.
   A control not drawn yet (its row reloads after a save) is awaited until a redraw brings it:
   `focusSoon` waits for it and gives up if the user moves the focus; Cancel, Escape and the
   other closing actions return the focus to the opener at once. A row that disappears while
   its editor is open drops the editor without moving the focus elsewhere. Every disclosure
   (`<details>`) is drawn by `detailsHTML` with a stable id and a summary id: its open state is
-  kept in `S.fold` like the long lists' folds, its key built from what the item is about (its
-  kind, coins, groups, wallet, inputs or outputs) so an item added or removed above does not
-  open or close another, and a redraw restores the focus to its summary. A coin's open button
+  kept in `S.fold` like the long lists' folds, its key built from what the item is (a finding's
+  kind and fields; an advice item's kind and stable subject — for a group its oldest coin,
+  never its letter; for *never mix* its KYC side; for advice sent at most once, its kind alone)
+  so an item added or removed above, a group whose letter moves or a coin joining the non-KYC
+  side does not open or close another, and a redraw restores the focus to its summary. The
+  folds inside an advice item and a group card use the same identities. A coin's open button
   names its coin in its screen-reader text: its amount, unless amounts are hidden, and its
   outpoint. Escape closes the rescan and remove-wallet questions and returns the focus to the
   button that opened them.

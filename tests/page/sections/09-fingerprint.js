@@ -195,6 +195,22 @@
             $("lbl-edit-input").value === "#kyc" && document.activeElement === $("lbl-edit-input"),
             "Set origin: KYC opens its editor after a stale Activity draw");
 
+      // A failed transaction read drops the requested editor; a later plain visit does not open it.
+      BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
+      routes.unshift(["/api/privacy", [200, rep]]);
+      routes.unshift([`/api/transactions/${payTx}`, [500, "database is locked"]]);
+      G.location.hash = "#coins"; fire("hashchange"); await settle(); await settle();
+      $("coins-table").click(targetFor(badgeOf(payRef))); await settle();
+      const actionFail = tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && "data-set-origin" in a)[0];
+      $("coins-table").click(targetFor(actionFail)); fire("hashchange"); await settle(); await settle();
+      check(BT.S.edit === null && !$("tx-focus").innerHTML.includes('id="lbl-edit-input"'),
+            "a failed transaction read drops the Set origin: KYC editor");
+      routes.unshift([`/api/transactions/${payTx}`, [200, { ...fx("detail_sent"), txid: payTx, labels: { tx: null, inputs: [], outputs: [] }, privacy: [] }]]);
+      G.location.hash = "#coins"; fire("hashchange"); await settle();
+      G.location.hash = `#activity?tx=${payTx}`; fire("hashchange"); await settle(); await settle();
+      check(BT.S.edit === null && !$("tx-focus").innerHTML.includes('id="lbl-edit-input"'),
+            "a later plain visit does not open the editor that failed to load");
+
       // Privacy tab: the close-in-time lines on both cards, the advice, the wallet card's traits.
       G.location.hash = "#privacy"; fire("hashchange"); await settle();
       const PB = $("privacy-body").innerHTML;

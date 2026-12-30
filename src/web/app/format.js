@@ -412,9 +412,10 @@
     if (!t || t.tagName !== "DETAILS" || typeof t.id !== "string" || !t.id.startsWith("detail-")) return;
     if (t.open) S.fold.add(t.id); else S.fold.delete(t.id);
   }
-  // An id-safe piece of text: letters, digits, `_` and `-` stay; anything else is escaped as a
-  // dot and its code points in hex (injective, so two keys never meet by accident).
-  const idSafe = text => String(text).replace(/[^A-Za-z0-9_-]/g, c => `.${c.codePointAt(0).toString(16)}`);
+  // An id-safe piece of text: letters, digits, `_` and `-` stay; anything else is written as a
+  // dot, its code points in hex and a closing dot (`:b` -> `.3ab.`, `:` -> `.3a.`). The ends
+  // make the escape injective, so two keys never meet by accident.
+  const idSafe = text => String(text).replace(/[^A-Za-z0-9_-]/g, c => `.${c.codePointAt(0).toString(16)}.`);
   // The same value with object keys and array items in a fixed order, for stable keys.
   function stableValue(v) {
     if (Array.isArray(v)) return v.map(stableValue).sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1);
@@ -425,11 +426,12 @@
     }
     return v;
   }
-  // What a finding is about (its kind and the coins, groups, wallet, inputs or outputs), as a
-  // key that keeps the same value when other findings come and go.
+  // What a finding is about (its kind and the fields it carries: inputs, outputs, address,
+  // sources, transaction, peer, channel, styles or position), as a key that keeps the same
+  // value when other findings come and go.
   function findingIdentity(f) {
     const about = {};
-    for (const k of ["inputs", "outputs", "group", "wallet", "position", "script", "sources", "coin", "txid", "other_txid", "peer", "channel", "from", "to"]) {
+    for (const k of ["inputs", "outputs", "position", "script", "sources", "address", "txid", "peer", "channel_point", "from", "to"]) {
       if (f && f[k] !== undefined) about[k] = f[k];
     }
     return idSafe(`${f?.kind || ""}:${JSON.stringify(stableValue(about))}`);

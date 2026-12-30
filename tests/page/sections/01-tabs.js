@@ -950,3 +950,43 @@
       check(BT.S.recent.items[0].net === -41000 && $("recent").innerHTML.includes("−0.00 041 000"),
         "the recent list keeps the newer answer whichever order they arrive in");
     }
+
+    // ---- focus on overview controls whose words change (stable ids) ----
+    {
+      const p0 = JSON.parse(JSON.stringify(fx("portfolio_live")));
+      BT = boot({ hash: "#overview", p: p0 }); await settle(); BT.onState(liveState); await settle(); await settle();
+      const wcard = $("wcard-3r0wrtd9");
+      wcard.focus();
+      const p1 = JSON.parse(JSON.stringify(p0));
+      p1.wallets[0].confirmed = 99000; p1.total_confirmed = 100500;
+      routes.unshift(["/api/portfolio/stored", [200, p1]]);
+      BT.onState({ ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 }); await settle(); await settle();
+      check(document.activeElement === wcard && wcard.isConnected && $("wallet-cards").textContent.includes(asBtc(99000)),
+            "a block that changes a wallet card's balance keeps the focus on that card");
+
+      const rec0 = JSON.parse(JSON.stringify(fx("tx_recent")));
+      BT = boot({ hash: "#overview", recent: rec0 }); await settle(); BT.onState(liveState); await settle(); await settle();
+      const ptx = rec0.pending[0];
+      const prow = $(`recent-tx-${ptx.txid}`);
+      prow.focus();
+      const rec1 = JSON.parse(JSON.stringify(rec0));
+      const moved = rec1.pending.shift();
+      rec1.items.unshift({ source: "onchain", txid: moved.txid, height: 141, time: 1793565200, type: moved.type,
+        net: moved.net, fee: moved.fee, fee_shared: moved.fee_shared, vsize: moved.vsize, wallets: moved.wallets });
+      routes.unshift(["/api/transactions?limit=5", [200, rec1]]);
+      BT.onState({ ...liveState, version: liveState.version + 2, store_version: liveState.store_version + 1 }); await settle(); await settle();
+      const confirmedRow = ($("recent").innerHTML.split(`id="recent-tx-${ptx.txid}"`)[1] || "").split("</a>")[0];
+      check(document.activeElement === prow && prow.isConnected && confirmedRow.includes("Sent") &&
+            confirmedRow.includes(asBtc(20000)) && !confirmedRow.includes("Pending · first seen"),
+            "a pending recent row that confirms keeps the focus on the same row");
+
+      BT = boot({ hash: "#overview", recent: rec0 }); await settle(); BT.onState(liveState); await settle(); await settle();
+      const plink = $("pending-callout-link");
+      plink.focus();
+      const rec2 = JSON.parse(JSON.stringify(rec0));
+      rec2.pending.push({ ...rec0.pending[0], txid: "ab".repeat(32), net: -5000, first_seen: 1793565200 });
+      routes.unshift(["/api/transactions?limit=5", [200, rec2]]);
+      BT.onState({ ...liveState, version: liveState.version + 3, store_version: liveState.store_version + 1 }); await settle(); await settle();
+      check(document.activeElement === plink && plink.isConnected && $("pending-callout").textContent.includes("5 pending transactions"),
+            "a pending count change keeps the focus on the pending line");
+    }

@@ -135,9 +135,10 @@
   }
   // Focus across a redraw (D58): give it back to the element with the same id, with the caret
   // where it was, without scrolling. A focused control without an id is matched by what it is
-  // (tag, href, data attributes, words, and its place among equal controls in its nearest id
-  // container). A control that isn't drawn yet (its row reloads after a save) is awaited until
-  // a redraw brings it, unless the user moves the focus meanwhile.
+  // (tag, href, data attributes), with its words and its place among equal controls in its
+  // nearest id container choosing between several matches when the words changed. A control
+  // that isn't drawn yet (its row reloads after a save) is awaited until a redraw brings it,
+  // unless the user moves the focus meanwhile.
   let awaited = null;
   function focusId(id) {
     const el = document.getElementById(id);
@@ -201,7 +202,8 @@
     if (!root || typeof root.querySelectorAll !== "function") return false;
     let nodes;
     try { nodes = Array.from(root.querySelectorAll(t.selector)); } catch (_) { return false; }
-    const el = nodes.filter(n => String(n.textContent || "").trim().slice(0, 200) === t.text)[t.index];
+    const el = nodes.filter(n => String(n.textContent || "").trim().slice(0, 200) === t.text)[t.index]
+      || (t.selector.includes("[") && nodes.length === 1 ? nodes[0] : null);
     if (!el) return false;
     if (el !== document.activeElement) el.focus({ preventScroll: true });
     return document.activeElement === el;

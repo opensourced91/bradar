@@ -772,7 +772,7 @@
     box.innerHTML = `<div class="focus-head"><span>Selected transaction</span>
       <button type="button" class="btn-sm" data-act="close-focus">Close</button></div>${body}`;
     restorePlace(box, place);
-    if (f.error && place?.editor && S.edit && place.editor === currentEditorKey()) S.edit = null;
+    if (f.error && S.edit && (S.edit.scope === "focus" || place?.editor === currentEditorKey())) S.edit = null;
   }
 
   // The list never jumps under the reader: with more pages loaded or a row open, a banner

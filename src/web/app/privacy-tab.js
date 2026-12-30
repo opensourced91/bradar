@@ -301,6 +301,7 @@
   function groupCardHTML(g, all, maxV, groups = [], adviceRefs = new Map()) {
     const xs = g.coins.map(r => all.get(r)).filter(Boolean);
     const id = `gc-${esc(g.letter)}`;
+    const gk = groupKey(g);
     // The card walks the group's tree, so the order is kept: its 5 most important coins stay,
     // and the coins between them (with the lines that link them) fold in place.
     const shown = new Set([...byImportance(xs).slice(0, COINS_IN_CARD), ...xs.filter(x => S.privacy.reveal.has(x.ref))]);
@@ -308,12 +309,12 @@
     xs.forEach((x, i) => {
       items.push(coinRowHTML(x, maxV)); keep.push(shown.has(x)); at.push(x);
       if (i < xs.length - 1) {
-        const lid = `clk-${esc(g.letter)}-${i}`;
+        const lid = `clk-${gk}-${i}`;
         items.push(`<li class="clink"><span class="clink-line" aria-hidden="true"></span><div class="clink-text"><span class="clink-k">linked:</span> ${linkStepsHTML(g.links?.[i], lid, S.privacy.links.has(lid))}</div></li>`);
         keep.push(shown.has(x) && shown.has(xs[i + 1])); at.push(null);
       }
     });
-    const chain = foldRuns(items, keep, `gcf-${g.letter}`, (from, to, open) => {
+    const chain = foldRuns(items, keep, `gcf-${gk}`, (from, to, open) => {
       const cs = at.slice(from, to + 1).filter(Boolean);
       const n = `${fmtNum(cs.length)} ${plural2(cs.length, "coin", "coins")}`;
       return open ? `Hide ${n}` : `${fmtNum(cs.length)} more ${plural2(cs.length, "coin", "coins")} · ${amt(sumValue(cs))}`;
@@ -322,7 +323,7 @@
     const mixed = g.kyc === true && g.non_kyc === true ? `<span class="mixtag">KYC + non-KYC</span>` : "";
     // The spent side of a KYC + non-KYC mix is said by the advice that names the group.
     const mixSaid = g.kyc === true && g.non_kyc === true && S.privacy.advice.some(a => mixedIn(a).includes(groups.indexOf(g)));
-    const spent = mixSaid ? "" : spentOriginText(g, groupSourceNames(g, all), `gcard-${g.letter || "x"}-spent`);
+    const spent = mixSaid ? "" : spentOriginText(g, groupSourceNames(g, all), `gcard-${gk}-spent`);
     return `<section class="gcard${lv ? ` gl-${lv}` : ""}" aria-labelledby="${id}">
       <header class="gc-head"><h3 id="${id}" tabindex="-1">Group ${esc(g.letter)}</h3>
         <span class="gmeta">${fmtNum(xs.length)} coins linked · ${amt(sumValue(xs))}</span>${mixed}</header>
@@ -388,15 +389,15 @@
   const gref = g => g?.letter ? `<button type="button" class="gref" data-gref="${esc(g.letter)}">group ${esc(g.letter)}</button>` : "this coin";
   const ADVICE = {
     never_mix: {
-      title: (a, gs, n) => {
-        const names = sourceListHTML(a.sources, `adv-${n}-never-title`);
+      title: (a, gs, n, id) => {
+        const names = sourceListHTML(a.sources, `${id}-never-title`);
         return `Never spend ${orList(sideText(a.kyc || [], gs, "kyc"))}${names ? ` (known to ${names})` : ""} with ${orList(sideText(a.non_kyc || [], gs, "non_kyc"))}`;
       },
       // A mixed group's headline already says the point: the generic sentence then goes, so
       // the item says it once. The source names are written when there are any (D67 §5).
-      text: (a, gs, all, n) => {
-        const names = sourceListHTML(a.sources, `adv-${n}-never-text`);
-        return mixLines(asIdx(a.kyc), gs, all, `adv-${n}-never-mix`) || (names
+      text: (a, gs, all, n, id) => {
+        const names = sourceListHTML(a.sources, `${id}-never-text`);
+        return mixLines(asIdx(a.kyc), gs, all, `${id}-never-mix`) || (names
           ? `On one side, coins tied to a coin known to ${names}; on the other, only coins marked non-KYC. Spent together, an observer who knows those coins are yours could tie the non-KYC coins to you as well.`
           : "On one side, coins tied to a coin known to a KYC source; on the other, only coins marked non-KYC. Spent together, an observer who knows the KYC coin is yours could tie the non-KYC coins to you as well.");
       },
@@ -406,9 +407,9 @@
     },
     keep_apart: {
       title: (a, gs) => `Keep ${gref(gs[a.group])} apart from your other coins`,
-      text: (a, gs, all, n) => {
-        const names = sourceListHTML(a.sources, `adv-${n}-apart`);
-        return mixLines([a.group], gs, all, `adv-${n}-apart-mix`) + (gs[a.group]?.kyc === true
+      text: (a, gs, all, n, id) => {
+        const names = sourceListHTML(a.sources, `${id}-apart`);
+        return mixLines([a.group], gs, all, `${id}-apart-mix`) + (gs[a.group]?.kyc === true
           ? (names
             ? `It holds a coin known to ${names}, or is linked to one. Spending it with coins from other sources would link those sources to your identity.`
             : "It holds a coin known to a KYC source, or is linked to one. Spending it with coins from other sources would link those sources to your identity.")
@@ -423,7 +424,7 @@
       text: () => "Spending coins linked to different sources together lets one source reach coins only another knew.",
       // One line per named source, its groups as buttons and loose coins counted (as never mix
       // does); a long list of sources folds with the shared helper.
-      detail: (a, gs, all, n) => {
+      detail: (a, gs, all, n, id) => {
         const rows = (Array.isArray(a.by_source) ? a.by_source : [])
           .filter(s => s && typeof s.source === "string")
           .map((s, i) => {
@@ -432,11 +433,11 @@
               `<button type="button" class="gref" data-gref="${esc(g.letter)}">group ${esc(g.letter)}</button>`);
             const loose = ids.map(j => gs[j]).filter(g => g && !g.letter).length;
             if (loose) items.push(`${fmtNum(loose)} unlinked ${plural2(loose, "coin", "coins")}`);
-            const list = inlineListHTML(items, 3, "groups", `adv-${n}-src-${i}-groups`);
+            const list = inlineListHTML(items, 3, "groups", `${id}-src-${i}-groups`);
             return `<li><b>${esc(s.source)}</b> is linked to ${list || "no coins"}.</li>`;
           });
         if (!rows.length) return "";
-        const fold = foldMore(rows, 3, "sources", `adv-${n}-sources`);
+        const fold = foldMore(rows, 3, "sources", `${id}-sources`);
         return `<ul class="adv-pairs">${fold.items}</ul>${fold.more}`;
       },
       coins: (a, gs) => {
@@ -492,7 +493,7 @@
     text: a => `Timing alone can link groups that share no transaction${a.kyc === true ? " — here a group tied to a coin known to a KYC source and one of only non-KYC coins" : ""}.`,
     // One line per pair, with what the groups' data says of it (each group lists the other): the
     // most serious and closest first, three in view and the rest folded.
-    detail: (a, gs, all, n) => {
+    detail: (a, gs, all, n, id) => {
       const list = g => Array.isArray(g.close_in_time) ? g.close_in_time : [];
       const found = (Array.isArray(a.pairs) ? a.pairs : []).filter(p => Array.isArray(p) && gs[p[0]] && gs[p[1]])
         .map(([x, y]) => [x, list(gs[x]).find(c => c?.group === y)]).filter(([, c]) => c && hasOwn(LEVEL_NAMES, c.level))
@@ -502,7 +503,7 @@
       const chips = new Set(listed.map(([, c]) => c.level)).size > 1;
       const lines = listed.map(([x, c]) => closeHTML(c, capName(gs[x], all), gs, all, chips)).filter(Boolean);
       if (!lines.length) return "";
-      const fold = foldMore(lines, 3, "pairs", `adv-${n}-pairs`);
+      const fold = foldMore(lines, 3, "pairs", `${id}-pairs`);
       const cut = found.length > PAIRS_LISTED
         ? `<p class="note">${fmtNum(found.length)} pairs in all; the ${fmtNum(PAIRS_LISTED)} most serious and closest are listed.</p>` : "";
       return `<ul class="adv-pairs">${fold.items}</ul>${fold.more}${cut}`;
@@ -623,25 +624,29 @@
   }
   // One item of What you can do (pure): its number `n` (the evidence cards point back to it),
   // its level chip, title, one sentence, the coins or the fingerprint it concerns, Why?.
-  // What a piece of advice is about (its kind and the groups, coins, wallet or sources),
-  // independent of its place in the list: a new item above it does not change its key.
+  // A group named by its oldest coin (its first coin), never by the letter: letters are given
+  // again on every report, the coins stay.
+  const groupKey = g => {
+    const first = g && Array.isArray(g.coins) ? g.coins[0] : null;
+    return idSafe(first ? `C${first}` : "none");
+  };
   const groupIdentity = (groups, i) => {
     const g = Array.isArray(groups) ? groups[i] : null;
-    if (!g) return `g${Number.isInteger(i) ? i : "?"}`;
-    if (typeof g.letter === "string" && g.letter) return `L${g.letter}`;
-    return `C${Array.isArray(g.coins) ? g.coins.slice().sort().join(",") : ""}`;
+    return g ? groupKey(g) : `g${Number.isInteger(i) ? i : "?"}`;
   };
+  // What a piece of advice is, independent of its place in the list: its kind and a stable
+  // subject. Groups go by their oldest coin, never their letter; never mix goes by its KYC side
+  // only; advice sent at most once goes by its kind alone. So a new item above, a group whose
+  // letter moves or a coin joining the non-KYC side keeps its open Why? and its folds.
   function adviceIdentity(a, groups) {
-    const sorted = xs => (Array.isArray(xs) ? xs.map(String).sort().join(",") : "");
     switch (a?.kind) {
-      case "never_mix": return idSafe(`never_mix:${sorted(asIdx(a.kyc).map(i => groupIdentity(groups, i)))}|${sorted(asIdx(a.non_kyc).map(i => groupIdentity(groups, i)))}|${sorted(a.sources)}`);
-      case "keep_apart": return idSafe(`keep_apart:${groupIdentity(groups, a.group)}|${sorted(a.sources)}`);
-      case "keep_sources_apart": return idSafe(`keep_sources_apart:${sorted((Array.isArray(a.by_source) ? a.by_source : []).map(s => s?.source))}`);
-      case "freeze_dust": return idSafe(`freeze_dust:${sorted(a.coins)}`);
-      case "change_with_mixed": return idSafe(`change_with_mixed:${sorted([...(Array.isArray(a.change) ? a.change : []), ...(Array.isArray(a.mixed) ? a.mixed : [])])}`);
-      case "mixed_together": return idSafe(`mixed_together:${sorted(a.coins)}`);
-      case "same_address": return idSafe(`same_address:${groupIdentity(groups, a.group)}|${sorted(a.coins)}`);
-      case "close_in_time": return idSafe(`close_in_time:${sorted((Array.isArray(a.pairs) ? a.pairs : []).map(p => Array.isArray(p) ? p.map(i => groupIdentity(groups, i)).sort().join("-") : ""))}`);
+      case "never_mix": {
+        const gs = asIdx(a.kyc).map(i => groups?.[i]).filter(Boolean);
+        const named = gs.filter(g => typeof g.letter === "string" && g.letter);
+        return idSafe(`never_mix:${named.length ? named.map(groupKey).sort().join(",") : "loose"}`);
+      }
+      case "keep_apart": return idSafe(`keep_apart:${groupIdentity(groups, a.group)}`);
+      case "same_address": return idSafe(`same_address:${groupIdentity(groups, a.group)}`);
       case "change_position": return idSafe(`change_position:${a.wallet ?? ""}|${a.position ?? ""}`);
       default: return idSafe(String(a?.kind || "advice"));
     }
@@ -653,13 +658,13 @@
     if (a.kind === "change_position" && typeof a.wallet === "string") {
       chips.push(`<button type="button" class="gref" data-fp-go="${esc(a.wallet)}">Fingerprint: ${esc(walletName(a.wallet))}</button>`);
     }
-    const detail = k.detail ? k.detail(a, groups, all, n) : "";
+    const foldKey = key || `adv-${adviceIdentity(a, groups)}`;
+    const detail = k.detail ? k.detail(a, groups, all, n, foldKey) : "";
     const num = n ? `<span class="adv-n" aria-hidden="true">${fmtNum(n)}.</span>` : "";
-    const whyKey = key || `adv-${adviceIdentity(a, groups)}`;
     return `<li class="pv-item adv"><div class="pv-line">${num}${badgeHTML(a.level)}<div class="adv-body">` +
-      `<p class="adv-title"${n ? ` id="adv-${n}" tabindex="-1"` : ""}>${k.title(a, groups, n)}</p><p class="adv-d">${k.text(a, groups, all, n)}</p>${detail}` +
+      `<p class="adv-title"${n ? ` id="adv-${n}" tabindex="-1"` : ""}>${k.title(a, groups, n, foldKey)}</p><p class="adv-d">${k.text(a, groups, all, n, foldKey)}</p>${detail}` +
       `${chips.length ? `<span class="chips">${chips.join("")}</span>` : ""}</div></div>` +
-      detailsHTML(`${whyKey}-why`, "pv-why", "Why? · What you can do",
+      detailsHTML(`${foldKey}-why`, "pv-why", "Why? · What you can do",
         `<p>${esc(k.why)}</p><p><b>What you can do:</b> ${esc(k.todo)}</p>`) + `</li>`;
   }
   const ADVICE_SHOWN = 5;

@@ -464,8 +464,9 @@
         finish = await lateSave([500, "database is locked"]);
         await finish();
         check(BT.S.edit?.kind === "output" && $("lbl-edit-input").value === "second label" &&
-              $("lbl-edit-error").hidden && $("lbl-edit-error").textContent === "",
-              "a failed save that ends late does not write its error into the editor opened meanwhile");
+              $("lbl-edit-error").hidden && $("lbl-edit-error").textContent === "" &&
+              $("toast").textContent === "Label not saved: database is locked",
+              "a failed save that ends late does not write its error into the editor opened meanwhile, and says it in a toast");
       }
 
       // Hide amounts while typing hides the editor but keeps its draft; showing amounts brings it back.

@@ -64,7 +64,7 @@
       : "";
     const node = v.node ? `<span class="wname">${esc(v.node.alias || "Your node")}</span>` : `<span class="wname">Your node</span>`;
     const count = v.channels ? `<div class="wmeta">${fmtNum(n)} channel${n === 1 ? "" : "s"}</div>` : "";
-    return `<a href="#lightning" class="wcard ln-card t-${m.tone}">
+    return `<a href="#lightning" class="wcard ln-card t-${m.tone}" id="ln-overview-card">
         <div class="wcard-head">${node}<span class="ln-state">${esc(m.text)}</span></div>
         ${totals}${count}</a>`;
   }
