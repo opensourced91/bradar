@@ -41,7 +41,10 @@
 //!   (`/ 1000`).
 //! - **The mapping is D62 §3.** Open channels: `CHANNELD_NORMAL` and `CHANNELD_AWAITING_SPLICE`
 //!   (a channel still sends and receives while a splice confirms), `active = peer_connected`,
-//!   `spendable_msat` / `receivable_msat` as local / remote; no peer alias is fetched (empty),
+//!   `spendable_msat` / `receivable_msat` as local / remote, and `owned` as `to_us_msat` less
+//!   outgoing HTLCs (falling back to `spendable_msat` when `to_us_msat` is missing) — the
+//!   channel reserve and, when this node opened the channel, the commitment fee stay in `owned`,
+//!   while `local` leaves them out; no peer alias is fetched (empty),
 //!   and `taproot` is `None` (clnrest has no Taproot marker). Pending states
 //!   map as D62 §3 lists; an opening entry without a funding point yet (`OPENINGD`, an unsaved
 //!   `DUALOPEND_OPEN_*`) is skipped in the pending list and adds nothing to the balance until
@@ -730,7 +733,7 @@ impl LightningNode for Cln {
     async fn balance(&self) -> Result<ChannelBalance, NodeError> {
         let raw = self.peer_channels().await?;
         let what = "channel list";
-        let (mut local, mut remote) = (0u64, 0u64);
+        let (mut local, mut remote, mut owned) = (0u64, 0u64, 0u64);
         let (mut unsettled_local, mut unsettled_remote) = (0u64, 0u64);
         let (mut pending_open_local, mut pending_open_remote) = (0u64, 0u64);
         for c in &raw.channels {
@@ -744,13 +747,29 @@ impl LightningNode for Cln {
                         .ok_or_else(|| missing_amount("an open channel's receivable amount"))?;
                     add_checked(&mut local, spendable, what)?;
                     add_checked(&mut remote, receivable, what)?;
+                    let to_us = match c.to_us_msat {
+                        Some(to_us) => Some(checked(what, history::check_msat(to_us))?),
+                        None => None,
+                    };
+                    let mut offered = 0u64;
                     for h in &c.htlcs {
                         match h.direction.as_str() {
-                            "out" => add_checked(&mut unsettled_local, h.amount_msat, what)?,
+                            "out" => {
+                                add_checked(&mut unsettled_local, h.amount_msat, what)?;
+                                offered = offered.saturating_add(h.amount_msat);
+                            }
                             "in" => add_checked(&mut unsettled_remote, h.amount_msat, what)?,
                             _ => {}
                         }
                     }
+                    // `to_us_msat` still holds offered HTLCs until they are fulfilled, so they
+                    // are not money you hold; without it, `spendable_msat` is the most the node
+                    // states, used rather than refusing the balance.
+                    let held = match to_us {
+                        Some(to_us) => to_us.saturating_sub(offered),
+                        None => spendable,
+                    };
+                    add_checked(&mut owned, held, what)?;
                 }
                 Some("opening") => {
                     // The same rule as the pending list: an opening entry with no funding point
@@ -770,6 +789,7 @@ impl LightningNode for Cln {
         }
         let sats = |msat: u64| msat_to_sats(msat, what);
         Ok(ChannelBalance {
+            owned: sats(owned)?,
             local: sats(local)?,
             remote: sats(remote)?,
             unsettled_local: sats(unsettled_local)?,

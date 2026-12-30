@@ -699,18 +699,20 @@ EOF
 capture "$SCRATCH/plan-lightning-cln.json"
 
 echo "== Activity channel tags and Privacy with that Core Lightning node: its chain moves and closed lists for the fake chain's channel transactions"
+# The open channels' spendable_msat is to_us_msat less the 1% channel reserve and a plausible
+# commitment fee (5,200 / 3,400 / 2,100 sats): this node opened them, and 0xa1 has no HTLC here.
 jq -n --arg open "$OPEN" --arg close "$CLOSE" --arg close_txid "$CLOSE_TXID" --argjson close_vout "$CLOSE_VOUT" \
   --arg force "$FORCE" --arg sweep "$SWEEP" --arg sweep_point "$SWEEP_POINT" \
   --arg a1 "$(P a1)" --arg b2 "$(P b2)" --arg c3 "$(P c3)" --arg a7 "$(P a7)" --arg f6 "$(P f6)" '{
   "/v1/listpeerchannels": { channels: [
     { peer_id: $a1, peer_connected: true, state: "CHANNELD_NORMAL", funding_txid: $open, funding_outnum: 0,
-      total_msat: 2000000000, to_us_msat: 1250000000, spendable_msat: 1250000000,
+      total_msat: 2000000000, to_us_msat: 1250000000, spendable_msat: 1224800000,
       receivable_msat: 730000000, private: false, htlcs: [] },
     { peer_id: $b2, peer_connected: true, state: "CHANNELD_NORMAL", funding_txid: ("b2" * 32), funding_outnum: 0,
-      total_msat: 1000000000, to_us_msat: 150000000, spendable_msat: 150000000,
+      total_msat: 1000000000, to_us_msat: 150000000, spendable_msat: 136600000,
       receivable_msat: 830000000, private: true, htlcs: [] },
     { peer_id: $c3, peer_connected: false, state: "CHANNELD_NORMAL", funding_txid: ("c3" * 32), funding_outnum: 0,
-      total_msat: 500000000, to_us_msat: 480000000, spendable_msat: 480000000,
+      total_msat: 500000000, to_us_msat: 480000000, spendable_msat: 472900000,
       receivable_msat: 0, private: false, htlcs: [] } ] },
   "/v1/listclosedchannels": { closedchannels: [
     { peer_id: $a7, channel_id: ("a7" * 32), funding_txid: $close_txid, funding_outnum: $close_vout,

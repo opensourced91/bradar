@@ -80,7 +80,7 @@ async fn reads_the_fake_node_through_socks_and_tls() {
             peer_alias: String::new(),
             channel_point: format!("{}:0", txid(0xa1)),
             capacity: 2_000_000,
-            local: 1_250_000,
+            local: 1_220_800,
             remote: 730_000,
             active: true,
             private: false,
@@ -88,7 +88,7 @@ async fn reads_the_fake_node_through_socks_and_tls() {
         }
     );
     assert!(channels[1].private && channels[1].active);
-    assert_eq!((channels[1].local, channels[1].remote), (150_000, 830_000));
+    assert_eq!((channels[1].local, channels[1].remote), (136_600, 830_000));
     assert!(
         !channels[2].active && channels[2].remote == 0,
         "a disconnected peer: inactive"
@@ -175,7 +175,8 @@ async fn reads_the_fake_node_through_socks_and_tls() {
     assert_eq!(
         balance,
         ChannelBalance {
-            local: 1_880_000,
+            owned: 1_876_000,
+            local: 1_830_300,
             remote: 1_560_000,
             unsettled_local: 4_000,
             unsettled_remote: 2_000,
@@ -675,7 +676,7 @@ async fn a_channel_awaiting_splice_is_an_open_channel() {
     assert_eq!(spliced.channel_point, format!("{}:0", "a1".repeat(32)));
     assert_eq!(
         (spliced.capacity, spliced.local, spliced.remote),
-        (2_000_000, 1_250_000, 730_000)
+        (2_000_000, 1_220_800, 730_000)
     );
     assert!(spliced.active && !spliced.private);
     let pending = node.pending_channels().await.unwrap();
@@ -688,7 +689,8 @@ async fn a_channel_awaiting_splice_is_an_open_channel() {
     assert_eq!(
         balance,
         ChannelBalance {
-            local: 1_880_000,
+            owned: 1_876_000,
+            local: 1_830_300,
             remote: 1_560_000,
             unsettled_local: 4_000,
             unsettled_remote: 2_000,
@@ -727,7 +729,8 @@ async fn an_unknown_state_is_a_pending_channel_outside_the_balance() {
     assert_eq!(
         balance,
         ChannelBalance {
-            local: 630_000,
+            owned: 630_000,
+            local: 609_500,
             remote: 830_000,
             unsettled_local: 0,
             unsettled_remote: 2_000,
@@ -754,6 +757,115 @@ async fn an_unknown_state_is_a_pending_channel_outside_the_balance() {
         .expect("the bare unknown state is pending");
     assert_eq!(bare.channel_point, "");
     assert_eq!((bare.capacity, bare.local, bare.remote), (0, 0, 0));
+}
+
+/// Core Lightning's schema example (`listpeerchannels`, v26.06.10): 1,000,000 sats capacity,
+/// `to_us_msat` 390,492,790 with one offered HTLC of 4,000,082 msat, and `spendable_msat`
+/// 363,951,708 (reserve and the commitment fee left out). You hold 386,492 sats, while Can send
+/// stays 363,951.
+#[tokio::test]
+async fn what_you_hold_includes_the_channel_reserve() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    {
+        let mut ledger = fake.ledger();
+        ledger.peer_channels.truncate(1);
+        let c = &mut ledger.peer_channels[0];
+        c["total_msat"] = json!(1_000_000_000u64);
+        c["to_us_msat"] = json!(390_492_790u64);
+        c["spendable_msat"] = json!(363_951_708u64);
+        c["receivable_msat"] = json!(599_507_210u64);
+        c["htlcs"][0]["amount_msat"] = json!(4_000_082u64);
+    }
+    let b = cln(&fake, None).balance().await.unwrap();
+    assert_eq!(
+        (b.owned, b.local, b.unsettled_local),
+        (386_492, 363_951, 4_000)
+    );
+}
+
+/// Outgoing HTLCs are money leaving, and incoming HTLCs are not yours until they arrive:
+/// neither is in `owned`. Can send stays the node's spendable amount.
+#[tokio::test]
+async fn what_you_hold_leaves_out_the_payments_in_flight() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    {
+        let mut ledger = fake.ledger();
+        ledger.peer_channels.truncate(1);
+        let c = &mut ledger.peer_channels[0];
+        c["total_msat"] = json!(2_000_000_000u64);
+        c["to_us_msat"] = json!(1_000_000_000u64);
+        c["spendable_msat"] = json!(825_000_000u64);
+        c["receivable_msat"] = json!(750_000_000u64);
+        c["htlcs"] = json!([
+            { "direction": "out", "amount_msat": 100_000_000u64 },
+            { "direction": "out", "amount_msat": 50_000_000u64 },
+            { "direction": "in", "amount_msat": 25_000_000u64 },
+        ]);
+    }
+    let b = cln(&fake, None).balance().await.unwrap();
+    assert_eq!(
+        (
+            b.owned,
+            b.local,
+            b.remote,
+            b.unsettled_local,
+            b.unsettled_remote
+        ),
+        (850_000, 825_000, 750_000, 150_000, 25_000)
+    );
+}
+
+/// A channel whose side is under Core Lightning's reserve reports `spendable_msat` 0, but the
+/// money you hold is still its `to_us_msat` less offered HTLCs.
+#[tokio::test]
+async fn what_you_hold_counts_a_channel_under_the_reserve() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    {
+        let mut ledger = fake.ledger();
+        ledger.peer_channels.truncate(1);
+        let c = &mut ledger.peer_channels[0];
+        c["total_msat"] = json!(1_000_000_000u64);
+        c["to_us_msat"] = json!(8_000_000u64);
+        c["spendable_msat"] = json!(0u64);
+        c["receivable_msat"] = json!(992_000_000u64);
+        c["htlcs"] = json!([
+            { "direction": "out", "amount_msat": 1_500_000u64 },
+        ]);
+    }
+    let b = cln(&fake, None).balance().await.unwrap();
+    assert_eq!((b.owned, b.local, b.unsettled_local), (6_500, 0, 1_500));
+}
+
+/// An open channel without `to_us_msat` falls back to `spendable_msat` rather than refusing the
+/// balance; an offered HTLC is not subtracted a second time from it.
+#[tokio::test]
+async fn a_channel_without_to_us_falls_back_to_what_can_send() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    {
+        let mut ledger = fake.ledger();
+        ledger.peer_channels.truncate(1);
+        let c = ledger.peer_channels[0].as_object_mut().unwrap();
+        c.remove("to_us_msat");
+        c.insert("spendable_msat".into(), json!(300_000_000u64));
+        c.insert("receivable_msat".into(), json!(200_000_000u64));
+    }
+    let b = cln(&fake, None).balance().await.unwrap();
+    assert_eq!(
+        (b.owned, b.local, b.unsettled_local),
+        (300_000, 300_000, 4_000)
+    );
+}
+
+/// Several open channels sum their `owned` amounts (each `to_us_msat` less outgoing HTLCs);
+/// opening channels stay out, and the fake's realistic spendable amounts keep Can send below
+/// what you hold.
+#[tokio::test]
+async fn what_you_hold_sums_every_open_channel() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let b = cln(&fake, None).balance().await.unwrap();
+    assert_eq!(b.owned, 1_876_000);
+    assert_eq!((b.local, b.unsettled_local), (1_830_300, 4_000));
+    assert_eq!(b.pending_open_local, 740_000);
 }
 
 /// Each Core Lightning close cause maps to a value stating only that cause — never a breach,
@@ -2491,7 +2603,7 @@ async fn channels_and_balance_stay_visible_when_the_history_sync_fails() {
     assert_eq!(view.channels.as_ref().map(Vec::len), Some(3));
     assert_eq!(
         view.balance.as_ref().map(|b| b.local),
-        Some(1_880_000),
+        Some(1_830_300),
         "the balance stays shown"
     );
     assert!(
@@ -2649,7 +2761,7 @@ async fn the_poll_loop_over_the_real_client() {
     let info = view.node.expect("node info");
     assert_eq!(info.alias, "fake-node");
     assert_eq!(info.synced_to_graph, None);
-    assert_eq!(view.balance.expect("balance").local, 1_880_000);
+    assert_eq!(view.balance.expect("balance").local, 1_830_300);
     assert_eq!(view.channels.expect("channels").len(), 3);
     assert_eq!(view.pending.expect("pending").total_limbo, 240_000);
     assert_eq!(view.closed.expect("closed").len(), 3);
@@ -3258,7 +3370,7 @@ async fn one_listpeerchannels_answer_serves_the_round() {
     assert_eq!(channels.len(), 3);
     fake.ledger().peer_channels.clear();
     let balance = node.balance().await.unwrap();
-    assert_eq!(balance.local, 1_880_000, "the same round's cached answer");
+    assert_eq!(balance.local, 1_830_300, "the same round's cached answer");
     assert_eq!(path_requests(&fake, "/v1/listpeerchannels"), 1);
     // A new round (info) clears the cached answer, so the changed list is read.
     node.info().await.unwrap();
@@ -3275,7 +3387,7 @@ async fn one_listpeerchannels_answer_serves_the_round() {
     assert!(matches!(node.channels().await, Err(NodeError::Invalid(_))));
     assert!(node.pending_channels().await.is_ok());
     let balance = node.balance().await.unwrap();
-    assert_eq!(balance.local, 1_880_000);
+    assert_eq!(balance.local, 1_830_300);
     assert_eq!(path_requests(&fake, "/v1/listpeerchannels"), 1);
 }
 

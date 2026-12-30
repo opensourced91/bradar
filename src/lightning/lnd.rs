@@ -944,6 +944,8 @@ impl LightningNode for Lnd {
     async fn balance(&self) -> Result<ChannelBalance, NodeError> {
         let raw: RawBalance = self.get(Endpoint::ChannelBalance).await?;
         Ok(ChannelBalance {
+            // LND's `local_balance` includes the channel reserve.
+            owned: raw.local_balance.sat,
             local: raw.local_balance.sat,
             remote: raw.remote_balance.sat,
             // LND adds incoming HTLCs to its `unsettled_local_balance` and outgoing ones to

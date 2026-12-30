@@ -1,6 +1,7 @@
 {
   "balance": {
     "local": 1880000,
+    "owned": 1880000,
     "pending_open_local": 740000,
     "pending_open_remote": 0,
     "remote": 1560000,

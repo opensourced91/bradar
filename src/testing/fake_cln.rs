@@ -25,11 +25,14 @@
 //! `limit` returned. `index=updated`, `reversed`, `start=0`, `limit=0`, a missing `start` or
 //! `index`, or any other parameter is refused (`-32602`). This fake never serves a reversed page.
 //!
-//! **The made-up ledger** ([`Ledger`]) a test can change: open, pending, uncommitted/unsaved
-//! opening and closed channels (a saved `listpeerchannels` entry with CLN's `state_changes`
-//! history starting once the channel is saved and ending in its state; an `OPENINGD` or unsaved
-//! `DUALOPEND_OPEN_*` entry has no funding point, amounts or history yet), payments and invoices of every status (MPP parts grouped
-//! by `payment_hash` + `groupid`, BOLT11 and BOLT12 invoices with route hints), and chain moves
+//! **The made-up ledger** ([`Ledger`]) a test can change: open channels with realistic
+//! `spendable_msat` below `to_us_msat` (the channel reserve, offered HTLCs and, for the channels
+//! this node opened, a commitment fee left out),
+//! pending, uncommitted/unsaved opening and closed channels (a saved `listpeerchannels` entry
+//! with CLN's `state_changes` history starting once the channel is saved and ending in its
+//! state; an `OPENINGD` or unsaved `DUALOPEND_OPEN_*` entry has no funding point, amounts or
+//! history yet), payments and invoices of every status (MPP parts grouped by `payment_hash` +
+//! `groupid`, BOLT11 and BOLT12 invoices with route hints), and chain moves
 //! with funding, close, sweep and `delayed_to_us` transactions plus unrelated wallet moves to
 //! ignore. [`Ledger::demo_at`] anchors every date to one unix time, so the standalone example's
 //! screenshot run is deterministic (like [`super::fake_lnd::Ledger::demo_at`]). `decode` reads
@@ -636,10 +639,13 @@ impl Ledger {
                 0xb2 => 150_000_000,
                 _ => 480_000_000,
             },
+            // Realistic spendable amounts: Core Lightning leaves out the 1% channel reserve, the
+            // offered HTLCs (`to_us_msat` still holds an offered HTLC until it is fulfilled) and,
+            // as this node opened each channel, a commitment fee (5,200, 3,400 and 2,100 sats).
             spendable_msat: Some(match tag {
-                0xa1 => 1_250_000_000,
-                0xb2 => 150_000_000,
-                _ => 480_000_000,
+                0xa1 => 1_220_800_000,
+                0xb2 => 136_600_000,
+                _ => 472_900_000,
             }),
             receivable_msat: Some(match tag {
                 0xa1 => 730_000_000,

@@ -101,3 +101,11 @@ when offline or refused. The `LightningNode` trait lets a second node implementa
 without touching the poll loop. **D46 revised this decision:** the allow list is seven calls (+
 `ListPayments`, `ListInvoices`); payments and invoices are stored in `history.db` (v10) — the
 channel snapshot stays in memory.
+
+## Amendments
+
+**2026-12-30 — the Overview total counts what you hold, reserve included.** The total's Lightning
+part is `balance.owned`: what you hold in open channels, the channel reserve included, with
+outgoing HTLCs left out. `balance.local` stays what you can send, so on Core Lightning the two
+amounts differ by the reserve and, for a channel this node opened, the commitment fee; LND's
+`owned` is its `local_balance` (the same as `local`), so LND's numbers do not change.

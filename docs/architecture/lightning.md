@@ -168,10 +168,15 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   are counted by kind and dropped. `channels` reads `listpeerchannels`' `CHANNELD_NORMAL` and
   `CHANNELD_AWAITING_SPLICE` channels (`active = peer_connected`); `pending_channels` maps the opening, cooperative-closing,
   force-closing and unknown states (`unknown` keeps the node's state name, outside the open
-  channels and balance sums); `balance` sums open spendable / receivable, the HTLCs by direction
+  channels and balance sums); `balance` sums open `spendable_msat` / `receivable_msat` as
+  `local` / `remote`, on each open channel `owned` as `to_us_msat` less outgoing HTLCs (the
+  offered HTLCs stay in `to_us_msat` until fulfilled; a channel without `to_us_msat` falls back to
+  `spendable_msat`, never refusing the balance), the HTLCs by direction
   (`out` → `unsettled_local`, `in` → `unsettled_remote`) and opening channels' two sides when
-  their amounts are present — a missing amount adds nothing
-  rather than refusing it. An opening entry without a funding point yet is skipped in the
+  their amounts are present — a missing amount adds nothing rather than refusing it. The channel
+  reserve and, when this node opened the channel, the commitment fee stay in `owned` while `local`
+  (`spendable_msat`) leaves them out; LND's `owned` is its `local_balance`, which includes the
+  reserve and leaves the commitment fee out. An opening entry without a funding point yet is skipped in the
   pending list and adds nothing to the balance until the funding point is known, so the Opening
   totals are the listed opening channels' sides. The field table is D62 §3. No peer alias is
   fetched (empty), `taproot` is `None`, and a closed channel's `time_locked` is 0 (D62's
@@ -268,7 +273,9 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   Settings → Node offers LND and Core Lightning; the form and its summary follow that kind
   (LND's lndconnect link, macaroon steps and `tls.cert`; Core Lightning's rune create command,
   rune field and `server.pem`). The unavailable on-chain wallet phrase is plain information,
-  never a missing permission. The Overview total is on-chain + `balance.local`.
+  never a missing permission. The Overview total is on-chain + `balance.owned` (what you hold);
+  `balance.local` stays what you can send. What each amount contains is in § The Core Lightning
+  client; on Core Lightning the total's Lightning part and Can send can differ.
 - **Lock** drops the session's `Lightning`: its generation moves on, queued history writes become
   stale and the poll task is aborted. The snapshot and its DB handle are freed once any step already
   inside its DB closure finishes; that one step may commit, but no later step starts.

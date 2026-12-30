@@ -289,7 +289,7 @@
                 adviceItemHTML, privacyTabHTML, levelBarHTML, fingerprintsHTML, traitsText, nextSpendLineHTML,
                 whoKnowsHTML, whoDatesText, shareText, showCoinsFor,
                 effectiveOriginText, parseLndconnect, lnStatusModel, lightningHTML, lightningCardHTML,
-                lnCurrentText, lnLocal, lnSatsText, msatText, lnTxRowHTML, waitingRowHTML, lnPaymentsLineHTML, satsAmt, setTxSource,
+                lnCurrentText, lnOwned, lnSatsText, msatText, lnTxRowHTML, waitingRowHTML, lnPaymentsLineHTML, satsAmt, setTxSource,
                 accountsHTML, accountsPreset, channelWord, detailHTML, subLine, lnPrivacyHTML, lnFactsText,
                 closeHTML, setOriginButton, setOriginKyc, editorHTML, coinDetailHTML, adviceIndex, backLinksHTML, mixedIn };
   boot();
