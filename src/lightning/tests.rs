@@ -1730,3 +1730,185 @@ fn last_contact_alone_does_not_nudge_the_page() {
     assert_eq!(hub.view().version, version);
     assert_eq!(hub.view().last_contact, Some(1));
 }
+
+/// A failed payment is removed on the node when it is retried under a new index. An in-flight
+/// row a checked reread page proves gone, while the same hash is stored under a higher index,
+/// was retried and becomes failed: one failed and one successful row, none in flight.
+#[tokio::test]
+async fn a_payment_retried_between_polls_is_marked_failed_beside_its_retry() {
+    let (_path, db) = test_db("retry_new_index");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.payments) = vec![
+        payment(1, PaymentStatus::Succeeded),
+        payment(2, PaymentStatus::InFlight),
+    ];
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 1_000);
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(payment_status(&db, 2), "in_flight");
+
+    // Between polls the attempt failed; the node removed its index and the retry got the next.
+    let mut retry = payment(2, PaymentStatus::Succeeded);
+    retry.index = 3;
+    retry.settled = Some(T0 + 500);
+    *locked(&node.payments) = vec![payment(1, PaymentStatus::Succeeded), retry];
+    let synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert!(synced.unavailable.is_empty(), "{:?}", synced.unavailable);
+    assert_eq!(payment_status(&db, 2), "failed");
+    assert_eq!(payment_status(&db, 3), "succeeded");
+    assert_eq!(rows(&db, "ln_payments"), 3);
+    // Nothing is left unfinished: the next round asks only for entries after the newest.
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "payments")
+        .map(|(_, page)| page)
+        .collect();
+    assert_eq!(
+        pages,
+        [PageRequest {
+            offset: 3,
+            max: 5,
+            reversed: false
+        }]
+    );
+}
+
+/// A poll that saw the first try fail stores it failed; the retry then gets a new index and
+/// the next poll shows one failed and one successful row.
+#[tokio::test]
+async fn a_payment_retried_after_a_poll_saw_it_failed_shows_both_rows() {
+    let (_path, db) = test_db("retry_after_failed");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.payments) = vec![
+        payment(1, PaymentStatus::Succeeded),
+        payment(2, PaymentStatus::Failed),
+    ];
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 1_000);
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(payment_status(&db, 2), "failed");
+    let mut retry = payment(2, PaymentStatus::Succeeded);
+    retry.index = 3;
+    retry.settled = Some(T0 + 600);
+    *locked(&node.payments) = vec![payment(1, PaymentStatus::Succeeded), retry];
+    let synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert!(synced.unavailable.is_empty(), "{:?}", synced.unavailable);
+    assert_eq!(payment_status(&db, 2), "failed");
+    assert_eq!(payment_status(&db, 3), "succeeded");
+}
+
+/// Native SQLite gives a retried payment its old index back when its failed try was the newest
+/// row. While the newest stored payment is failed, the newer page starts one index earlier, so
+/// the retry replaces that row in the same request.
+#[tokio::test]
+async fn a_retried_payment_that_reuses_its_failed_index_is_seen() {
+    let (_path, db) = test_db("retry_same_index");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.payments) = vec![
+        payment(1, PaymentStatus::Succeeded),
+        payment(2, PaymentStatus::Failed),
+    ];
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 1_000);
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(payment_status(&db, 2), "failed");
+    let mut retry = payment(2, PaymentStatus::Succeeded);
+    retry.settled = Some(T0 + 700);
+    locked(&node.payments)[1] = retry;
+    locked(&node.pages).clear();
+    let synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert!(synced.unavailable.is_empty(), "{:?}", synced.unavailable);
+    assert_eq!(payment_status(&db, 2), "succeeded");
+    let pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "payments")
+        .map(|(_, page)| page)
+        .collect();
+    assert_eq!(
+        pages,
+        [PageRequest {
+            offset: 1,
+            max: 5,
+            reversed: false
+        }],
+        "one index earlier while the top stored payment is failed, still one request"
+    );
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "payments")
+        .map(|(_, page)| page)
+        .collect();
+    assert_eq!(
+        pages,
+        [PageRequest {
+            offset: 2,
+            max: 5,
+            reversed: false
+        }],
+        "the top is successful now: the ordinary newer offset"
+    );
+}
+
+/// A payment a checked reread proves missing, with no newer stored try of the same hash, is
+/// not inferred failed: it stays in flight. A higher-index payment with another hash is not
+/// a retry either.
+#[tokio::test]
+async fn a_missing_payment_without_a_newer_try_stays_in_flight() {
+    let (_path, db) = test_db("pruned_no_retry");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.payments) = vec![
+        payment(1, PaymentStatus::Succeeded),
+        payment(2, PaymentStatus::InFlight),
+    ];
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 1_000);
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    locked(&node.payments).truncate(1);
+    let synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert!(synced.unavailable.is_empty(), "{:?}", synced.unavailable);
+    assert_eq!(
+        payment_status(&db, 2),
+        "in_flight",
+        "absent without a newer try of the same hash proves nothing"
+    );
+    locked(&node.payments).push(payment(3, PaymentStatus::Succeeded));
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(
+        payment_status(&db, 2),
+        "in_flight",
+        "a different hash under a higher index is not a retry"
+    );
+}

@@ -359,12 +359,21 @@ flowchart TD
   counts as canceled when a checked reread page proves it absent: a full page covers the range
   from the first unfinished index through its last returned index; a short or empty page covers
   every stored open invoice from that first index onward. Full and short are judged against the
-  page's asked size. The page's upsert and these cancellations share one DB step. A reread can
-  include fresh indexes (created between passes, or a native-SQL invoice ID reused after
-  deletion): `store` accepts them while the kind has room. At `MAX_ROWS` it still updates known
-  rows, but ignores each additional fresh index, logs `history full`, and marks the summary
-  capped; it does not delete a stored row to make room. Expiry filters only the Activity feed's
-  `waiting` presentation.
+  page's asked size. Payments are never inferred absent: an in-flight payment a checked page
+  proves gone turns failed only when the same hash is stored under a higher index (a retry —
+  LND removes a failed payment's old index when it retries it); without a newer try of the same
+  hash it stays in flight. The page's upsert, these cancellations and that retry update share one
+  DB step. A reread can include fresh indexes (created between passes, or a native-SQL invoice
+  ID reused after deletion): `store` accepts them while the kind has room. At `MAX_ROWS` it
+  still updates known rows, but ignores each additional fresh index, logs `history full`, and
+  marks the summary capped; it does not delete a stored row to make room. Expiry filters only
+  the Activity feed's `waiting` presentation.
+- ① starts one index earlier (the highest stored payment index minus one) while the highest
+  stored payment is failed. LND's native SQLite store deletes a failed payment before its retry
+  and can give the retry that same index, so the ordinary newer offset would skip it; starting
+  one earlier reads it in the same page, which replaces the row. This is still one newer page
+  with at most one extra entry and no extra request; without a failed top the offset is the
+  highest stored index. The trigger holds only while the newest stored payment is failed.
 - ① + ② take at most `CATCH_UP_PAGES` (5) pages a round; when more is left, the next round
   comes after `Timing::catch_up` (2 s) instead of a minute, and the view says
   `history.loading` with the counts so far. A Lock interrupts nothing that matters: the next

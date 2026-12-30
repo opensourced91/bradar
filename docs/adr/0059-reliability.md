@@ -366,3 +366,23 @@ length and bad base64 is still refused. Rows are keyed by `(node_pubkey, idx)` a
 hash is always 64 hex, so an empty hash never matches a payment (no false payment to yourself)
 and two receipts stay two rows. A later payment to a reusable AMP invoice is not counted: the
 stored row keeps the amount of its first payment and the guide states the limit.
+
+**Retried LND payments (2026-12-30).** LND removes a failed payment when it is retried. The KV
+store deletes the old index entry and stores the retry under a new sequence number (v0.22.0
+[`kv_store.go`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/payments/db/kv_store.go#L232-L258),
+v0.18.5 [`payment_control.go`](https://github.com/lightningnetwork/lnd/blob/v0.18.5-beta/channeldb/payment_control.go#L195-L221));
+the native SQL store deletes the failed payment and inserts the retry (v0.22.0
+[`sql_store.go`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/payments/db/sql_store.go#L1231-L1264)),
+and on SQLite its `id INTEGER PRIMARY KEY` without `AUTOINCREMENT` reuses the deleted highest index
+([`000010_payments.up.sql`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/sqldb/sqlc/migrations/000010_payments.up.sql#L23-L25));
+PostgreSQL rewrites it to `BIGSERIAL` ([PostgreSQL rewrite]) and does not. Two answers follow:
+- While the newest stored payment is failed, the newer page starts one index earlier, so a retry
+  that reused its index is read in the same page and replaces the row. It is the same request
+  with at most one extra entry; the trigger holds only while the newest stored payment is failed,
+  so at most one extra entry per poll round then (1,440 entries a day at the 60-second poll if it
+  held every round), against a page of up to 500 entries.
+- An in-flight payment a checked reread page proves gone becomes failed only when the same hash
+  is stored under a higher index: LND allows a retry only after a failure and removes the old
+  index, so this is a fact. Without a newer try of the same hash nothing is inferred: a payment
+  missing from the page stays in flight. The update shares the reread's DB step. Core Lightning's
+  grouped payments and invoice paths are unchanged.

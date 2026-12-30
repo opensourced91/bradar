@@ -20,6 +20,13 @@
 //!     summary + the latest movements → the view
 //! ```
 //!
+//! **Retried LND payments.** While the highest stored payment is failed, step ① starts one
+//! index earlier so a retry that reused that index is read and replaces the row. In step ④, an
+//! in-flight payment a checked reread proves gone turns failed only when the same hash is stored
+//! under a higher index (LND removes a failed payment's old index when it retries it); without a
+//! newer try of the same hash nothing is inferred. Core Lightning's grouped payments are
+//! unchanged.
+//!
 //! **Paging contract.** `PageRequest.offset` is *exclusive*; a forward page lists the entries
 //! after it in ascending index order, a reversed page the entries before it (offset 0 = from
 //! the newest). A page shorter than asked means there is nothing further that way. A backend that
@@ -811,6 +818,13 @@ async fn sync_kind<N: LightningNode>(
     let mut count = progress.count;
     let mut more = false;
     let cap = state.max_rows;
+    // A failed top payment can be replaced under its own index by its retry: read it again too.
+    if kind == Kind::Payments && max > 0 {
+        let key = key.clone();
+        if db.run(move |c| store::top_payment_failed(c, &key)).await? {
+            max -= 1;
+        }
+    }
 
     // ① Newer entries: from the highest index stored, until a short page. An empty store
     // starts with ② instead, from the newest (so a capped history keeps the newest); a
@@ -932,6 +946,8 @@ async fn sync_kind<N: LightningNode>(
                 } else if absent_deletes {
                     store::deleted_absent(c, &key, next, upper, &indexes)?;
                 }
+            } else {
+                store::fail_retried(c, &key, next, upper, &indexes)?;
             }
             Ok(stored)
         })
