@@ -1026,6 +1026,10 @@
       const summary = INDEX.slice(INDEX.indexOf('id="c-summary-box"'), INDEX.indexOf('id="c-form"'));
       check(summary.includes('id="c-change"') && summary.indexOf('id="c-reason"') > summary.indexOf('id="c-change"'),
             "Settings → Node puts the reason after Change, so the button stays on the summary line");
+      const CSS = readFile(`${root}/src/web/app.css`);
+      check(/\.callout-note \{[^}]*overflow-wrap: anywhere/.test(CSS) &&
+            /\.summary \.hint \{[^}]*overflow-wrap: anywhere/.test(CSS),
+            "long unbroken reasons wrap in the pending callout and Settings → Node");
     }
 
     // ---- 13. the offline status and "ago" lines change in 10-second steps under a minute ----
