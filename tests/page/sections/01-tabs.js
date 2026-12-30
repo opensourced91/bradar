@@ -1022,6 +1022,10 @@
       G.location.hash = "#overview"; fire("hashchange"); await settle();
       check(!cases.some(([, st]) => $("pending-callout").textContent.includes(st.error)),
             "Live: the reason disappears from Overview");
+      const INDEX = readFile(`${root}/src/web/index.html`);
+      const summary = INDEX.slice(INDEX.indexOf('id="c-summary-box"'), INDEX.indexOf('id="c-form"'));
+      check(summary.includes('id="c-change"') && summary.indexOf('id="c-reason"') > summary.indexOf('id="c-change"'),
+            "Settings → Node puts the reason after Change, so the button stays on the summary line");
     }
 
     // ---- 13. the offline status and "ago" lines change in 10-second steps under a minute ----
