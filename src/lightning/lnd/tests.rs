@@ -1,5 +1,6 @@
 use super::*;
 use crate::lightning::history::{HistoryDb, PAGE_MIN, SyncState};
+use crate::lightning::store;
 use crate::lightning::{Hub, Poll, State, Timing};
 use crate::testing::fake_electrum::FAKE_ONION;
 use crate::testing::fake_lnd::{self, FakeLnd, Mode, TestCert, demo_node};
@@ -744,4 +745,272 @@ async fn a_steady_round_rereads_one_old_open_invoice_in_two_entries() {
         ],
         "one newer page and a two-entry reread of the old open invoice"
     );
+}
+
+// ---------- honest LND invoice hashes ----------
+
+/// A spontaneous AMP receipt as LND's REST answer carries it: an `is_amp` invoice with no
+/// preimage and no payment request, so `r_hash` is empty.
+fn amp_receipt(index: u64, created: u64) -> Value {
+    let mut invoice = fake_lnd::invoice_json(index, "SETTLED", 7_000, "", created, 0, 0, true);
+    invoice["is_keysend"] = json!(false);
+    invoice["is_amp"] = json!(true);
+    invoice["r_hash"] = json!("");
+    invoice["r_preimage"] = json!("");
+    invoice["settle_date"] = json!("0");
+    invoice
+}
+
+/// A hold invoice whose stored request LND 0.22 can no longer decode, with no known preimage:
+/// `r_hash` is empty without `is_amp`.
+fn undecodable_invoice(index: u64, created: u64) -> Value {
+    let mut invoice =
+        fake_lnd::invoice_json(index, "OPEN", 9_000, "hold", created, 3_600, 0, false);
+    invoice["r_hash"] = json!("");
+    invoice["r_preimage"] = json!("");
+    invoice["payment_request"] = json!("");
+    invoice
+}
+
+fn stored_invoices(
+    db: &Arc<std::sync::Mutex<rusqlite::Connection>>,
+) -> Vec<(u64, String, String, bool)> {
+    let conn = crate::util::locked(db);
+    let mut stmt = conn
+        .prepare("SELECT idx, status, payment_hash, keysend FROM ln_invoices ORDER BY idx")
+        .unwrap();
+    stmt.query_map([], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+fn lnd_history(db: &Arc<std::sync::Mutex<rusqlite::Connection>>) -> HistoryDb {
+    let hub = Arc::new(Hub::new());
+    let generation = hub.reset(State::Connecting);
+    HistoryDb::new(Arc::clone(db), hub, generation)
+}
+
+async fn sync_until_done(
+    node: &Lnd,
+    allowed: Allowed,
+    history: &HistoryDb,
+    pubkey: &str,
+    state: &mut SyncState,
+) -> crate::lightning::history::Synced {
+    let mut synced = crate::lightning::history::sync(node, allowed, history, pubkey, state)
+        .await
+        .unwrap();
+    while synced.more {
+        synced = crate::lightning::history::sync(node, allowed, history, pubkey, state)
+            .await
+            .unwrap();
+    }
+    synced
+}
+
+/// One spontaneous AMP receipt (empty hash) no longer stops the invoice list: it is shown, the
+/// open invoice beside it still settles, later invoices still arrive, and a rescan keeps all of
+/// them. LND writes `r_hash: ""` when it knows no hash for the invoice.
+#[tokio::test]
+async fn a_spontaneous_amp_receipt_does_not_stop_the_invoice_list() {
+    let fake = FakeLnd::start(Mode::Normal).await;
+    let now = 1_700_000_000u64;
+    {
+        let mut ledger = fake.ledger();
+        ledger.invoices = vec![
+            fake_lnd::invoice_json(1, "SETTLED", 1_000, "one", now, 3_600, 1, false),
+            fake_lnd::invoice_json(2, "SETTLED", 2_000, "two", now + 1, 3_600, 2, false),
+            fake_lnd::invoice_json(3, "OPEN", 3_000, "open", now + 2, 86_400, 3, false),
+        ];
+    }
+    let (node, allowed) = Lnd::new(&config(&fake, None), &fake.proxy()).unwrap();
+    let (_path, db) = test_db("amp_receipt");
+    let history = lnd_history(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::default();
+    let synced = sync_until_done(&node, allowed, &history, &pubkey, &mut state).await;
+    assert!(synced.unavailable.is_empty(), "{:?}", synced.unavailable);
+    assert_eq!(stored_invoices(&db).len(), 3);
+
+    // The node receives two spontaneous AMP receipts and a normal settled invoice; open invoice
+    // 3 is paid. Every one is stored and the open one updates.
+    {
+        let mut ledger = fake.ledger();
+        ledger.invoices.push(amp_receipt(4, now + 10));
+        ledger.invoices.push(amp_receipt(5, now + 11));
+        ledger.invoices.push(fake_lnd::invoice_json(
+            6,
+            "SETTLED",
+            6_000,
+            "after",
+            now + 12,
+            3_600,
+            6,
+            false,
+        ));
+        ledger.invoices[2] =
+            fake_lnd::invoice_json(3, "SETTLED", 3_000, "open", now + 2, 86_400, 3, false);
+    }
+    let synced = sync_until_done(&node, allowed, &history, &pubkey, &mut state).await;
+    assert!(synced.unavailable.is_empty(), "{:?}", synced.unavailable);
+    let stored = stored_invoices(&db);
+    assert_eq!(stored.len(), 6, "{stored:?}");
+    assert_eq!(stored[2].1, "settled", "open invoice 3 kept updating");
+    assert_eq!(stored[3], (4, "settled".into(), String::new(), true));
+    assert_eq!(stored[4], (5, "settled".into(), String::new(), true));
+    assert_eq!(stored[5].0, 6);
+
+    // A rescan from scratch fetches them all again.
+    store::forget(&mut crate::util::locked(&db)).unwrap();
+    let synced = sync_until_done(&node, allowed, &history, &pubkey, &mut state).await;
+    assert!(synced.unavailable.is_empty(), "{:?}", synced.unavailable);
+    assert_eq!(stored_invoices(&db).len(), 6);
+}
+
+/// The empty hash is accepted wherever it sits in the list, for several receipts at once, and
+/// without depending on `is_amp`.
+#[tokio::test]
+async fn empty_invoice_hashes_are_listed_in_any_position_and_for_both_causes() {
+    let now = 1_700_000_000u64;
+    let normal = |i: u64| {
+        fake_lnd::invoice_json(i, "SETTLED", 1_000 * i, "n", now + i, 3_600, i as u8, false)
+    };
+    let cases: Vec<(&str, Vec<Value>, usize)> = vec![
+        (
+            "top",
+            vec![normal(1), normal(2), amp_receipt(3, now + 3)],
+            3,
+        ),
+        (
+            "middle",
+            vec![normal(1), amp_receipt(2, now + 2), normal(3)],
+            3,
+        ),
+        (
+            "first",
+            vec![amp_receipt(1, now + 1), normal(2), normal(3)],
+            3,
+        ),
+        ("only", vec![amp_receipt(1, now + 1)], 1),
+        (
+            "several",
+            vec![
+                amp_receipt(1, now + 1),
+                amp_receipt(2, now + 2),
+                normal(3),
+                amp_receipt(4, now + 4),
+            ],
+            4,
+        ),
+        (
+            "not_amp",
+            vec![normal(1), undecodable_invoice(2, now + 2), normal(3)],
+            3,
+        ),
+    ];
+    let fake = FakeLnd::start(Mode::Normal).await;
+    let (node, allowed) = Lnd::new(&config(&fake, None), &fake.proxy()).unwrap();
+    let pubkey = demo_node().info.pubkey;
+    for (tag, invoices, expected) in cases {
+        fake.ledger().invoices = invoices;
+        let (_path, db) = test_db(&format!("amp_position_{tag}"));
+        let history = lnd_history(&db);
+        let mut state = SyncState::default();
+        let synced = sync_until_done(&node, allowed, &history, &pubkey, &mut state).await;
+        assert!(
+            synced.unavailable.is_empty(),
+            "{tag}: {:?}",
+            synced.unavailable
+        );
+        let stored = stored_invoices(&db);
+        assert_eq!(stored.len(), expected, "{tag}: {stored:?}");
+    }
+}
+
+/// Empty is the one hash read as none: every other wrong length and bad base64 is still refused.
+#[tokio::test]
+async fn an_empty_invoice_hash_is_kept_and_wrong_hashes_are_refused() {
+    let fake = FakeLnd::start(Mode::Normal).await;
+    let node = lnd(&fake, None);
+    let good = amp_receipt(1, 1_700_000_000);
+    fake.ledger().invoices = vec![good.clone()];
+    let read = node.invoices(page(0, 10, false)).await.unwrap();
+    assert_eq!(read[0].hash, "");
+    let plain = undecodable_invoice(1, 1_700_000_000);
+    fake.ledger().invoices = vec![plain];
+    assert_eq!(node.invoices(page(0, 10, false)).await.unwrap()[0].hash, "");
+    let bad: Vec<String> = vec![
+        "AAAA".into(), // 3 bytes
+        "not base64!".into(),
+        " ".into(),
+        "=".into(),
+        base64::engine::general_purpose::STANDARD.encode([0u8; 31]),
+        base64::engine::general_purpose::STANDARD.encode([0u8; 33]),
+    ];
+    for text in bad {
+        let mut invoice = good.clone();
+        invoice["r_hash"] = json!(text);
+        fake.ledger().invoices = vec![invoice];
+        let e = node.invoices(page(0, 10, false)).await.unwrap_err();
+        assert!(
+            matches!(&e, NodeError::Invalid(m) if m.contains("payment hash")),
+            "{text:?}: {e:?}"
+        );
+    }
+}
+
+/// An empty invoice hash never equals a payment's 64-hex hash (no false payment to yourself),
+/// and two receipts with empty hashes stay two rows (their indexes differ).
+#[tokio::test]
+async fn an_empty_invoice_hash_never_matches_a_payment_and_two_receipts_stay_two_rows() {
+    let fake = FakeLnd::start(Mode::Normal).await;
+    let now = 1_700_000_000u64;
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments = vec![fake_lnd::payment_json(
+            1,
+            "SUCCEEDED",
+            1_000,
+            0,
+            now,
+            &fake_lnd::hash_hex(0x31),
+            &format!("02{}", "a1".repeat(32)),
+        )];
+        ledger.invoices = vec![amp_receipt(1, now + 1), amp_receipt(2, now + 2)];
+    }
+    let (node, allowed) = Lnd::new(&config(&fake, None), &fake.proxy()).unwrap();
+    let (_path, db) = test_db("amp_empty_identity");
+    let history = lnd_history(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::default();
+    let synced = sync_until_done(&node, allowed, &history, &pubkey, &mut state).await;
+    assert!(synced.unavailable.is_empty(), "{:?}", synced.unavailable);
+    let stored = stored_invoices(&db);
+    assert_eq!(stored.len(), 2, "{stored:?}");
+    assert!(
+        stored
+            .iter()
+            .all(|(_, status, hash, keysend)| status == "settled" && hash.is_empty() && *keysend)
+    );
+    let page = store::list(
+        &crate::util::locked(&db),
+        &pubkey,
+        &store::ListQuery {
+            filter: store::Filter::All,
+            cursor: None,
+            limit: 100,
+            failed: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        page.rows.iter().filter(|m| m.kind == "self").count(),
+        0,
+        "no false payment to yourself"
+    );
+    assert_eq!(page.rows.iter().filter(|m| m.kind == "sent").count(), 1);
+    assert_eq!(page.rows.iter().filter(|m| m.kind == "received").count(), 2);
 }

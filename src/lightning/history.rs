@@ -271,7 +271,8 @@ pub struct Payment {
 pub struct Invoice {
     /// The node's list index (1, 2, …).
     pub index: u64,
-    /// 64 lowercase hex.
+    /// 64 lowercase hex, or empty when the node knows no hash (LND's spontaneous AMP receipt, or
+    /// a stored request it can no longer decode); an empty hash never matches a payment's.
     pub hash: String,
     /// Settled: what was paid. Otherwise what it asks (0 = any amount).
     pub amount_msat: u64,

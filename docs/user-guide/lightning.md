@@ -143,6 +143,8 @@ several parts is one row with the summed amount and fee:
 - **Routing income** — fees your node earns forwarding other people's payments.
 - **What you paid for**, for a payment you sent: the description is in the payee's invoice,
   which the app doesn't read; it shows the node the payment went to instead.
+- **Later payments to a reusable AMP invoice** — with LND, an AMP invoice can be paid more than
+  once; the app lists it once, with the amount of the first payment.
 - **Payments without an exact amount** — with Core Lightning, a raw `sendonion` entry has no
   exact amount or fee, so it isn't listed; the page says *some payments have no exact amount
   and aren't listed*.

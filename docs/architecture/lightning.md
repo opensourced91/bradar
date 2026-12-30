@@ -380,7 +380,10 @@ flowchart TD
   the page size for a small reread halves only itself, down to one entry, and leaves the page
   size for other requests unchanged.
 - **Every value checked** in `lnd.rs` through `history`'s rules — index 1..2^53, hash 64 hex
-  (invoices: base64 of 32 bytes), destination 66 hex `02`/`03`, amounts ≤ 21 M BTC in msat (the
+  (invoices: base64 of 32 bytes, or empty: LND writes `r_hash: ""` for a spontaneous AMP receipt
+  and, from 0.22, for a hold invoice whose stored request it can no longer decode; empty is kept
+  as empty, which no payment's 64-hex hash equals, and any other length or bad base64 is
+  refused), destination 66 hex `02`/`03`, amounts ≤ 21 M BTC in msat (the
   JSON reader takes only unsigned integers), times from 2009 to a day ahead, expiry cut to ten
   years, memo cleaned (controls and bidi marks → spaces) and cut to 1,024 bytes on a character
   boundary. One bad value refuses the whole page. Preimages and payment requests aren't fields
@@ -568,7 +571,8 @@ was pure cost (D59).
 `lightning::store::list` is the Lightning part of the Activity feed (`GET /api/transactions`,
 [the merged feed](page.md#the-merged-feed-d58)), which carries this cursor as its `l:` part, adds
 `waiting` and the missing calls (`ln_missing`) on its first page, and maps its type filter to
-this one. The Lightning tab keeps a *Payments* card that links there.
+this one. Under Balance, the Lightning tab has the line *Payments and invoices → Activity* that
+links there.
 
 ## Watching the node's wallet (D48)
 

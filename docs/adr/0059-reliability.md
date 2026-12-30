@@ -347,3 +347,22 @@ be resent, and tells the user that this save changed nothing, the current settin
 typing may have been lost; it does not resend the save. This keeps a tab with old settings from
 removing a wallet added or undoing settings changed elsewhere, and applies to every section, not
 only Wallets.
+
+**Honest LND invoice hashes (2026-12-30).** LND stores a spontaneous AMP receipt with no preimage
+and no payment request; `decodePayReq` then returns a dummy request with no hash
+([`processAMP`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/invoices/invoiceregistry.go#L1142-L1184),
+[`decodePayReq`/`dummyPayReq`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/lnrpc/invoicesrpc/utils.go#L55-L91),
+v0.18.5 [`decodePayReq`](https://github.com/lightningnetwork/lnd/blob/v0.18.5-beta/lnrpc/invoicesrpc/utils.go#L19-L41)).
+From v0.22 a hold invoice whose stored request no longer decodes and whose preimage is unknown
+gets the same empty hash with `is_amp: false`. `CreateRPCInvoice` leaves `RHash` nil when the
+decoded request has no hash
+([`utils.go`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/lnrpc/invoicesrpc/utils.go#L95-L106)),
+the JSON encoder emits empty fields
+([`EmitUnpopulated`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/lnrpc/rpc_utils.go#L28))
+and `ListInvoices` filters no invoice out
+([`ListInvoices`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/rpcserver.go#L6120-L6179)).
+An empty `r_hash` is therefore kept as an empty hash, not decided by `is_amp`; every other wrong
+length and bad base64 is still refused. Rows are keyed by `(node_pubkey, idx)` and a payment's
+hash is always 64 hex, so an empty hash never matches a payment (no false payment to yourself)
+and two receipts stay two rows. A later payment to a reusable AMP invoice is not counted: the
+stored row keeps the amount of its first payment and the guide states the limit.
