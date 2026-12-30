@@ -43,8 +43,8 @@
 //!   (a channel still sends and receives while a splice confirms), `active = peer_connected`,
 //!   `spendable_msat` / `receivable_msat` as local / remote, and `owned` as `to_us_msat` less
 //!   outgoing HTLCs (falling back to `spendable_msat` when `to_us_msat` is missing) — the
-//!   channel reserve and the opener's commitment fee stay in `owned`, while `local` leaves them
-//!   out; no peer alias is fetched (empty),
+//!   channel reserve and, when this node opened the channel, the commitment fee stay in `owned`,
+//!   while `local` leaves them out; no peer alias is fetched (empty),
 //!   and `taproot` is `None` (clnrest has no Taproot marker). Pending states
 //!   map as D62 §3 lists; an opening entry without a funding point yet (`OPENINGD`, an unsaved
 //!   `DUALOPEND_OPEN_*`) is skipped in the pending list and adds nothing to the balance until

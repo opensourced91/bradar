@@ -8,8 +8,8 @@
   const lnCredentialTitle = kind => kind === "cln" ? "Rune" : "Macaroon";
   const lnMissingCalls = c => (c?.missing || []).filter(m => !(lnKind(c) === "cln" && String(m) === LN_CLN_UNAVAILABLE));
   // What you hold in Lightning channels (pure), for the Overview total: the node's owned balance
-  // (the channel reserve and the opener's commitment fee included), or the local balance when a
-  // view has no owned amount; null when unknown.
+  // (the channel reserve and, for a channel you opened, the commitment fee included), or the
+  // local balance when a view has no owned amount; null when unknown.
   const lnOwned = v => {
     const b = v && v.balance;
     const amount = b && (b.owned ?? b.local);

@@ -26,7 +26,8 @@
 //! `index`, or any other parameter is refused (`-32602`). This fake never serves a reversed page.
 //!
 //! **The made-up ledger** ([`Ledger`]) a test can change: open channels with realistic
-//! `spendable_msat` below `to_us_msat` (the channel reserve and offered HTLCs left out),
+//! `spendable_msat` below `to_us_msat` (the channel reserve, offered HTLCs and, for the channels
+//! this node opened, a commitment fee left out),
 //! pending, uncommitted/unsaved opening and closed channels (a saved `listpeerchannels` entry
 //! with CLN's `state_changes` history starting once the channel is saved and ending in its
 //! state; an `OPENINGD` or unsaved `DUALOPEND_OPEN_*` entry has no funding point, amounts or
@@ -638,12 +639,13 @@ impl Ledger {
                 0xb2 => 150_000_000,
                 _ => 480_000_000,
             },
-            // Realistic spendable amounts: Core Lightning leaves out the 1% channel reserve and
-            // the offered HTLCs (`to_us_msat` still holds an offered HTLC until it is fulfilled).
+            // Realistic spendable amounts: Core Lightning leaves out the 1% channel reserve, the
+            // offered HTLCs (`to_us_msat` still holds an offered HTLC until it is fulfilled) and,
+            // as this node opened each channel, a commitment fee (5,200, 3,400 and 2,100 sats).
             spendable_msat: Some(match tag {
-                0xa1 => 1_226_000_000,
-                0xb2 => 140_000_000,
-                _ => 475_000_000,
+                0xa1 => 1_220_800_000,
+                0xb2 => 136_600_000,
+                _ => 472_900_000,
             }),
             receivable_msat: Some(match tag {
                 0xa1 => 730_000_000,

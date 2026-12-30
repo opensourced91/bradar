@@ -30,9 +30,9 @@ one, see [Connect your Lightning node](settings.md#connect-your-lightning-node).
   the network graph; then *N privacy findings · see Privacy*, a link to
   [Your Lightning node](privacy.md#your-lightning-node).
 - **Balance** — **Can send** (outbound: what your node can send from all your channels; on
-  Core Lightning this leaves out the channel reserve and the opener's commitment fee, so it can
-  be a little less than the Lightning amount in the [total on Overview](everyday-use.md#overview))
-  and **Can receive**
+  Core Lightning this leaves out the channel reserve and, for a channel you opened, the fee the
+  node keeps aside for the closing (commitment) transaction, so it can be a little less than the
+  Lightning amount in the [total on Overview](everyday-use.md#overview)) and **Can receive**
   (inbound: the other side), with a bar showing the split; channels still opening and payments
   in flight are listed under it when there are any. *In flight* splits the money in HTLCs into
   **out** (what you are sending) and **in** (what is arriving). Under it, *Payments and invoices →
