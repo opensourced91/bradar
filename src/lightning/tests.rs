@@ -5,6 +5,15 @@ use crate::testing::fake_lnd::demo_node;
 use crate::util::TempPath;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+/// A test-only 2 MiB answer cap: a page of `kind` starting below `below_offset` that asks for
+/// more than `above_max` entries fails as too large.
+#[derive(Clone, Copy)]
+struct TooLargePage {
+    kind: &'static str,
+    below_offset: u64,
+    above_max: u32,
+}
+
 /// An in-memory node: answers from a fixed snapshot, or fails as told; its payments and
 /// invoices are paged the way LND documents it. The poll loop can't tell it from LND —
 /// that is the point of the trait.
@@ -18,6 +27,10 @@ struct MemoryNode {
     pages: Mutex<Vec<(&'static str, PageRequest)>>,
     /// Answer pages that repeat the offset (not exclusive): a node this app can't page.
     bad_paging: AtomicBool,
+    /// Test-only: a page matching this rule fails with [`NodeError::TooLarge`].
+    too_large: Mutex<Option<TooLargePage>>,
+    /// This node's payments use Core Lightning's grouped-payment history.
+    grouped: AtomicBool,
 }
 
 impl MemoryNode {
@@ -31,6 +44,8 @@ impl MemoryNode {
             invoices: Mutex::new(Vec::new()),
             pages: Mutex::new(Vec::new()),
             bad_paging: AtomicBool::new(false),
+            too_large: Mutex::new(None),
+            grouped: AtomicBool::new(false),
         }
     }
     fn count(&self) {
@@ -38,6 +53,18 @@ impl MemoryNode {
     }
     fn pages(&self) -> Vec<(&'static str, PageRequest)> {
         locked(&self.pages).clone()
+    }
+    fn check_too_large(&self, kind: &'static str, page: PageRequest) -> Result<(), NodeError> {
+        if let Some(rule) = *locked(&self.too_large)
+            && rule.kind == kind
+            && page.offset < rule.below_offset
+            && page.max > rule.above_max
+        {
+            return Err(NodeError::TooLarge(
+                "your node's answer is larger than 2 MiB".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -71,12 +98,17 @@ fn page_of<T: Clone>(list: &[T], index: impl Fn(&T) -> u64, req: PageRequest, ba
 
 impl LightningNode for Arc<MemoryNode> {
     fn history_mode(&self) -> HistoryMode {
+        let grouped = self.grouped.load(Ordering::SeqCst);
         HistoryMode {
-            backwards: true,
-            absence_is_canceled: true,
-            absence_marks_deleted: false,
-            grouped_payments: false,
-            invoice_page_max: history::PAGE_MAX,
+            backwards: !grouped,
+            absence_is_canceled: !grouped,
+            absence_marks_deleted: grouped,
+            grouped_payments: grouped,
+            invoice_page_max: if grouped {
+                history::CLN_INVOICE_PAGE_MAX
+            } else {
+                history::PAGE_MAX
+            },
         }
     }
 
@@ -103,12 +135,14 @@ impl LightningNode for Arc<MemoryNode> {
     async fn payments(&self, page: PageRequest) -> Result<Vec<Payment>, NodeError> {
         self.count();
         locked(&self.pages).push(("payments", page));
+        self.check_too_large("payments", page)?;
         let bad = self.bad_paging.load(Ordering::SeqCst);
         Ok(page_of(&locked(&self.payments), |p| p.index, page, bad))
     }
     async fn invoices(&self, page: PageRequest) -> Result<Vec<Invoice>, NodeError> {
         self.count();
         locked(&self.pages).push(("invoices", page));
+        self.check_too_large("invoices", page)?;
         let bad = self.bad_paging.load(Ordering::SeqCst);
         Ok(page_of(&locked(&self.invoices), |i| i.index, page, bad))
     }
@@ -259,6 +293,16 @@ fn invoice_status(db: &Arc<Mutex<Connection>>, index: u64) -> String {
     locked(db)
         .query_row(
             "SELECT status FROM ln_invoices WHERE idx = ?1",
+            [index],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn payment_status(db: &Arc<Mutex<Connection>>, index: u64) -> String {
+    locked(db)
+        .query_row(
+            "SELECT status FROM ln_payments WHERE idx = ?1",
             [index],
             |r| r.get(0),
         )
@@ -510,7 +554,7 @@ async fn unfinished_entries_are_read_again_until_final() {
             "payments",
             PageRequest {
                 offset: 2,
-                max: 5,
+                max: 2,
                 reversed: false
             }
         )),
@@ -535,6 +579,368 @@ async fn unfinished_entries_are_read_again_until_final() {
         !pages.iter().any(|(k, p)| *k == "payments" && p.offset < 12)
             && !pages.iter().any(|(k, p)| *k == "invoices" && p.offset < 2),
         "only the forward pages after the highest index: {pages:?}"
+    );
+}
+
+/// One old open invoice with 600 newer entries costs a reread of a few entries, not a full
+/// page: the page asks through the last unfinished index within one page plus one more entry.
+#[tokio::test]
+async fn an_old_open_invoice_costs_a_reread_of_a_few_entries() {
+    let (_path, db) = test_db("old_open_invoice");
+    let node = Arc::new(MemoryNode::new());
+    let mut invoices = vec![invoice(1, InvoiceStatus::Open)];
+    invoices.extend((2..=601).map(|i| invoice(i, InvoiceStatus::Settled)));
+    *locked(&node.invoices) = invoices;
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(500, 1_000);
+    let mut synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    while synced.more {
+        synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+            .await
+            .unwrap();
+    }
+    assert_eq!(rows(&db, "ln_invoices"), 601);
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let invoice_pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "invoices")
+        .map(|(_, page)| page)
+        .collect();
+    assert_eq!(
+        invoice_pages,
+        [
+            PageRequest {
+                offset: 601,
+                max: 500,
+                reversed: false,
+            },
+            PageRequest {
+                offset: 0,
+                max: 2,
+                reversed: false,
+            },
+        ],
+        "one newer page and a two-entry reread of the one old open invoice"
+    );
+    assert_eq!(invoice_status(&db, 1), "open");
+}
+
+/// Reread pages cover gaps in the node's indexes and several open entries within one page;
+/// absence is still proven from the first unfinished index through the page's last index
+/// (canceled for LND), while open entries beyond it stay open. A deleted open invoice is
+/// canceled, a settled one is updated, and no other row changes.
+#[tokio::test]
+async fn a_reread_with_gaps_and_several_open_entries_keeps_its_absence_proof() {
+    let (_path, db) = test_db("reread_gaps");
+    let node = Arc::new(MemoryNode::new());
+    let gaps = [
+        2, 5, 6, 7, 20, 21, 22, 23, 24, 25, 38, 39, 41, 46, 47, 48, 49,
+    ];
+    *locked(&node.invoices) = (1..=100)
+        .filter(|i| !gaps.contains(i))
+        .map(|i| {
+            let status = if matches!(i, 3 | 40 | 44 | 90) {
+                InvoiceStatus::Open
+            } else {
+                InvoiceStatus::Settled
+            };
+            invoice(i, status)
+        })
+        .collect();
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(50, 1_000);
+    let mut synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    while synced.more {
+        synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+            .await
+            .unwrap();
+    }
+    let before = rows(&db, "ln_invoices");
+    assert_eq!(
+        (invoice_status(&db, 3), invoice_status(&db, 40)),
+        ("open".into(), "open".into())
+    );
+    assert_eq!(
+        (invoice_status(&db, 44), invoice_status(&db, 90)),
+        ("open".into(), "open".into())
+    );
+    {
+        let mut invoices = locked(&node.invoices);
+        invoices.retain(|inv| inv.index != 40);
+        let settled = invoices
+            .iter_mut()
+            .find(|inv| inv.index == 44)
+            .expect("open invoice 44");
+        settled.status = InvoiceStatus::Settled;
+        settled.settled = Some(T0 + 500);
+    }
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            invoice_status(&db, 3),
+            invoice_status(&db, 40),
+            invoice_status(&db, 44),
+            invoice_status(&db, 90),
+        ),
+        (
+            "open".into(),
+            "canceled".into(),
+            "settled".into(),
+            "open".into(),
+        ),
+        "open 3 and 90 stay, deleted 40 cancels, settled 44 updates"
+    );
+    assert_eq!(rows(&db, "ln_invoices"), before, "no other row changes");
+    let invoice_pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "invoices")
+        .map(|(_, page)| page)
+        .collect();
+    assert_eq!(
+        invoice_pages[1..],
+        [
+            PageRequest {
+                offset: 2,
+                max: 43,
+                reversed: false,
+            },
+            PageRequest {
+                offset: 89,
+                max: 2,
+                reversed: false,
+            },
+        ],
+        "the reread covers through open 44 (44 - 3 + 2), then through open 90"
+    );
+}
+
+/// Open entries more than a page apart are each reread by their own small page in the same
+/// round, without asking for a full page for the first one.
+#[tokio::test]
+async fn reread_reaches_open_entries_more_than_a_page_apart() {
+    let (_path, db) = test_db("reread_apart");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = (1..=15)
+        .map(|i| {
+            let status = if matches!(i, 1 | 12) {
+                InvoiceStatus::Open
+            } else {
+                InvoiceStatus::Settled
+            };
+            invoice(i, status)
+        })
+        .collect();
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(5, 1_000);
+    let mut synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    while synced.more {
+        synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+            .await
+            .unwrap();
+    }
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let invoice_pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "invoices")
+        .map(|(_, page)| page)
+        .collect();
+    assert_eq!(
+        invoice_pages,
+        [
+            PageRequest {
+                offset: 15,
+                max: 5,
+                reversed: false,
+            },
+            PageRequest {
+                offset: 0,
+                max: 2,
+                reversed: false,
+            },
+            PageRequest {
+                offset: 11,
+                max: 2,
+                reversed: false,
+            },
+        ],
+        "the newer page and one two-entry reread page for each open entry"
+    );
+    assert_eq!(invoice_status(&db, 1), "open");
+    assert_eq!(invoice_status(&db, 12), "open");
+}
+
+/// A small reread page answered over 2 MiB halves only the request, down to one entry,
+/// without shrinking the kind's page size; both open entries are still reached and stay open.
+/// Regression test for the small-reread halving in `fetch_page`.
+#[tokio::test]
+async fn a_small_invoice_reread_over_two_megabytes_halves_only_itself() {
+    let (_path, db) = test_db("small_reread_too_large_invoices");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = (1..=60)
+        .map(|i| {
+            let status = if matches!(i, 1 | 40) {
+                InvoiceStatus::Open
+            } else {
+                InvoiceStatus::Settled
+            };
+            invoice(i, status)
+        })
+        .collect();
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(50, 1_000);
+    let mut synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    while synced.more {
+        synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+            .await
+            .unwrap();
+    }
+    assert_eq!(rows(&db, "ln_invoices"), 60);
+
+    *locked(&node.too_large) = Some(TooLargePage {
+        kind: "invoices",
+        below_offset: 60,
+        above_max: 15,
+    });
+    locked(&node.pages).clear();
+    let synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert!(synced.unavailable.is_empty(), "{:?}", synced.unavailable);
+    assert_eq!(
+        (invoice_status(&db, 1), invoice_status(&db, 40)),
+        ("open".into(), "open".into()),
+        "the halved rereads reached both open invoices"
+    );
+    let invoice_pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "invoices")
+        .map(|(_, page)| (page.offset, page.max))
+        .collect();
+    assert_eq!(
+        invoice_pages,
+        [(60, 50), (0, 41), (0, 20), (0, 10), (39, 2)],
+        "the oversized reread halves only itself and reaches open 1 and 40"
+    );
+
+    *locked(&node.too_large) = None;
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let invoice_pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "invoices")
+        .map(|(_, page)| (page.offset, page.max))
+        .collect();
+    assert_eq!(
+        invoice_pages,
+        [(60, 50), (0, 41)],
+        "the next newer page still asks the full 50-entry page size"
+    );
+}
+
+/// The same small-reread halving on the grouped-payment path (`fetch_payment_page`): the
+/// halved reread still reaches both open groups and leaves the kind's page size at 50.
+/// Regression test for the small-reread halving in `fetch_payment_page`.
+#[tokio::test]
+async fn a_small_payment_reread_over_two_megabytes_halves_only_itself() {
+    let (_path, db) = test_db("small_reread_too_large_payments");
+    let node = Arc::new(MemoryNode::new());
+    node.grouped.store(true, Ordering::SeqCst);
+    *locked(&node.payments) = (1..=60)
+        .map(|i| {
+            let status = if matches!(i, 1 | 40) {
+                PaymentStatus::InFlight
+            } else {
+                PaymentStatus::Succeeded
+            };
+            Payment {
+                groupid: Some(i),
+                ..payment(i, status)
+            }
+        })
+        .collect();
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::small(50, 1_000);
+    let mut synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    while synced.more {
+        synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+            .await
+            .unwrap();
+    }
+    assert_eq!(rows(&db, "ln_payments"), 60);
+
+    *locked(&node.too_large) = Some(TooLargePage {
+        kind: "payments",
+        below_offset: 60,
+        above_max: 15,
+    });
+    locked(&node.pages).clear();
+    let synced = history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    assert!(synced.unavailable.is_empty(), "{:?}", synced.unavailable);
+    assert_eq!(
+        (payment_status(&db, 1), payment_status(&db, 40)),
+        ("in_flight".into(), "in_flight".into()),
+        "the halved rereads reached both open payments"
+    );
+    let payment_pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "payments")
+        .map(|(_, page)| (page.offset, page.max))
+        .collect();
+    assert_eq!(
+        payment_pages,
+        [(60, 50), (0, 41), (0, 20), (0, 10), (39, 2)],
+        "the oversized reread halves only itself and reaches open 1 and 40"
+    );
+
+    *locked(&node.too_large) = None;
+    locked(&node.pages).clear();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let payment_pages: Vec<_> = node
+        .pages()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "payments")
+        .map(|(_, page)| (page.offset, page.max))
+        .collect();
+    assert_eq!(
+        payment_pages,
+        [(60, 50), (0, 41)],
+        "the next newer page still asks the full 50-entry page size"
     );
 }
 
@@ -945,7 +1351,7 @@ async fn an_open_top_invoice_has_no_canceled_top_reread() {
             },
             PageRequest {
                 offset: 0,
-                max: 5,
+                max: 2,
                 reversed: false,
             },
         ],

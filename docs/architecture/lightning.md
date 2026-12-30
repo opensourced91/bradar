@@ -178,6 +178,11 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   amendment: Core Lightning writes `delayed_to_us` only once spent). Closed channels carry
   `listclosedchannels`' `private`, so publicity is recorded even for a channel never seen open;
   `ClosedChannel.private` is `None` for LND (its closed list says neither).
+- **One channel list a round.** `info`, the first call of a round, clears the kept
+  `listpeerchannels` answer. `channels`, `pending_channels` and `balance` share that one read
+  (the mutex is never held across the request), so the three features see one state and make
+  one `listpeerchannels` request; a mapping error in one leaves the raw answer available to
+  the others. The answer is kept until the next `info`.
 - **Chain moves.** `listchainmoves` is read forwards (`start = offset + 1`, inclusive;
   `limit = PAGE_MAX`), at most `CHAIN_MOVE_PAGES` pages per snapshot call, keeping only the
   `channel_close` move per channel account and the sweep-tag moves (`to_wallet`, `htlc_timeout`,
@@ -337,16 +342,22 @@ flowchart TD
   checks and reread row-cap rules, and does not change `cancel_absent`'s absence proof.
 - ④ rereads every non-terminal entry, including expired open invoices (`ACCEPTED` hold invoices
   are stored as open), from the lowest unfinished index for at most `REREAD_PAGES` (5) pages a
-  round. The saved offset rotates through larger sets, and each page keeps the same page-size
-  bounds. LND's `SETTLED` or `CANCELED` makes an invoice terminal. An open invoice the node no
-  longer lists also counts as canceled when a checked reread page proves it absent: a full page
-  covers the range from the first unfinished index through its last returned index; a short or
-  empty page covers every stored open invoice from that first index onward. The page's upsert and
-  these cancellations share one DB step. A reread can include fresh indexes (created between
-  passes, or a native-SQL invoice ID reused after deletion): `store` accepts them while the kind
-  has room. At `MAX_ROWS` it still updates known rows, but ignores each additional fresh index,
-  logs `history full`, and marks the summary capped; it does not delete a stored row to make room.
-  Expiry filters only the Activity feed's `waiting` presentation.
+  round. Each page asks at most the current page size and only through the last unfinished index
+  within one page of the first plus one more entry (`last - first + 2`): one old open entry
+  followed by newer entries costs a few entries, while open entries more than a page apart take
+  separate small pages. The extra entry leaves the page short when the last unfinished index is
+  the node's last entry, which lets a Core Lightning payment group compact at once. The saved
+  offset rotates through larger sets, and each page keeps the same page-size bounds. LND's
+  `SETTLED` or `CANCELED` makes an invoice terminal. An open invoice the node doesn't list also
+  counts as canceled when a checked reread page proves it absent: a full page covers the range
+  from the first unfinished index through its last returned index; a short or empty page covers
+  every stored open invoice from that first index onward. Full and short are judged against the
+  page's asked size. The page's upsert and these cancellations share one DB step. A reread can
+  include fresh indexes (created between passes, or a native-SQL invoice ID reused after
+  deletion): `store` accepts them while the kind has room. At `MAX_ROWS` it still updates known
+  rows, but ignores each additional fresh index, logs `history full`, and marks the summary
+  capped; it does not delete a stored row to make room. Expiry filters only the Activity feed's
+  `waiting` presentation.
 - ① + ② take at most `CATCH_UP_PAGES` (5) pages a round; when more is left, the next round
   comes after `Timing::catch_up` (2 s) instead of a minute, and the view says
   `history.loading` with the counts so far. A Lock interrupts nothing that matters: the next
@@ -358,7 +369,9 @@ flowchart TD
 - Starting with ② (from the newest) means a history above `MAX_ROWS` keeps its **newest**
   100,000 rows; ① then adds new ones and the lowest indexes go (`lightning::store::store`'s cap).
 - A page answered over 2 MiB (`NodeError::TooLarge`) is asked again at half the size, down to
-  `PAGE_MIN` (25); the smaller size stays for the task's life.
+  `PAGE_MIN` (25); the smaller size stays for the task's life. A request already capped below
+  the page size for a small reread halves only itself, down to one entry, and leaves the page
+  size for other requests unchanged.
 - **Every value checked** in `lnd.rs` through `history`'s rules — index 1..2^53, hash 64 hex
   (invoices: base64 of 32 bytes), destination 66 hex `02`/`03`, amounts ≤ 21 M BTC in msat (the
   JSON reader takes only unsigned integers), times from 2009 to a day ahead, expiry cut to ten
@@ -415,7 +428,12 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
   the watermark is accepted, the head reopens as in flight or succeeded while keeping the old
   watermark (so folded indexes stay ignored), and a later seal moves the watermark on. The reread
   set is the non-compacted heads (in flight, or succeeded not yet compacted) and their pending
-  part indexes, fetched forward from `next - 1` for ≤ `REREAD_PAGES` pages rotating.
+  part indexes, fetched forward from `next - 1` for ≤ `REREAD_PAGES` pages rotating. While the
+  newer pass still has pages to fetch, the Core Lightning payments reread is skipped: the newer
+  pages keep the groups first read during this catch-up fresh (pages are listed by created
+  index), while an older open group waits until a short newer page reaches the end; a reread
+  would fetch the pages just read again. Once a short newer page reaches the end, the reread
+  runs from the saved offset as in ④.
 - **Bounds** (`lightning/store.rs`, in [Limits and caps](security.md#limits-and-caps)):
   `CLN_PARTS_PER_GROUP = 4_096` live part rows per open group (pending and complete; one failed
   part separate). A wider group becomes a `not_stored` tombstone head (`compacted = 1`, no
@@ -463,33 +481,32 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
   created index is dropped first, matching the store's eviction of the oldest invoices. A
   steady-state reread of stored invoices issues no `decode` requests. Each round reads one
   `listinvoices` page for newer entries, and the unfinished reread reads at most
-  `REREAD_PAGES` = 5 pages of ≤ 50 entries. A reread page starts at the lowest open invoice and
-  covers the next 50 consecutive entries, paid and expired ones included; each entry carries
-  its invoice string (ordinarily 0.3–7 KB for BOLT11, bounded by `MAX_INVOICE_TEXT_BYTES` =
-  64 KiB, and a page over 2 MiB is halved to `PAGE_MIN` = 25). Let `P` be the number of
-  50-entry pages needed to reach every open invoice: `ceil(N/50)` for `N` adjacent open
-  invoices, and up to `N` when consecutive open invoices are more than 50 entries apart. Each
-  open invoice is checked every `floor(P/5) + 1` rounds (minutes): the `+ 1` is the round that
-  finds nothing after its last position and resets the rotation. So 10 open invoices scattered
-  every 210 entries in a 2,100-entry history need `P` = 10 pages and are each checked every 3
-  minutes; 105 open invoices every 20th entry need `P` = 35 and are checked every 8 minutes
-  (with the old 500-entry pages, `P` = 5 and every 2 minutes); 1,000 adjacent open invoices
-  need `P` = 20 and are checked every 5 minutes. The trigger holds when at least one open
-  invoice exists. In steady state a round reads one newer page plus the reread pages it uses:
-  with no open invoices, one request a minute (1,440 requests a day); with one reread page, two
-  a minute (2,880 a day); with 100 adjacent open invoices (`P` = 2), three a minute (4,320 a
-  day); while a rotation uses all five reread pages, at most six a minute (8,640 a day). A paid
-  invoice can therefore show a few minutes later on a history with scattered or many open
-  invoices.
+  `REREAD_PAGES` = 5 pages of ≤ 50 entries. Each reread page starts at the lowest open invoice
+  after the rotation offset and asks only through the last open invoice within one page of 50
+  entries plus one more entry (`last − first + 2`, capped at 50); each entry carries its invoice
+  string (ordinarily 0.3–7 KB for BOLT11, bounded by `MAX_INVOICE_TEXT_BYTES` = 64 KiB, and a
+  page over 2 MiB is halved to `PAGE_MIN` = 25, with a request capped below the page size
+  halving only itself). Adjacent open invoices still share pages of up to 50 entries, so `N`
+  adjacent open invoices need `P` = `ceil(N/50)` pages and are each checked every
+  `floor(P/5) + 1` rounds (minutes); spaced open invoices take a small page for the open
+  invoices within each 50-entry window, up to one page per open invoice when they are more than
+  50 entries apart. For example, 10 open invoices scattered every 210 entries in a
+  2,100-entry history need `P` = 10 pages and are each checked every 3 minutes; 105 open
+  invoices every 20th entry need `P` = 35 and are checked every 8 minutes; 1,000 adjacent open
+  invoices need `P` = 20 and are checked every 5 minutes. An isolated old open invoice asks for
+  two entries (about 1–1.6 KB of entries) rather than a full 50-entry page (about 24–40 KB of
+  entries). The trigger holds when at least one open invoice exists. In steady state a round
+  reads one newer page plus the reread pages it uses: with no open invoices, one request a
+  minute (1,440 requests a day); with one reread page, two a minute (2,880 a day); with 100
+  adjacent open invoices (`P` = 2), three a minute (4,320 a day); while a rotation uses all five
+  reread pages, at most six a minute (8,640 a day). A paid invoice can therefore show a few
+  minutes later on a history with scattered or many open invoices.
   The first catch-up decodes each invoice it reads once (≤ 5 pages of 50 = 250 new invoices a
   round, at the 2 s catch-up pace; one per new invoice, plus at most one reread page reaching
   past the last new one); a new task decodes only invoices that are not stored yet. Each extra
-  round repeats the whole snapshot (8 requests, 3 of them `listpeerchannels`, whose answer grows
-  with the channel count) and adds the 2 s catch-up pause, so smaller pages cost more than the
-  extra `listinvoices` requests alone: measured on the fake, all requests until the first sync
-  ends went from 610 to 637 for 600 invoices (+4.4%, 1 → 3 rounds, `listpeerchannels` 3 → 9)
-  and from 2,522 to 2,639 for 2,500 invoices (+4.6%, 2 → 11 rounds, `listpeerchannels` 6 → 33);
-  `listinvoices` went from 2 to 13 and from 6 to 51. Each `decode` request carries an invoice
+  round repeats the whole snapshot (5 requests, one of them `listpeerchannels`, whose answer
+  grows with the channel count) and adds the 2 s catch-up pause, so smaller pages cost more than
+  the extra `listinvoices` requests alone. Each `decode` request carries an invoice
   string (ordinarily 0.3–7 KB for BOLT11) and answers with ~1–4 KB; an ordinary node with 1–10
   invoices a day decodes 1–10 requests a day (~1–10 KB of requests, a few KB of answers), and
   they fit one page of 50. `decode` needs the rune's `decode` method (`Call::Invoices` requires

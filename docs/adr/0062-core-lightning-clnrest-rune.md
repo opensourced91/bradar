@@ -659,3 +659,18 @@ row and the grouping behaviour are unchanged; no schema migration and no new nod
 20,000 ordinary payments, a debug build's first-sync database time drops from about 29 s to
 1.5 s and the slowest 500-entry page from 1.4 s to 45 ms. A query-plan test next to the invoice
 memo-index check pins the index choice.
+
+**2026-12-28 — one Core Lightning channel list a round.** `Cln::info`, the first call of a round,
+clears a kept `listpeerchannels` answer; `channels`, `pending_channels` and `balance` share that
+one read (the lock is never held across the request), so the three features see one state and
+make one request, while a mapping error in one leaves the raw answer available to the others.
+The answer stays in memory until the next `info`, bounded by the transport's response cap. The
+steady-state snapshot is 5 requests, one of them `listpeerchannels`.
+
+**2026-12-28 — no Core Lightning payment reread while catching up.** For choice 5, while the
+newer pass still has pages to fetch, the Core Lightning payments reread is skipped: pages are
+listed by created index, so the newer pages keep the groups first read during the catch-up
+fresh while an older open group waits until a short newer page reaches the end. Once a short
+newer page reaches the end, the reread runs from the saved offset and asks only through the last
+unfinished head or pending part within one page plus one more entry (the rule in D46's
+2026-12-28 amendment).

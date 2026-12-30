@@ -1058,6 +1058,30 @@ pub fn next_unfinished_cln_payments(
     )?)
 }
 
+/// The highest index in `next .. next + size` of a Core Lightning payment that may still
+/// change (the same rows [`next_unfinished_cln_payments`] selects), or `next` when none lies
+/// there: how far a reread page from `next` has to reach.
+pub fn last_unfinished_cln_payments(
+    conn: &Connection,
+    pubkey: &str,
+    next: u64,
+    size: u32,
+) -> Result<u64, Box<dyn Error>> {
+    let last: Option<u64> = conn.query_row(
+        "SELECT MAX(pos) FROM ( \
+           SELECT p.idx AS pos FROM ln_payments p \
+            WHERE p.node_pubkey = ?1 AND p.compacted = 0 AND p.groupid IS NOT NULL \
+              AND p.status IN ('in_flight', 'succeeded') \
+           UNION ALL \
+           SELECT x.idx AS pos FROM ln_payment_parts x \
+            WHERE x.node_pubkey = ?1 AND x.status = 'in_flight' \
+         ) WHERE pos >= ?2 AND pos < ?3",
+        params![pubkey, next, next.saturating_add(u64::from(size))],
+        |r| r.get(0),
+    )?;
+    Ok(last.unwrap_or(next))
+}
+
 /// The lowest index after `after` of an entry that may still change: an in-flight payment or
 /// an open invoice, whatever its expiry. An accepted hold invoice can settle or cancel after
 /// expiry. A checked reread page also finishes an open invoice it proves absent as canceled.
@@ -1082,6 +1106,32 @@ pub fn next_unfinished(
         )?,
     };
     Ok(next)
+}
+
+/// The highest index in `next .. next + size` of an entry that may still change (the same rows
+/// [`next_unfinished`] selects), or `next` when none lies there: how far a reread page from
+/// `next` has to reach.
+pub fn last_unfinished(
+    conn: &Connection,
+    pubkey: &str,
+    kind: Kind,
+    next: u64,
+    size: u32,
+) -> Result<u64, Box<dyn Error>> {
+    let status = match kind {
+        Kind::Payments => "in_flight",
+        Kind::Invoices => "open",
+    };
+    let last: Option<u64> = conn.query_row(
+        &format!(
+            "SELECT MAX(idx) FROM {} WHERE node_pubkey = ?1 AND status = ?2 \
+               AND idx >= ?3 AND idx < ?4",
+            table(kind)
+        ),
+        params![pubkey, status, next, next.saturating_add(u64::from(size))],
+        |r| r.get(0),
+    )?;
+    Ok(last.unwrap_or(next))
 }
 
 /// Mark open invoices a successful, checked reread page proves absent as `to` (`canceled` for

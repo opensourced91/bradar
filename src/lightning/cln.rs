@@ -20,6 +20,10 @@
 //!   their created index is not already remembered (seeded from stored rows; at most
 //!   [`MAX_INVOICE_CACHE`] entries, dropping the lowest created index first when full), and the
 //!   encoded text is never kept.
+//! - **One channel list a round.** `channels`, `pending_channels` and `balance` share one
+//!   `listpeerchannels` answer; `info`, the first call of a round, clears it. The lock is never
+//!   held across the request, and a mapping error in one feature leaves the raw answer for the
+//!   others.
 //! - **One connection, reused within a fetch.** Over Tor every new stream costs seconds; the
 //!   requests of one fetch share one keep-alive connection ([`super::transport`]).
 //! - **Bounded everywhere.** The shared transport bounds the proxy connect, each whole request
@@ -89,7 +93,7 @@ use hyper::http::{HeaderValue, StatusCode};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -276,6 +280,10 @@ pub struct Cln {
     /// by [`MAX_INVOICE_CACHE`], dropping the lowest created index first when full. Never holds
     /// the invoice string or preimage.
     decoded_invoices: Mutex<InvoiceCache>,
+    /// This round's `listpeerchannels` answer, shared by `channels`, `pending_channels` and
+    /// `balance`: one read, one state. [`LightningNode::info`], the first call of a round,
+    /// clears it.
+    peer_channels: Mutex<Option<Arc<RawPeerChannels>>>,
 }
 
 /// One `channel_close` chain move for a channel account: its actual close txid (when valid
@@ -343,6 +351,7 @@ impl Cln {
             block_height: Mutex::new(None),
             chain: Mutex::new(ChainMoves::default()),
             decoded_invoices: Mutex::new(InvoiceCache::new(MAX_INVOICE_CACHE)),
+            peer_channels: Mutex::new(None),
         };
         Ok((cln, allowed))
     }
@@ -359,6 +368,18 @@ impl Cln {
     pub fn with_invoice_cache_cap(mut self, cap: usize) -> Self {
         self.decoded_invoices = Mutex::new(InvoiceCache::new(cap));
         self
+    }
+
+    /// `listpeerchannels`, read once a round. The mutex is released before the request is
+    /// awaited; a new round's [`LightningNode::info`] clears the kept answer.
+    async fn peer_channels(&self) -> Result<Arc<RawPeerChannels>, NodeError> {
+        let kept = locked(&self.peer_channels).clone();
+        if let Some(raw) = kept {
+            return Ok(raw);
+        }
+        let raw: Arc<RawPeerChannels> = Arc::new(self.call(Endpoint::ListPeerChannels).await?);
+        *locked(&self.peer_channels) = Some(Arc::clone(&raw));
+        Ok(raw)
     }
 
     /// `POST` one endpoint with its JSON body and decode the answer.
@@ -510,6 +531,7 @@ impl LightningNode for Cln {
     }
 
     async fn info(&self) -> Result<NodeInfo, NodeError> {
+        *locked(&self.peer_channels) = None; // a new round
         let raw: RawInfo = self.call(Endpoint::GetInfo).await?;
         if raw.network != "bitcoin" {
             let reported = if raw.network.is_empty() {
@@ -541,7 +563,7 @@ impl LightningNode for Cln {
     }
 
     async fn channels(&self) -> Result<Vec<Channel>, NodeError> {
-        let raw: RawPeerChannels = self.call(Endpoint::ListPeerChannels).await?;
+        let raw = self.peer_channels().await?;
         raw.channels
             .iter()
             .filter_map(|c| match channel_kind(&c.state) {
@@ -552,7 +574,7 @@ impl LightningNode for Cln {
     }
 
     async fn pending_channels(&self) -> Result<PendingChannels, NodeError> {
-        let raw: RawPeerChannels = self.call(Endpoint::ListPeerChannels).await?;
+        let raw = self.peer_channels().await?;
         // Opening entries with no funding point yet are skipped until CLN knows the point;
         // an unknown state is a pending channel of kind "unknown" (D62 §5), never a refusal.
         let mut pending: Vec<(&RawPeerChannel, &'static str)> = Vec::new();
@@ -706,7 +728,7 @@ impl LightningNode for Cln {
     }
 
     async fn balance(&self) -> Result<ChannelBalance, NodeError> {
-        let raw: RawPeerChannels = self.call(Endpoint::ListPeerChannels).await?;
+        let raw = self.peer_channels().await?;
         let what = "channel list";
         let (mut local, mut remote) = (0u64, 0u64);
         let (mut unsettled_local, mut unsettled_remote) = (0u64, 0u64);
