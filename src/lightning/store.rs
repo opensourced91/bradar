@@ -1,6 +1,7 @@
 //! Your Lightning node's payments and invoices in `history.db` (schema v10, D46; the memo index v11, D47; its channel txs v12, D48, `crate::lightning::channels`; Core Lightning's grouped
 //! payment heads and parts v16, D62): what the sync writes ([`store`], [`store_cln_payments`],
-//! [`seal_cln_payments`], [`cancel_absent`], [`deleted_absent`], [`bind_node`], [`forget`]) and what the Activity feed reads ([`list`],
+//! [`seal_cln_payments`], [`cancel_absent`], [`deleted_absent`], [`fail_retried`], [`bind_node`],
+//! [`forget`]) and what the Activity feed reads ([`list`],
 //! [`waiting`]; D58) and the live view ([`latest`]).
 //!
 //! **Core Lightning's payment model (D62 choice 5).** `Cln` lists one entry per route attempt or
@@ -141,18 +142,36 @@ pub fn progress(conn: &Connection, pubkey: &str, kind: Kind) -> Result<Progress,
     })
 }
 
+/// The status of the highest stored row of `kind` (`None` when there is none).
+fn top_status(
+    conn: &Connection,
+    pubkey: &str,
+    kind: Kind,
+) -> Result<Option<String>, Box<dyn Error>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT status FROM {} WHERE node_pubkey = ?1 ORDER BY idx DESC LIMIT 1",
+                table(kind)
+            ),
+            [pubkey],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 /// Is the highest stored invoice canceled? Native SQLite can reuse its index after a backend
 /// that deletes canceled invoices drops one (LND), so this is the one stored position that can
 /// hide a distinct newer invoice.
 pub fn top_invoice_canceled(conn: &Connection, pubkey: &str) -> Result<bool, Box<dyn Error>> {
-    let status: Option<String> = conn
-        .query_row(
-            "SELECT status FROM ln_invoices WHERE node_pubkey = ?1 ORDER BY idx DESC LIMIT 1",
-            [pubkey],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(status.as_deref() == Some("canceled"))
+    Ok(top_status(conn, pubkey, Kind::Invoices)?.as_deref() == Some("canceled"))
+}
+
+/// Is the highest stored payment a failed one? LND's native SQLite store deletes a failed
+/// payment before a retry and can give the retry the same index, so only then can the stored
+/// top hide a newer try.
+pub fn top_payment_failed(conn: &Connection, pubkey: &str) -> Result<bool, Box<dyn Error>> {
+    Ok(top_status(conn, pubkey, Kind::Payments)?.as_deref() == Some("failed"))
 }
 
 fn meta(conn: &Connection, key: &str) -> Result<Option<String>, Box<dyn Error>> {
@@ -1165,6 +1184,39 @@ fn mark_absent(
     }
     values.extend(present.iter().map(|index| index as &dyn rusqlite::ToSql));
     Ok(conn.execute(&sql, rusqlite::params_from_iter(values))?)
+}
+
+/// An in-flight payment a checked reread proves gone, while the same hash is stored under a
+/// higher index, was retried: LND removes a failed payment's old index when it retries it, so
+/// that is a fact, not a guess. `first`, `last` and `present` are as in [`mark_absent`]; without
+/// the newer try nothing is inferred.
+pub fn fail_retried(
+    conn: &Connection,
+    pubkey: &str,
+    first: u64,
+    last: Option<u64>,
+    present: &[u64],
+) -> Result<usize, Box<dyn Error>> {
+    let gone: Vec<u64> = {
+        let mut stmt = conn.prepare(
+            "SELECT p.idx FROM ln_payments p WHERE p.node_pubkey = ?1 AND p.status = 'in_flight' \
+               AND p.idx >= ?2 AND p.idx <= ?3 AND EXISTS (SELECT 1 FROM ln_payments n \
+                 WHERE n.node_pubkey = p.node_pubkey AND n.payment_hash = p.payment_hash \
+                   AND n.idx > p.idx)",
+        )?;
+        stmt.query_map(params![pubkey, first, last.unwrap_or(MAX_INDEX)], |r| {
+            r.get(0)
+        })?
+        .collect::<Result<_, _>>()?
+    };
+    let mut changed = 0;
+    for idx in gone.iter().filter(|i| !present.contains(i)) {
+        changed += conn.execute(
+            "UPDATE ln_payments SET status = 'failed' WHERE node_pubkey = ?1 AND idx = ?2",
+            params![pubkey, idx],
+        )?;
+    }
+    Ok(changed)
 }
 
 /// Mark open invoices a successful, checked reread page proves absent as canceled. `first` is

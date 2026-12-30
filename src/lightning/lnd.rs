@@ -696,7 +696,14 @@ fn invoice(raw: RawInvoice, now: i64) -> Result<Invoice, String> {
     let keysend = raw.is_keysend || raw.is_amp;
     Ok(Invoice {
         index: history::check_index(raw.add_index)?,
-        hash: hash_from_base64(&raw.r_hash)?,
+        // LND knows no hash for a spontaneous AMP receipt (nor, from 0.22, for a hold invoice
+        // whose stored request it can no longer decode) and writes "": kept as "", which no
+        // payment's 64-hex hash equals. Rows are keyed by index, so two of them never collide.
+        hash: if raw.r_hash.is_empty() {
+            String::new()
+        } else {
+            hash_from_base64(&raw.r_hash)?
+        },
         amount_msat: history::check_msat(amount)?,
         status,
         created,

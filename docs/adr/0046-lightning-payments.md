@@ -117,3 +117,14 @@ than a full page while the full/short absence proof stays the same; the extra en
 page short when that unfinished index is the node's last entry. Open entries more than a page
 apart take separate small pages, and a request capped below the page size for a small reread
 halves only itself when the answer is too large.
+
+**2026-12-30 — an empty invoice hash is accepted.** LND writes `r_hash: ""` for a spontaneous
+AMP receipt and, from 0.22, for a hold invoice whose stored request it can no longer decode; the
+checked-values rule accepts an empty invoice hash (kept as empty, never equal to a payment's
+hash) and refuses every other wrong length as before. The reasons and sources are in D59's
+amendment of the same date.
+
+**2026-12-30 — retried LND payments.** While the highest stored payment is failed, the newer page
+starts one index earlier so a retry that reused the index replaces the row; a missing in-flight
+payment whose hash is stored under a higher index becomes failed, and without that newer try it
+stays in flight. The reasons and sources are in D59's amendments of the same date.

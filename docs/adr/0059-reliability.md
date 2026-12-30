@@ -347,3 +347,44 @@ be resent, and tells the user that this save changed nothing, the current settin
 typing may have been lost; it does not resend the save. This keeps a tab with old settings from
 removing a wallet added or undoing settings changed elsewhere, and applies to every section, not
 only Wallets.
+
+**Honest LND invoice hashes (2026-12-30).** LND stores a spontaneous AMP receipt with no preimage
+and no payment request; `decodePayReq` then returns a dummy request with no hash
+([`processAMP`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/invoices/invoiceregistry.go#L1142-L1184),
+[`decodePayReq`/`dummyPayReq`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/lnrpc/invoicesrpc/utils.go#L55-L91),
+v0.18.5 [`decodePayReq`](https://github.com/lightningnetwork/lnd/blob/v0.18.5-beta/lnrpc/invoicesrpc/utils.go#L19-L41)).
+From v0.22 a hold invoice whose stored request no longer decodes and whose preimage is unknown
+gets the same empty hash with `is_amp: false`. `CreateRPCInvoice` leaves `RHash` nil when the
+decoded request has no hash
+([`utils.go`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/lnrpc/invoicesrpc/utils.go#L95-L106)),
+the REST JSON encoder emits empty fields
+([`RESTJsonMarshalOpts`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/lnrpc/rpc_utils.go#L42-L47))
+and `ListInvoices` filters no invoice out
+([`ListInvoices`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/rpcserver.go#L6120-L6179)).
+An empty `r_hash` is therefore kept as an empty hash, not decided by `is_amp`; every other wrong
+length and bad base64 is still refused. Rows are keyed by `(node_pubkey, idx)` and a payment's
+hash is always 64 hex, so an empty hash never matches a payment (no false payment to yourself)
+and two receipts stay two rows. Later payments to a reusable AMP invoice are not counted: the
+stored row keeps the amount received when the app first read the invoice as settled (two
+payments before that read, or a rescan from scratch, store the sum), and the guide states the
+limit.
+
+**Retried LND payments (2026-12-30).** LND removes a failed payment when it is retried. The KV
+store deletes the old index entry and stores the retry under a new sequence number (v0.22.0
+[`kv_store.go`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/payments/db/kv_store.go#L232-L258),
+v0.18.5 [`payment_control.go`](https://github.com/lightningnetwork/lnd/blob/v0.18.5-beta/channeldb/payment_control.go#L195-L221));
+the native SQL store deletes the failed payment and inserts the retry (v0.22.0
+[`sql_store.go`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/payments/db/sql_store.go#L1231-L1264)),
+and on SQLite its `id INTEGER PRIMARY KEY` without `AUTOINCREMENT` reuses the deleted highest index
+([`000010_payments.up.sql`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/sqldb/sqlc/migrations/000010_payments.up.sql#L23-L25));
+PostgreSQL rewrites it to `BIGSERIAL` ([PostgreSQL rewrite]) and does not. Two answers follow:
+- While the newest stored payment is failed, the newer page starts one index earlier, so a retry
+  that reused its index is read in the same page and replaces the row. It is the same request
+  with at most one extra entry; the trigger holds only while the newest stored payment is failed,
+  so at most one extra entry per poll round then (1,440 entries a day at the 60-second poll if it
+  held every round), against a page of up to 500 entries.
+- An in-flight payment a checked reread page proves gone becomes failed only when the same hash
+  is stored under a higher index: LND allows a retry only after a failure and removes the old
+  index, so this is a fact. Without a newer try of the same hash nothing is inferred: a payment
+  missing from the page stays in flight. The update shares the reread's DB step. Core Lightning's
+  grouped payments and invoice paths are unchanged.
