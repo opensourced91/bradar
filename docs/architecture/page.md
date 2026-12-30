@@ -245,8 +245,10 @@ first expand and caches it, keeps expanded rows open across re-renders (BTC/sats
 stale responses after a filter change (a generation counter), and reloads the list when the
 event stream says the store changed, `pending_version` moved, or the engine entered or left Live
 — or shows the "New transactions · Show" banner instead if the reader loaded more pages or opened
-a row (D30). A failed load for a **new** filter clears the previous filter's rows and shows the
-error (`tx-error`); a failed background refresh of the **same** filter keeps its rows. A change
+a row (D30). A failed load with no rows loaded for its filter clears the previous filter's rows,
+drops the list state that belonged to them (pages, open rows, details, the "New transactions"
+banner), shows the error (`tx-error`), and marks the list stale so the next change reads it
+again; a failed background refresh of the **same** filter with rows loaded keeps its rows. A change
 that marks the list stale keeps an expanded row's cached detail until a
 newer list or detail replaces it, and the transaction opened from a link is read again in place
 (also after a label save): its old detail stays until the answer and on a failed read (while the

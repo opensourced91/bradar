@@ -37,6 +37,16 @@
   // Is a Lightning node connected (its payments can be listed)? The filter shows only then.
   const lnConnected = () => !!S.ln.view && S.ln.view.state !== "not_configured";
 
+  // The state that belongs to the rows of one filter: dropped on a failed load with no rows for
+  // that filter, so the old pages, open rows, details and banner cannot block a later read.
+  function dropFilteredRows(tx) {
+    tx.items = []; tx.next = null; tx.pages = 0; tx.matchCount = null; tx.shown = "";
+    tx.pending = []; tx.pendingAvailable = true; tx.waiting = [];
+    tx.failedCount = 0; tx.lnMissing = [];
+    tx.open.clear(); tx.details.clear();
+    $("tx-new").hidden = true;
+  }
+
   // `more` = append the next page; otherwise start over (filter change, new data). `keep` =
   // start over but keep the open rows and their (fresh) details — after a label save.
   async function loadTransactions(more = false, keep = false) {
@@ -76,9 +86,10 @@
     } catch (e) {
       if (gen === tx.gen) {
         tx.error = e.message;
-        // No rows belong to this filter: only the error stays (never "Loading activity…").
+        // No rows belong to this filter: drop the old list's state and show only the error.
         if (!tx.loaded || filters !== tx.shown) {
-          tx.loaded = false; tx.next = null; tx.matchCount = null;
+          tx.loaded = false;
+          dropFilteredRows(tx);
           renderActivity();
         }
         S.stale.tx = true;

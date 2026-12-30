@@ -178,7 +178,8 @@ nobody has paid yet.
   *Received*, *Sent*, *Internal*). A search says how many match, e.g. *3 transactions match
   “rent”*. If a filter's load fails, the error says so under the list (*Couldn't load activity:
   …*) and the previous filter's rows leave the screen; a failed refresh of the same filter keeps
-  its rows.
+  its rows. Opening Activity again, or the next change from your node, reads a failed filter
+  again.
 - **All · On-chain · Lightning** (shown with a Lightning node) chooses what is listed. The
   address bar keeps it (`#activity?source=lightning`), so a bookmark or the Lightning tab's
   *Payments and invoices → Activity* opens the list that way. For Lightning payments, **Type** reads

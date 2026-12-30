@@ -301,6 +301,7 @@
                 effectiveOriginText, parseLndconnect, lnStatusModel, lightningHTML, lightningCardHTML,
                 lnCurrentText, lnOwned, lnSatsText, msatText, lnTxRowHTML, waitingRowHTML, lnPaymentsLineHTML, satsAmt, setTxSource,
                 accountsHTML, accountsPreset, channelWord, detailHTML, subLine, lnPrivacyHTML, lnFactsText,
-                closeHTML, setOriginButton, setOriginKyc, editorHTML, coinDetailHTML, adviceIndex, backLinksHTML, mixedIn };
+                closeHTML, setOriginButton, setOriginKyc, editorHTML, coinDetailHTML, adviceIndex, backLinksHTML, mixedIn,
+                afterLabelsChanged };
   boot();
 })();

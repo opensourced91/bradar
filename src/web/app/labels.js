@@ -53,7 +53,7 @@
     S.stale.recent = true;
     if (S.tab === "overview") loadRecent();
     if (tx.loaded && tx.pages <= 1) await loadTransactions(false, true);
-    else { S.stale.tx = tx.pages > 1; refresh("activity"); }
+    else { S.stale.tx = true; refresh("activity"); }
     if (S.coins.q) searchCoins();
     await loadPortfolio();
   }

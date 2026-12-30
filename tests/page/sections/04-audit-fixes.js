@@ -304,6 +304,40 @@
       while (held.length) { held.shift()([500, "database error"]); await settle(); }
       check(!$("tx-list").textContent.includes("Loading") && !$("tx-error").hidden,
             "a failed first load doesn't stay on Loading… after a redraw");
+
+      const failSent = async () => {
+        routes.unshift([/type=sent/, [500, "database error"]]);
+        $("act-type").value = "sent"; $("act-type").dispatch("change"); await settle();
+      };
+
+      // A failed new filter drops the old list's state; the next change reads the filter again.
+      BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
+      const firstTx = BT.S.tx.items.find(t => t.txid).txid;
+      BT.S.tx.open.add(firstTx);
+      BT.S.tx.details.set(firstTx, fx("detail_sent"));
+      BT.S.tx.pages = 2;
+      BT.S.tx.pending = [{ txid: "ab".repeat(32) }];
+      $("tx-new").hidden = false;
+      await failSent();
+      check(BT.S.tx.open.size === 0 && BT.S.tx.details.size === 0 && BT.S.tx.pages === 0 &&
+            BT.S.tx.pending.length === 0 && $("tx-new").hidden,
+            "a failed new filter drops the old rows' pages, open rows, details and banner");
+      routes.unshift([TX, [200, fx("tx_all")]]);
+      BT.onState({ ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 }); await settle();
+      check(rowCount() > 0 && $("tx-new").hidden, "the next change reads the failed filter again");
+
+      // A label saved elsewhere after a failed filter leaves Activity stale, so returning reads it.
+      BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
+      await failSent(); await go("#coins");
+      routes.unshift([TX, [200, fx("tx_all")]]);
+      await BT.afterLabelsChanged(); await settle(); await go("#activity");
+      check(rowCount() > 0, "back on Activity after a label save, the list is read again");
+
+      // Saving a label before Activity was ever opened leaves it stale to read when opened.
+      BT = boot({ hash: "#overview" }); await settle();
+      await BT.afterLabelsChanged(); await settle();
+      await go("#activity");
+      check(rowCount() > 0, "a label saved before Activity opens doesn't leave it on Loading…");
     }
 
 
