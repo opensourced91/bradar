@@ -155,13 +155,19 @@ several parts is one row with the summed amount and fee:
 If the app finds proof that your node numbers its payments or invoices differently than the
 copy in `history.db` — for example after moving LND's database to native SQLite, or after
 rebuilding a node from its seed under the same key — it stops updating that list and shows the
-reason under *Payments and invoices → Activity* on the Lightning tab. Nothing stored is deleted
-or marked canceled. The reason says what **Settings → Data → Rescan from scratch** does before
-you start it: it deletes the stored Lightning history (payments, invoices and channel
-transactions) and copies your node's lists again, so entries the node doesn't list are then
-gone. Your on-chain transactions and labels stay. Until you choose a rescan, the stored
-payments and invoices stay visible. A node that only deleted old entries, has gaps in its
-numbering, or has an empty list isn't reported as renumbered.
+reason under *Payments and invoices → Activity* on the Lightning tab. Once the app has noticed,
+the stop leaves the stored rows as they are: nothing stored is deleted or marked canceled.
+Before it has noticed — for example when a node restarts between two refreshes without the app
+seeing an outage — an ordinary reread can still mark an open invoice canceled (LND) or deleted
+on the node (Core Lightning). An empty list isn't proof; while finished rows of that list are
+stored, the app looks again at the next minute's refresh and leaves open invoices as they are.
+The reason says what **Settings → Data → Rescan from scratch** does before you start it: it
+deletes the stored Lightning history (payments, invoices and channel transactions) and copies
+your node's lists again, so entries the node doesn't list are then gone. Your on-chain
+transactions and labels stay. Until you choose a rescan, the stored payments and invoices stay
+visible. Deleting some old entries or having gaps in the numbering isn't reported as
+renumbered; on LND using SQLite, deleting all payments restarts the numbering from 1, so that
+is reported as a changed numbering after the first new payment.
 
 **The first time** the app copies your whole history, a page at a time. Your channels and
 balance appear as soon as the node answers; the history loads behind them, and the Lightning

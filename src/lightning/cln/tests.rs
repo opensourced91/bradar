@@ -1712,8 +1712,8 @@ async fn a_full_invoice_cache_keeps_new_open_invoices_remembered() {
     assert!(!synced.more);
     assert_eq!(
         decodes(),
-        4,
-        "the numbering check decoded the evicted oldest invoice once; the stored open invoices (2, 3) are still remembered"
+        5,
+        "the numbering check decoded the evicted oldest invoice on its one-entry page and its larger page; the stored open invoices (2, 3) are still remembered"
     );
 
     // A new open invoice past the cap is decoded once and stays remembered on the next reread.
@@ -1735,7 +1735,7 @@ async fn a_full_invoice_cache_keeps_new_open_invoices_remembered() {
         .await
         .unwrap();
     assert!(!synced.more);
-    assert_eq!(decodes(), 5, "only the new invoice decoded");
+    assert_eq!(decodes(), 6, "only the new invoice decoded");
     assert_eq!(
         pcount(&db, "ln_invoices"),
         2,
@@ -1747,7 +1747,7 @@ async fn a_full_invoice_cache_keeps_new_open_invoices_remembered() {
     assert!(!synced.more);
     assert_eq!(
         decodes(),
-        5,
+        6,
         "the new open invoice is remembered on the next reread"
     );
 
@@ -1759,8 +1759,8 @@ async fn a_full_invoice_cache_keeps_new_open_invoices_remembered() {
         .unwrap();
     assert_eq!(
         decodes(),
-        6,
-        "a new task decodes only invoices not stored yet (the numbering check decodes the evicted oldest once)"
+        9,
+        "a new task decodes only invoices not stored yet (the numbering check decodes the evicted oldest entries)"
     );
 }
 

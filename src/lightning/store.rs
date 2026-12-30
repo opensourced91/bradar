@@ -1222,17 +1222,34 @@ pub fn fail_retried(
     Ok(changed)
 }
 
+/// What one checked page of a node's list says about its numbering against the stored rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Numbering {
+    /// The page matches where stored, or nothing on it is at or below the highest stored
+    /// index (new entries above it, or a list with no matching hashes); unchanged.
+    Same,
+    /// The page proves the numbering changed: a finished stored entry's hash is under another
+    /// index, or no listed entry is where it was stored and something contradicts a finished
+    /// stored row.
+    Changed,
+    /// The page neither matches nor contradicts; a larger page may still decide it.
+    Unclear,
+}
+
 /// Does the node still number `kind` as it did when the rows were stored? `listed` are entries
 /// `(index, hash)` it lists now. `backwards` says whether old entries can be read backwards
 /// (an LND backend: every entry up to the highest stored index was read; a forward-only Core
-/// Lightning backend starts at the beginning until the row cap). Returns `false` only on proof
-/// of a changed numbering:
+/// Lightning backend starts at the beginning until the row cap). Returns:
 ///
-/// - a listed index at or below the highest stored one holds a hash that is stored, finished
-///   (`succeeded` for payments, `settled` for invoices), under another index; or
-/// - no listed entry is where it was stored, and at least one contradicts a finished stored row
-///   (a different non-empty hash at its index, or an index missing from a fully backfilled
-///   list).
+/// - [`Numbering::Changed`] on proof: a listed index at or below the highest stored one holds
+///   a hash that is stored, finished (`succeeded` for payments, `settled` for invoices), under
+///   another index; or no listed entry is where it was stored, and at least one contradicts a
+///   finished stored row (a different non-empty hash at its index, or an index missing from a
+///   fully backfilled list);
+/// - [`Numbering::Same`] when an entry matches where it was stored, or nothing listed is at or
+///   below the highest stored index;
+/// - [`Numbering::Unclear`] when there is a listed entry at or below the top that neither
+///   matches nor contradicts; a larger page decides.
 ///
 /// Entries above the highest stored index are new, an empty list proves nothing, an empty
 /// invoice hash is ignored (LND writes none for a spontaneous AMP receipt), and reused top
@@ -1243,7 +1260,7 @@ pub fn same_numbering(
     kind: Kind,
     listed: &[(u64, String)],
     backwards: bool,
-) -> Result<bool, Box<dyn Error>> {
+) -> Result<Numbering, Box<dyn Error>> {
     let t = table(kind);
     let done = match kind {
         Kind::Payments => "succeeded",
@@ -1257,8 +1274,9 @@ pub fn same_numbering(
     } else {
         older.is_none() // a forward-only backend starts at the beginning, until the row cap
     };
-    let (mut matching, mut contradicting) = (false, false);
+    let (mut matching, mut contradicting, mut considered) = (false, false, false);
     for (idx, hash) in listed.iter().filter(|(i, h)| *i <= top && !h.is_empty()) {
+        considered = true;
         let here: Option<(String, String)> = conn
             .query_row(
                 &format!(
@@ -1281,7 +1299,7 @@ pub fn same_numbering(
             |r| r.get(0),
         )?;
         if elsewhere {
-            return Ok(false);
+            return Ok(Numbering::Changed);
         }
         // LND can delete a failed payment or an unpaid invoice and give its index to a new one;
         // Core Lightning (forward only) never reuses an index.
@@ -1290,7 +1308,14 @@ pub fn same_numbering(
             None => whole,
         };
     }
-    Ok(matching || !contradicting)
+    if matching || !considered {
+        return Ok(Numbering::Same);
+    }
+    Ok(if contradicting {
+        Numbering::Changed
+    } else {
+        Numbering::Unclear
+    })
 }
 
 /// [`same_numbering`] for Core Lightning's grouped payments, whose stored heads don't keep
@@ -1298,16 +1323,16 @@ pub fn same_numbering(
 /// row cap evicted it (`older` set) or its amount was unknown (`ln_cln_payments_inexact`).
 /// A listed entry at or below the cursor whose hash is stored nowhere, when no listed entry is
 /// stored and a finished stored payment remains, proves the node renumbered or rebuilt its
-/// payment database.
+/// payment database; otherwise a non-matching entry without a finished row is unclear.
 pub fn same_cln_payments(
     conn: &Connection,
     pubkey: &str,
     listed: &[(u64, String)],
-) -> Result<bool, Box<dyn Error>> {
+) -> Result<Numbering, Box<dyn Error>> {
     if meta(conn, &older_key(Kind::Payments))?.is_some()
         || meta(conn, CLN_PAYMENTS_INEXACT_KEY)?.is_some()
     {
-        return Ok(true);
+        return Ok(Numbering::Same);
     }
     let seen = cln_payments_seen(conn, pubkey)?;
     let (mut known, mut unknown) = (false, false);
@@ -1323,8 +1348,8 @@ pub fn same_cln_payments(
             unknown = true;
         }
     }
-    if !unknown || known {
-        return Ok(true);
+    if known || !unknown {
+        return Ok(Numbering::Same);
     }
     let finished: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM ln_payments WHERE node_pubkey = ?1 \
@@ -1332,7 +1357,28 @@ pub fn same_cln_payments(
         [pubkey],
         |r| r.get(0),
     )?;
-    Ok(!finished)
+    Ok(if finished {
+        Numbering::Changed
+    } else {
+        Numbering::Unclear
+    })
+}
+
+/// Are any finished rows of `kind` stored? Payments: `succeeded` or `failed`; invoices:
+/// `settled`, `canceled` or `deleted_unknown`. While finished rows are stored, an empty node
+/// list is not proof that an open invoice was deleted or canceled.
+pub fn has_finished(conn: &Connection, pubkey: &str, kind: Kind) -> Result<bool, Box<dyn Error>> {
+    let sql = match kind {
+        Kind::Payments => {
+            "SELECT EXISTS(SELECT 1 FROM ln_payments WHERE node_pubkey = ?1 \
+               AND status IN ('succeeded', 'failed'))"
+        }
+        Kind::Invoices => {
+            "SELECT EXISTS(SELECT 1 FROM ln_invoices WHERE node_pubkey = ?1 \
+               AND status IN ('settled', 'canceled', 'deleted_unknown'))"
+        }
+    };
+    Ok(conn.query_row(sql, [pubkey], |r| r.get(0))?)
 }
 
 /// Mark open invoices a successful, checked reread page proves absent as canceled. `first` is

@@ -7,10 +7,11 @@
 //!     bind the node (info's pubkey): another node's rows → purged
 //!     for payments, then invoices — if the credential allows the call:
 //!       ⓪ numbering: when rows are stored, at the task's first round, after an outage and
-//!          once an hour (NUMBERING_ROUNDS): one newest entry (oldest on a forward-only
-//!          backend), or up to PAGE_MIN when that doesn't settle it, compared with the stored
-//!          numbering → proof of a renumbered or rebuilt node stops this list, says why and
-//!          deletes nothing (nothing later in the list runs)
+//!          once an hour (NUMBERING_ROUNDS): one newest entry at or below the stored top
+//!          (oldest on a forward-only backend), or up to PAGE_MIN when that doesn't settle
+//!          it, compared with the stored numbering → proof of a renumbered or rebuilt node
+//!          stops this list, says why and deletes nothing (nothing later in the list runs);
+//!          an empty list is checked again each round while finished rows are stored
 //!       ① newer:   offset = highest stored index, forwards      ─┐ ≤ CATCH_UP_PAGES
 //!       ② older:   offset = lowest stored index, backwards      ─┘   pages a round
 //!                  (only if the backend's HistoryMode reads backwards; until a short page =
@@ -35,7 +36,8 @@
 //! contradicting a finished stored row. On proof the list stops (nothing is deleted or fetched
 //! again by itself) and the reason says so, including what a rescan from scratch deletes; the
 //! user chooses a rescan. An empty list, deleted old entries, gaps and reused top indexes
-//! prove nothing.
+//! prove nothing; while an empty list is seen and finished rows are stored, the absence proof
+//! in step ④ is skipped too, so open invoices stay open until the first new entry is checked.
 //!
 //! **Retried LND payments.** While the highest stored payment is failed, step ① starts one
 //! index earlier so a retry that reused that index is read and replaces the row. In step ④, an
@@ -551,6 +553,10 @@ pub struct SyncState {
     /// The numbering proof stopped this kind's list; kept until an outage or a fresh task (a
     /// rescan, a Lock) clears it, so a stopped list makes no further check requests.
     numbering_stopped: [bool; 2],
+    /// The last check saw the list empty (nothing at or below the stored top) while finished
+    /// rows of the kind are stored: an empty list is not proof of absence, so the list is
+    /// checked again each round until its first entry arrives.
+    numbering_empty: [bool; 2],
 }
 
 impl Default for SyncState {
@@ -562,6 +568,7 @@ impl Default for SyncState {
             invoice_metadata_seeded: false,
             numbering_in: [0; 2],
             numbering_stopped: [false; 2],
+            numbering_empty: [false; 2],
         }
     }
 }
@@ -572,6 +579,7 @@ impl SyncState {
     pub fn node_was_away(&mut self) {
         self.numbering_in = [0; 2];
         self.numbering_stopped = [false; 2];
+        self.numbering_empty = [false; 2];
     }
 
     /// Tests: smaller pages and a smaller row cap, to reach the edges with few entries.
@@ -584,6 +592,7 @@ impl SyncState {
             invoice_metadata_seeded: false,
             numbering_in: [0; 2],
             numbering_stopped: [false; 2],
+            numbering_empty: [false; 2],
         }
     }
 }
@@ -731,9 +740,14 @@ fn numbering_changed(kind: Kind) -> Stop {
 ///
 /// The comparison runs at the task's first round for the kind, once every [`NUMBERING_ROUNDS`]
 /// rounds, and again after an outage ([`SyncState::node_was_away`]). It asks for the newest
-/// entry (the oldest on a forward-only backend) and, only when that doesn't settle it, up to
-/// [`PAGE_MIN`] entries. Once proof stops the list, it stays stopped without further requests
-/// until an outage or a fresh task (a rescan, a Lock) resets the state.
+/// entry at or below the highest stored index on a backend that pages backwards (offset
+/// highest + 1, reversed: LND accepts a reversed offset past its last index), or the oldest on
+/// a forward-only backend, and only when that one entry doesn't match or prove anything, up to
+/// [`PAGE_MIN`] entries; that larger page decides. An empty list is never proof of a change:
+/// while finished rows are stored, it is checked again at every round, and an open invoice is
+/// not marked absent (`cancel_absent` / `deleted_absent`). Once proof stops the list, it stays
+/// stopped without further requests until an outage or a fresh task (a rescan, a Lock) resets
+/// the state.
 async fn check_numbering<N: LightningNode>(
     node: &N,
     kind: Kind,
@@ -751,22 +765,54 @@ async fn check_numbering<N: LightningNode>(
     }
     let mode = node.history_mode();
     let grouped = kind == Kind::Payments && mode.grouped_payments;
+    let offset = if mode.backwards {
+        let key = pubkey.to_string();
+        db.run(move |c| store::progress(c, &key, kind).map(|p| p.max_index))
+            .await?
+            .saturating_add(1)
+    } else {
+        0
+    };
     let mut size = state.page_size[slot];
     for max in [1, PAGE_MIN] {
-        let page = if grouped {
-            Batch::Payments(fetch_payment_page(node, 0, max, &mut size).await?.1.rows)
+        let (listed, empty) = if grouped {
+            let page = fetch_payment_page(node, 0, max, &mut size).await?.1;
+            let empty = page.raw_count == 0;
+            (
+                page.rows
+                    .into_iter()
+                    .map(|p| (p.index, p.hash))
+                    .collect::<Vec<_>>(),
+                empty,
+            )
         } else {
-            // the newest entries, or the oldest from a node that only lists forwards
-            fetch_page(node, kind, 0, mode.backwards, max, &mut size)
+            let page = fetch_page(node, kind, offset, mode.backwards, max, &mut size)
                 .await?
-                .1
+                .1;
+            let empty = page.indexes().is_empty();
+            let listed = match page {
+                Batch::Payments(p) => p.into_iter().map(|p| (p.index, p.hash)).collect(),
+                Batch::Invoices(i) => i.into_iter().map(|i| (i.index, i.hash)).collect(),
+            };
+            (listed, empty)
         };
-        let listed: Vec<(u64, String)> = match page {
-            Batch::Payments(p) => p.into_iter().map(|p| (p.index, p.hash)).collect(),
-            Batch::Invoices(i) => i.into_iter().map(|i| (i.index, i.hash)).collect(),
-        };
+        if max == 1 && empty {
+            state.numbering_empty[slot] = false;
+            let key = pubkey.to_string();
+            let finished = db.run(move |c| store::has_finished(c, &key, kind)).await?;
+            if finished {
+                state.numbering_empty[slot] = true;
+                state.numbering_in[slot] = 0;
+            } else {
+                state.numbering_in[slot] = NUMBERING_ROUNDS.saturating_sub(1);
+            }
+            return Ok(());
+        }
+        if max == 1 {
+            state.numbering_empty[slot] = false;
+        }
         let key = pubkey.to_string();
-        let same = db
+        let result = db
             .run(move |c| {
                 if grouped {
                     store::same_cln_payments(c, &key, &listed)
@@ -775,10 +821,19 @@ async fn check_numbering<N: LightningNode>(
                 }
             })
             .await?;
-        if same {
-            state.numbering_in[slot] = NUMBERING_ROUNDS.saturating_sub(1);
-            return Ok(());
+        if max == 1 {
+            if result == store::Numbering::Same {
+                state.numbering_in[slot] = NUMBERING_ROUNDS.saturating_sub(1);
+                return Ok(());
+            }
+            continue;
         }
+        if result == store::Numbering::Changed {
+            state.numbering_stopped[slot] = true;
+            return Err(numbering_changed(kind));
+        }
+        state.numbering_in[slot] = NUMBERING_ROUNDS.saturating_sub(1);
+        return Ok(());
     }
     state.numbering_stopped[slot] = true;
     Err(numbering_changed(kind))
@@ -810,6 +865,7 @@ async fn sync_grouped_payments<N: LightningNode>(
     } else {
         state.numbering_stopped[slot] = false;
         state.numbering_in[slot] = 0;
+        state.numbering_empty[slot] = false;
     }
     let cap = state.max_rows;
     let mut budget = CATCH_UP_PAGES;
@@ -940,6 +996,7 @@ async fn sync_kind<N: LightningNode>(
     } else {
         state.numbering_stopped[slot] = false;
         state.numbering_in[slot] = 0;
+        state.numbering_empty[slot] = false;
     }
     // A failed top payment can be replaced under its own index by its retry: read it again too.
     if kind == Kind::Payments && max > 0 {
@@ -1027,7 +1084,9 @@ async fn sync_kind<N: LightningNode>(
     // lowest one, jumping over finished stretches; where the last re-read stopped is kept, so
     // more than a round's pages of them are all reached in turn. A checked invoice page also
     // proves that open rows missing from its covered range were canceled, when the backend's
-    // HistoryMode says absence cancels.
+    // HistoryMode says absence cancels. While the numbering check saw an empty list and
+    // finished rows are stored, that absence is not proof: skip cancel_absent / deleted_absent.
+    let numbering_empty = state.numbering_empty[slot];
     for _ in 0..REREAD_PAGES {
         let after = state.reread_after[slot];
         let size = state.page_size[slot];
@@ -1064,9 +1123,12 @@ async fn sync_kind<N: LightningNode>(
         db.run(move |c| {
             let stored = store::store(c, &key, &batch, store::Mark::Reread, cap)?;
             if kind == Kind::Invoices {
+                let skip_absent = numbering_empty && store::has_finished(c, &key, kind)?;
                 if absent_cancels {
-                    store::cancel_absent(c, &key, next, upper, &indexes)?;
-                } else if absent_deletes {
+                    if !skip_absent {
+                        store::cancel_absent(c, &key, next, upper, &indexes)?;
+                    }
+                } else if absent_deletes && !skip_absent {
                     store::deleted_absent(c, &key, next, upper, &indexes)?;
                 }
             } else {

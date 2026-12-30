@@ -460,12 +460,12 @@ async fn the_first_sync_pages_back_across_rounds_then_forwards() {
         (
             "payments",
             PageRequest {
-                offset: 0,
+                offset: 24,
                 max: 1,
                 reversed: true
             }
         ),
-        "the one-entry numbering check comes first"
+        "the one-entry numbering check at the stored top comes first"
     );
     assert_eq!(
         node.pages()[1],
@@ -629,7 +629,7 @@ async fn an_old_open_invoice_costs_a_reread_of_a_few_entries() {
         invoice_pages,
         [
             PageRequest {
-                offset: 0,
+                offset: 602,
                 max: 1,
                 reversed: true,
             },
@@ -730,11 +730,11 @@ async fn a_reread_with_gaps_and_several_open_entries_keeps_its_absence_proof() {
     assert_eq!(
         invoice_pages[0],
         PageRequest {
-            offset: 0,
+            offset: 101,
             max: 1,
             reversed: true,
         },
-        "the numbering check comes first"
+        "the numbering check at the stored top comes first"
     );
     assert_eq!(
         invoice_pages[2..],
@@ -795,7 +795,7 @@ async fn reread_reaches_open_entries_more_than_a_page_apart() {
         invoice_pages,
         [
             PageRequest {
-                offset: 0,
+                offset: 16,
                 max: 1,
                 reversed: true,
             },
@@ -874,8 +874,8 @@ async fn a_small_invoice_reread_over_two_megabytes_halves_only_itself() {
         .collect();
     assert_eq!(
         invoice_pages,
-        [(0, 1), (60, 50), (0, 41), (0, 20), (0, 10), (39, 2)],
-        "the numbering check, the newer page and the oversized reread halving only itself to reach open 1 and 40"
+        [(61, 1), (60, 50), (0, 41), (0, 20), (0, 10), (39, 2)],
+        "the numbering check at the stored top, the newer page and the oversized reread halving only itself to reach open 1 and 40"
     );
 
     *locked(&node.too_large) = None;
@@ -1204,8 +1204,13 @@ async fn a_reused_highest_invoice_index_is_discovered() {
         invoice_pages,
         [
             PageRequest {
-                offset: 0,
+                offset: 4,
                 max: 1,
+                reversed: true,
+            },
+            PageRequest {
+                offset: 4,
+                max: 5,
                 reversed: true,
             },
             PageRequest {
@@ -1219,7 +1224,7 @@ async fn a_reused_highest_invoice_index_is_discovered() {
                 reversed: true,
             },
         ],
-        "the numbering check, then the canceled top's one reversed reread that includes index 3",
+        "the numbering check (one entry, then the larger page because it neither matched nor contradicted), then the canceled top's one reversed reread that includes index 3",
     );
 
     let stored: (String, String, u64, Option<i64>) = locked(&db)
@@ -1329,8 +1334,13 @@ async fn canceled_top_reread_is_small_and_skips_a_long_deleted_run() {
         invoice_pages,
         [
             PageRequest {
-                offset: 0,
+                offset: 33,
                 max: 1,
+                reversed: true,
+            },
+            PageRequest {
+                offset: 33,
+                max: 25,
                 reversed: true,
             },
             PageRequest {
@@ -1344,7 +1354,7 @@ async fn canceled_top_reread_is_small_and_skips_a_long_deleted_run() {
                 reversed: true,
             },
         ],
-        "the numbering check, then the fixed small page skips the deleted run and includes the reused index",
+        "the numbering check (one entry, then the larger page), then the fixed small page skips the deleted run and includes the reused index",
     );
     let stored: (String, String, u64) = locked(&db)
         .query_row(
@@ -1386,7 +1396,7 @@ async fn an_open_top_invoice_has_no_canceled_top_reread() {
         invoice_pages,
         [
             PageRequest {
-                offset: 0,
+                offset: 2,
                 max: 1,
                 reversed: true,
             },
@@ -1438,7 +1448,7 @@ async fn a_full_reread_page_leaves_invoices_beyond_its_last_index_open() {
         .filter(|(kind, _)| *kind == "invoices")
         .map(|(_, page)| page.offset)
         .collect();
-    assert_eq!(offsets, [0, 7, 0, 1, 3, 4, 5]);
+    assert_eq!(offsets, [8, 7, 0, 1, 3, 4, 5]);
 }
 
 /// A short page reaches the end of the node's list: every stored open invoice from the
@@ -1476,7 +1486,7 @@ async fn a_short_reread_page_cancels_every_absent_open_invoice() {
         .filter(|(kind, _)| *kind == "invoices")
         .map(|(_, page)| page.offset)
         .collect();
-    assert_eq!(offsets, [0, 5, 0]);
+    assert_eq!(offsets, [6, 5, 0]);
 }
 
 /// The row cap: the newest are kept, the older ones aren't fetched, the view says so.
@@ -1895,7 +1905,7 @@ async fn a_retried_payment_that_reuses_its_failed_index_is_seen() {
         pages,
         [
             PageRequest {
-                offset: 0,
+                offset: 3,
                 max: 1,
                 reversed: true
             },
@@ -2063,7 +2073,7 @@ async fn same_state_round(
 fn numbering_checks(node: &MemoryNode, kind: &'static str) -> usize {
     node.pages()
         .into_iter()
-        .filter(|(k, r)| *k == kind && r.offset == 0 && r.reversed && r.max == 1)
+        .filter(|(k, r)| *k == kind && r.reversed && r.max == 1)
         .count()
 }
 
@@ -2471,4 +2481,199 @@ async fn the_numbering_check_runs_after_an_outage() {
     }
     task.abort();
     panic!("not noticed after an outage: {:?}", hub.view());
+}
+
+fn new_pay(i: u64) -> Payment {
+    let mut p = payment(i, PaymentStatus::Succeeded);
+    p.hash = format!("{:064x}", 0xf000 + i);
+    p.created = T0 + 90_000;
+    p
+}
+
+fn new_inv(i: u64) -> Invoice {
+    let mut v = invoice(i, InvoiceStatus::Settled);
+    v.hash = format!("{:064x}", 0xe000 + i);
+    v.created = T0 + 90_000;
+    v
+}
+
+/// A rebuilt node that already made more entries than were stored is compared at the entries
+/// at or below the stored top: both lists stop and nothing stored is overwritten.
+#[tokio::test]
+async fn a_rebuilt_node_past_the_stored_top_is_noticed() {
+    let (_path, db) = test_db("rebuilt_past_top");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.payments) = (1..=3)
+        .map(|i| payment(i, PaymentStatus::Succeeded))
+        .collect();
+    *locked(&node.invoices) = vec![
+        invoice(1, InvoiceStatus::Settled),
+        invoice(2, InvoiceStatus::Open),
+        invoice(3, InvoiceStatus::Settled),
+    ];
+    let (_hub, history) = history_fixture(&db);
+    memory_round(&node, &history).await;
+    let before = (stored_payment_rows(&db), stored_invoice_rows(&db));
+    *locked(&node.payments) = (1..=5).map(new_pay).collect();
+    *locked(&node.invoices) = (1..=5).map(new_inv).collect();
+    let r = memory_round(&node, &history).await;
+    let again = memory_round(&node, &history).await;
+    assert_eq!(r.unavailable.len(), 2, "not noticed: {:?}", r.unavailable);
+    assert_eq!(
+        again.unavailable.len(),
+        2,
+        "stopped: {:?}",
+        again.unavailable
+    );
+    assert_eq!((stored_payment_rows(&db), stored_invoice_rows(&db)), before);
+}
+
+/// A renumbered list whose newest entry is new and lands on a stored failed payment's index:
+/// the larger page holds the proof.
+#[tokio::test]
+async fn a_renumbered_newest_on_a_stored_failed_row_is_noticed() {
+    let (_path, db) = test_db("newest_failed_row");
+    let node = Arc::new(MemoryNode::new());
+    let s = |i| payment(i, PaymentStatus::Succeeded);
+    *locked(&node.payments) = vec![
+        s(1),
+        payment(2, PaymentStatus::Failed),
+        payment(3, PaymentStatus::Failed),
+        s(1_001),
+    ];
+    let (_hub, history) = history_fixture(&db);
+    memory_round(&node, &history).await;
+    *locked(&node.payments) = vec![s(1), as_index(s(1_001), 2), new_pay(3)];
+    let r = memory_round(&node, &history).await;
+    assert_eq!(r.unavailable.len(), 1, "not noticed: {:?}", r.unavailable);
+}
+
+/// A renumbered node with a capped stored history is noticed through the hashes stored under
+/// the old numbering.
+#[tokio::test]
+async fn a_renumbered_capped_history_is_noticed() {
+    let (_path, db) = test_db("renumbered_capped");
+    let node = Arc::new(MemoryNode::new());
+    let s = |i| payment(i, PaymentStatus::Succeeded);
+    let old: Vec<Payment> = (1..=40).map(|i| s(i + 1_000)).collect();
+    *locked(&node.payments) = old.clone();
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut st = SyncState::small(5, 10);
+    for _ in 0..12 {
+        history::sync(&node, Allowed::all(), &history, &pubkey, &mut st)
+            .await
+            .unwrap();
+    }
+    assert_eq!(stored_payment_rows(&db).len(), 10);
+    let mut moved: Vec<Payment> = old
+        .into_iter()
+        .zip(1..)
+        .map(|(p, i)| as_index(p, i))
+        .collect();
+    moved.push(new_pay(41));
+    *locked(&node.payments) = moved;
+    let mut st = SyncState::small(5, 10);
+    let r = history::sync(&node, Allowed::all(), &history, &pubkey, &mut st)
+        .await
+        .unwrap();
+    assert_eq!(r.unavailable.len(), 1, "not noticed: {:?}", r.unavailable);
+}
+
+/// A rebuilt node is first seen empty: the open invoice stays open instead of being marked
+/// canceled, and the empty list isn't reported.
+#[tokio::test]
+async fn a_rebuilt_node_seen_empty_first_keeps_the_open_invoice() {
+    let (_path, db) = test_db("rebuilt_seen_empty");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = (1..=10)
+        .map(|i| {
+            invoice(
+                i,
+                if i == 9 {
+                    InvoiceStatus::Open
+                } else {
+                    InvoiceStatus::Settled
+                },
+            )
+        })
+        .collect();
+    let (_hub, history) = history_fixture(&db);
+    memory_round(&node, &history).await;
+    *locked(&node.invoices) = vec![];
+    let r = memory_round(&node, &history).await;
+    assert!(r.unavailable.is_empty(), "{:?}", r.unavailable);
+    assert_eq!(invoice_status(&db, 9), "open");
+}
+
+/// The same task: empty at the check after the outage, then the new entries arrive before the
+/// next hourly check. The list is checked again each round while empty, so the first new entry
+/// is noticed.
+#[tokio::test]
+async fn an_empty_node_is_checked_again_within_the_hour() {
+    let (_path, db) = test_db("empty_hour");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.payments) = (1..=3)
+        .map(|i| payment(i, PaymentStatus::Succeeded))
+        .collect();
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut st = SyncState::default();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut st)
+        .await
+        .unwrap();
+    *locked(&node.payments) = vec![];
+    st.node_was_away();
+    let mut noticed = 0;
+    for n in 0..200u64 {
+        if n % 10 == 5 && n < 60 {
+            locked(&node.payments).push(new_pay(n / 10 + 1));
+        }
+        let r = history::sync(&node, Allowed::all(), &history, &pubkey, &mut st)
+            .await
+            .unwrap();
+        noticed += r.unavailable.len();
+    }
+    assert!(noticed > 0, "never noticed in 200 rounds");
+}
+
+/// A Core Lightning rebuilt invoice list seen empty first is not marked `deleted_unknown`;
+/// the next new invoice proves the changed numbering and stops the list.
+#[tokio::test]
+async fn a_rebuilt_cln_invoice_list_seen_empty_first_stays_open() {
+    let (_path, db) = test_db("cln_rebuilt_empty");
+    let node = Arc::new(MemoryNode::new());
+    node.grouped.store(true, Ordering::SeqCst);
+    *locked(&node.invoices) = (1..=10)
+        .map(|i| {
+            invoice(
+                i,
+                if i == 9 {
+                    InvoiceStatus::Open
+                } else {
+                    InvoiceStatus::Settled
+                },
+            )
+        })
+        .collect();
+    let (_hub, history) = history_fixture(&db);
+    let first = memory_round(&node, &history).await;
+    assert!(first.unavailable.is_empty(), "{:?}", first.unavailable);
+    let before = stored_invoice_rows(&db);
+    *locked(&node.invoices) = vec![];
+    let empty = memory_round(&node, &history).await;
+    assert!(empty.unavailable.is_empty(), "{:?}", empty.unavailable);
+    assert_eq!(invoice_status(&db, 9), "open", "not marked deleted_unknown");
+    *locked(&node.invoices) = vec![new_inv(1)];
+    let noticed = memory_round(&node, &history).await;
+    assert_eq!(noticed.unavailable.len(), 1, "{:?}", noticed.unavailable);
+    assert!(
+        noticed.unavailable[0]
+            .reason
+            .contains("numbers its invoices differently"),
+        "{:?}",
+        noticed.unavailable
+    );
+    assert_eq!(stored_invoice_rows(&db), before);
+    assert_eq!(invoice_status(&db, 9), "open");
 }

@@ -740,7 +740,7 @@ async fn a_steady_round_rereads_one_old_open_invoice_in_two_entries() {
     assert_eq!(
         invoices,
         [
-            "/v1/invoices?index_offset=0&num_max_invoices=1&reversed=true",
+            "/v1/invoices?index_offset=602&num_max_invoices=1&reversed=true",
             "/v1/invoices?index_offset=601&num_max_invoices=500",
             "/v1/invoices?index_offset=0&num_max_invoices=2",
         ],
