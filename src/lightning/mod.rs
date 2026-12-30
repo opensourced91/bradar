@@ -183,7 +183,7 @@ pub struct Channel {
 /// means it stays out of the open channels and the balance sums.
 #[derive(Serialize, Clone, Debug, PartialEq, Default)]
 pub struct PendingChannel {
-    /// "opening", "closing" (cooperative, waiting for its transaction to confirm),
+    /// "opening", "closing" (cooperative close, while it confirms or the node still lists it),
     /// "force_closing" (funds time-locked until maturity), or "unknown" (the node's state
     /// isn't known to this app; `state` carries its name).
     pub kind: &'static str,

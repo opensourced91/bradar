@@ -173,7 +173,11 @@ listchainmoves` reason.
   are counted by kind and dropped. `channels` reads `listpeerchannels`' `CHANNELD_NORMAL` and
   `CHANNELD_AWAITING_SPLICE` channels (`active = peer_connected`); `pending_channels` maps the opening, cooperative-closing,
   force-closing and unknown states (`unknown` keeps the node's state name, outside the open
-  channels and balance sums); `balance` sums open `spendable_msat` / `receivable_msat` as
+  channels and balance sums). A `FUNDING_SPEND_SEEN` or `ONCHAIN` channel whose `state_changes`
+  reached `CLOSINGD_COMPLETE` is a confirmed cooperative close and maps to `closing` with
+  `limbo` 0, no maturity and `approximate` false; one that stopped at `CLOSINGD_SIGEXCHANGE` and
+  was then forced, or whose history is missing, stays `force_closing` (D62's amendment).
+  `balance` sums open `spendable_msat` / `receivable_msat` as
   `local` / `remote`, on each open channel `owned` as `to_us_msat` less outgoing HTLCs (the
   offered HTLCs stay in `to_us_msat` until fulfilled; a channel without `to_us_msat` falls back to
   `spendable_msat`, never refusing the balance), the HTLCs by direction

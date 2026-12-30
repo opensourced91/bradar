@@ -692,3 +692,11 @@ node would refuse: a closing or force-closing channel stays listed without its c
 transaction or locked money (and closed channels without their close heights or sweeps), and
 the closed list stays unavailable through the existing `ClosedChannels` permission
 (`listclosedchannels + listchainmoves`). No new request and no schema change.
+
+**2026-12-30 — a confirmed cooperative close is closing, not force-closing.** For §3, a channel
+in `FUNDING_SPEND_SEEN` or `ONCHAIN` whose `state_changes` reached `CLOSINGD_COMPLETE` is a
+confirmed cooperative close: it maps to `closing` with `limbo` 0, no blocks to maturity and
+`approximate` false, not `force_closing`, while `closing_txid` still comes from the
+`channel_close` move. A close that reached only `CLOSINGD_SIGEXCHANGE` (for example one that
+failed during signing and was then forced) keeps `force_closing`, and a missing history or state
+stays `force_closing`; the free-text `status` is not parsed. No new request and no schema change.

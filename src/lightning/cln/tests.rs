@@ -1166,6 +1166,139 @@ async fn a_rune_without_chain_moves_still_shows_channels_and_closing_channels() 
     );
 }
 
+/// The `state_changes` of Core Lightning's `listpeerchannels` schema example (a mutual close in
+/// `ONCHAIN`, its status tracking the mutual close transaction), verbatim.
+fn mutual_close_changes() -> Value {
+    let step = |timestamp: &str, old: &str, new: &str, message: &str| {
+        json!({
+            "timestamp": timestamp,
+            "old_state": old,
+            "new_state": new,
+            "cause": "user",
+            "message": message,
+        })
+    };
+    json!([
+        step(
+            "2024-10-10T00:01:00.000Z",
+            "DUALOPEND_OPEN_COMMITTED",
+            "DUALOPEND_AWAITING_LOCKIN",
+            "Sigs exchanged, waiting for lock-in",
+        ),
+        step(
+            "2024-10-10T00:02:00.000Z",
+            "DUALOPEND_AWAITING_LOCKIN",
+            "CHANNELD_SHUTTING_DOWN",
+            "User or plugin invoked close command",
+        ),
+        step(
+            "2024-10-10T00:03:00.000Z",
+            "CHANNELD_SHUTTING_DOWN",
+            "CLOSINGD_SIGEXCHANGE",
+            "Start closingd",
+        ),
+        step(
+            "2024-10-10T00:04:00.000Z",
+            "CLOSINGD_SIGEXCHANGE",
+            "CLOSINGD_COMPLETE",
+            "Closing complete",
+        ),
+        step(
+            "2024-10-10T00:05:00.000Z",
+            "CLOSINGD_COMPLETE",
+            "FUNDING_SPEND_SEEN",
+            "Onchain funding spend",
+        ),
+        step(
+            "2024-10-10T00:06:00.000Z",
+            "FUNDING_SPEND_SEEN",
+            "ONCHAIN",
+            "Onchain init reply",
+        ),
+    ])
+}
+
+/// A cooperative close that confirmed reads "closing" with nothing waiting, not "force_closing"
+/// for the 100 blocks Core Lightning keeps it before forgetting the channel.
+#[tokio::test]
+async fn a_confirmed_cooperative_close_is_a_closing_channel_with_nothing_waiting() {
+    for (state, steps) in [("FUNDING_SPEND_SEEN", 5), ("ONCHAIN", 6)] {
+        let fake = FakeCln::start(Mode::Normal).await;
+        edit_peer(&fake, "ONCHAIN", |c| {
+            let mut changes = mutual_close_changes();
+            changes
+                .as_array_mut()
+                .expect("state_changes array")
+                .truncate(steps);
+            c["state"] = json!(state);
+            c["state_changes"] = changes;
+        });
+        let pending = cln(&fake, None).pending_channels().await.unwrap();
+        let c = pending
+            .channels
+            .iter()
+            .find(|c| c.closing_txid == Some("e6".repeat(32)))
+            .expect("the closed channel");
+        assert_eq!(c.kind, "closing", "{state}");
+        assert_eq!(
+            (c.limbo, c.blocks_til_maturity, c.approximate),
+            (0, None, false),
+            "{state}"
+        );
+        assert_eq!(
+            pending.total_limbo, 120_000,
+            "{state}: only the unconfirmed close"
+        );
+    }
+}
+
+/// A close that failed during signing and was then forced never reached `CLOSINGD_COMPLETE`;
+/// passing `CLOSINGD_SIGEXCHANGE` is not enough to call it a cooperative close (guard: this
+/// passes before and after the fix).
+#[tokio::test]
+async fn a_cooperative_close_that_failed_and_was_forced_stays_a_force_close() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    edit_peer(&fake, "ONCHAIN", |c| {
+        c["state_changes"] = json!([
+            {
+                "timestamp": "2024-10-10T00:03:00.000Z",
+                "old_state": "CHANNELD_SHUTTING_DOWN",
+                "new_state": "CLOSINGD_SIGEXCHANGE",
+                "cause": "user",
+                "message": "Start closingd",
+            },
+            {
+                "timestamp": "2024-10-10T00:04:00.000Z",
+                "old_state": "CLOSINGD_SIGEXCHANGE",
+                "new_state": "AWAITING_UNILATERAL",
+                "cause": "user",
+                "message": "Forcibly closed by `close` command timeout",
+            },
+            {
+                "timestamp": "2024-10-10T00:05:00.000Z",
+                "old_state": "AWAITING_UNILATERAL",
+                "new_state": "FUNDING_SPEND_SEEN",
+                "cause": "user",
+                "message": "Onchain funding spend",
+            },
+            {
+                "timestamp": "2024-10-10T00:06:00.000Z",
+                "old_state": "FUNDING_SPEND_SEEN",
+                "new_state": "ONCHAIN",
+                "cause": "user",
+                "message": "Onchain init reply",
+            },
+        ]);
+    });
+    let pending = cln(&fake, None).pending_channels().await.unwrap();
+    let forced = pending
+        .channels
+        .iter()
+        .find(|c| c.channel_point == format!("{}:0", "e5".repeat(32)))
+        .expect("the forced close");
+    assert_eq!(forced.kind, "force_closing");
+}
+
 #[test]
 fn new_checks_the_rune_and_refuses_a_macaroon() {
     use crate::lightning::Call;

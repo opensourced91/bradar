@@ -53,7 +53,11 @@
 //!   map as D62 §3 lists; an opening entry without a funding point yet (`OPENINGD`, an unsaved
 //!   `DUALOPEND_OPEN_*`) is skipped in the pending list and adds nothing to the balance until
 //!   its point is known, and a state this version doesn't know is a pending channel of kind
-//!   `unknown` with its state name (D62 §5), outside the open channels and the balance sums. An
+//!   `unknown` with its state name (D62 §5), outside the open channels and the balance sums. A
+//!   `FUNDING_SPEND_SEEN` or `ONCHAIN` channel whose `state_changes` reached
+//!   `CLOSINGD_COMPLETE` is a confirmed cooperative close: it maps to `closing` with `limbo` 0
+//!   and no maturity, not `force_closing`; one that stopped at `CLOSINGD_SIGEXCHANGE` and was
+//!   then forced, or whose history is missing, stays `force_closing` (D62's amendment). An
 //!   opening channel with no amounts also adds nothing to the balance instead of refusing it.
 //!   `scratch_txid` is never a
 //!   closing txid — a `channel_close` chain move names the actual close transaction when it
@@ -590,27 +594,31 @@ impl LightningNode for Cln {
         let raw = self.peer_channels().await?;
         // Opening entries with no funding point yet are skipped until CLN knows the point;
         // an unknown state is a pending channel of kind "unknown" (D62 §5), never a refusal.
-        let mut pending: Vec<(&RawPeerChannel, &'static str)> = Vec::new();
+        let mut pending: Vec<(&RawPeerChannel, &'static str, bool)> = Vec::new();
         for c in &raw.channels {
-            let Some(kind) = channel_kind(&c.state) else {
+            let Some(mut kind) = channel_kind(&c.state) else {
                 continue;
             };
+            let confirmed_cooperative = cooperative_close_confirmed(c);
+            if confirmed_cooperative {
+                kind = "closing";
+            }
             if kind == "opening" && c.funding_point("channel list")?.is_none() {
                 continue; // no funding point yet: not listed and not counted
             }
-            pending.push((c, kind));
+            pending.push((c, kind, confirmed_cooperative));
         }
         if self.chain_moves_allowed
             && pending
                 .iter()
-                .any(|(_, kind)| matches!(*kind, "closing" | "force_closing"))
+                .any(|(_, kind, _)| matches!(*kind, "closing" | "force_closing"))
         {
             self.refresh_chain_moves().await?;
         }
         // What the locked-money rule needs from the chain-move facts (no awaits under the lock).
         let mut items = Vec::with_capacity(pending.len());
         let mut need_height = false;
-        for (c, kind) in pending {
+        for (c, kind, confirmed_cooperative) in pending {
             let close = if matches!(kind, "closing" | "force_closing") {
                 c.channel_id
                     .as_ref()
@@ -624,7 +632,7 @@ impl LightningNode for Cln {
                 None
             };
             need_height |= locked_money.is_some();
-            items.push((c, kind, close, locked_money));
+            items.push((c, kind, close, locked_money, confirmed_cooperative));
         }
         let current = if need_height {
             Some(self.current_block_height().await?)
@@ -633,7 +641,7 @@ impl LightningNode for Cln {
         };
         let mut channels = Vec::with_capacity(items.len());
         let mut total_limbo = 0u64;
-        for (c, kind, close, locked_money) in items {
+        for (c, kind, close, locked_money, confirmed_cooperative) in items {
             let what = "channel list";
             let remote_pubkey = checked(what, history::check_pubkey(&c.peer_id))?;
             let channel_point = c.funding_point(what)?.unwrap_or_default();
@@ -649,29 +657,31 @@ impl LightningNode for Cln {
                 _ => return Err(missing_amount("a pending channel's amount")),
             };
             let closing_txid = close.as_ref().and_then(|e| e.spending_txid.clone());
-            let (limbo, blocks_til_maturity, approximate) = if kind == "opening" {
-                (0, None, false)
-            } else if kind == "closing" {
-                (local, None, true)
-            } else if kind == "force_closing" {
-                match locked_money {
-                    Some((amount, unlock_height)) => {
-                        let current = current.ok_or_else(|| {
-                            NodeError::Invalid(
+            let (limbo, blocks_til_maturity, approximate) =
+                if kind == "opening" || confirmed_cooperative {
+                    // Opening, or the close confirmed: our output is already on-chain.
+                    (0, None, false)
+                } else if kind == "closing" {
+                    (local, None, true)
+                } else if kind == "force_closing" {
+                    match locked_money {
+                        Some((amount, unlock_height)) => {
+                            let current = current.ok_or_else(|| {
+                                NodeError::Invalid(
                                 "your Lightning node's block height wasn't read, so the locked \
                                  money isn't shown"
                                     .into(),
                             )
-                        })?;
-                        let left = unlock_height.saturating_sub(current);
-                        let blocks = i32::try_from(left).unwrap_or(i32::MAX);
-                        (amount, Some(blocks), true)
+                            })?;
+                            let left = unlock_height.saturating_sub(current);
+                            let blocks = i32::try_from(left).unwrap_or(i32::MAX);
+                            (amount, Some(blocks), true)
+                        }
+                        None => (0, None, false),
                     }
-                    None => (0, None, false),
-                }
-            } else {
-                (0, None, false)
-            };
+                } else {
+                    (0, None, false)
+                };
             total_limbo = total_limbo
                 .checked_add(limbo)
                 .ok_or_else(|| bad_amount(what))?;
@@ -998,6 +1008,19 @@ fn channel_kind(state: &str) -> Option<&'static str> {
         "AWAITING_UNILATERAL" | "FUNDING_SPEND_SEEN" | "ONCHAIN" => Some("force_closing"),
         _ => Some("unknown"),
     }
+}
+
+/// Did a cooperative close confirm? The funding output is spent (`FUNDING_SPEND_SEEN` or
+/// `ONCHAIN`) and `state_changes` reached `CLOSINGD_COMPLETE`, which both sides reach only after
+/// signing the mutual close. A close that stopped at `CLOSINGD_SIGEXCHANGE` and was then forced
+/// never shows it; a missing history keeps the cautious force-closing mapping.
+fn cooperative_close_confirmed(c: &RawPeerChannel) -> bool {
+    matches!(c.state.as_str(), "FUNDING_SPEND_SEEN" | "ONCHAIN")
+        && c.state_changes.as_ref().is_some_and(|changes| {
+            changes
+                .iter()
+                .any(|s| s.old_state == "CLOSINGD_COMPLETE" || s.new_state == "CLOSINGD_COMPLETE")
+        })
 }
 
 /// One open channel (`CHANNELD_NORMAL` or `CHANNELD_AWAITING_SPLICE`) as the app's [`Channel`].
