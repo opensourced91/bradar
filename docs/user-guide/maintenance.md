@@ -31,7 +31,9 @@ reload it.
 At the top right, one line says what the app is doing. The words carry the meaning (the dot's
 colour only echoes them), and screen readers announce changes. Hover the pill to read the reason
 of an error; while offline or stopped, the same reason is printed as text under the pending line
-of Overview and under the Electrum server's summary in **Settings → Node**.
+of Overview and under the Electrum server's summary in **Settings → Node**. In the first minute
+offline, "last contact" reads *a few seconds ago* and then changes in 10-second steps, so screen
+readers aren't told a new text every second.
 
 | Pill | Meaning |
 |---|---|

@@ -100,3 +100,9 @@ readers, and the user guide's troubleshooting table is indexed by that reason. W
 is offline or stopped, the same reason is printed as text twice: under the pending line on
 Overview (`pendingCallout`), and under the Electrum server's state in Settings → Node
 (`#c-reason`). It is escaped like every server string, and disappears once the engine is Live.
+
+**2026-12-30 — "ago" steps under a minute too.** The pill's "last contact" and "last seen" age and
+the Lightning status line's "last contact" share `fmtAgo`, which returned whole seconds under a
+minute (59 different texts in the first minute while offline). Under a minute it reads *a few
+seconds ago* for under 10 s, then steps of 10 s (10 s ago … 50 s ago), and minutes from 60 s; the
+offline countdown already stepped in 10 s (`fmtIn`).

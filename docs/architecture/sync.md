@@ -549,12 +549,14 @@ any same-origin GET.
   colour) and a pulse that `prefers-reduced-motion` turns off; an `aria-live="polite"` region;
   the same last error is also printed as text under the pending line on Overview
   (`pendingCallout`) and under the Electrum server's state in Settings → Node (`#c-reason`),
-  since the pill can't be focused; the offline countdown and "ago" are re-rendered every second
-  in 10-second steps (so the live region isn't chatty). `asOfText` puts the total's age under it: while histories are being
-  read, *still reading your history · this total can still change*; offline or stopped,
-  *as of block N · last contact X ago* when `checked_tip` is known (the block up to which the
-  store was completely checked — never the node's newer `tip`), else *from the history stored
-  here · not fully checked with your node yet*; nothing otherwise.
+  since the pill can't be focused; the offline countdown and "ago" are re-rendered every second:
+  the countdown in 10-second steps (`fmtIn`), and "ago" as *a few seconds ago* under 10 s, then
+  in 10-second steps under a minute, before minutes (so the live region isn't chatty; the same
+  `fmtAgo` serves the Lightning status line). `asOfText` puts the total's age under it: while
+  histories are being read, *still reading your history · this total can still change*; offline
+  or stopped, *as of block N · last contact X ago* when `checked_tip` is known (the block up to
+  which the store was completely checked — never the node's newer `tip`), else *from the history
+  stored here · not fully checked with your node yet*; nothing otherwise.
 - All server text reaches the DOM through `textContent`, `title` or `esc()`.
 - Unlock and Lock use `fetch`, not a plain form post: under `Referrer-Policy: no-referrer` a
   navigational form POST carries `Origin: null`, which the Origin guard (correctly) refuses.
