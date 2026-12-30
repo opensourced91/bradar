@@ -654,3 +654,94 @@ fn every_endpoint_is_one_of_the_eight_calls() {
     let calls: Vec<_> = Endpoint::ALL.iter().map(|e| e.call()).collect();
     assert_eq!(calls, macaroon::CALLS.to_vec());
 }
+
+/// One old open invoice with 600 newer entries costs a two-entry reread, not a full 500-entry
+/// page; one steady round makes one request to each snapshot endpoint and two invoice pages.
+#[tokio::test]
+async fn a_steady_round_rereads_one_old_open_invoice_in_two_entries() {
+    let fake = FakeLnd::start(Mode::Normal).await;
+    let now = 1_790_000_000u64;
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments.clear();
+        ledger.invoices = (1..=601)
+            .map(|i| {
+                if i == 1 {
+                    fake_lnd::invoice_json(
+                        1,
+                        "OPEN",
+                        1_000,
+                        "old open",
+                        now,
+                        86_400 * 365,
+                        1,
+                        false,
+                    )
+                } else {
+                    fake_lnd::invoice_json(
+                        i,
+                        "SETTLED",
+                        1_000 * i,
+                        "Order",
+                        now + i,
+                        3_600,
+                        (i % 250) as u8,
+                        false,
+                    )
+                }
+            })
+            .collect();
+    }
+    let (node, allowed) = Lnd::new(&config(&fake, None), &fake.proxy()).unwrap();
+    let (_path, db) = test_db("steady_round");
+    let hub = Arc::new(Hub::new());
+    let generation = hub.reset(State::Connecting);
+    let history = HistoryDb::new(Arc::clone(&db), Arc::clone(&hub), generation);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::default();
+    let mut synced = crate::lightning::history::sync(&node, allowed, &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    while synced.more {
+        synced = crate::lightning::history::sync(&node, allowed, &history, &pubkey, &mut state)
+            .await
+            .unwrap();
+    }
+    let before = fake.requests().len();
+    crate::lightning::fetch_all(&node, allowed).await.unwrap();
+    crate::lightning::history::sync(&node, allowed, &history, &pubkey, &mut state)
+        .await
+        .unwrap();
+    let requests = &fake.requests()[before..];
+    let paths: Vec<&str> = requests
+        .iter()
+        .map(|r| r.path.split('?').next().unwrap_or(r.path.as_str()))
+        .collect();
+    for endpoint in [
+        "/v1/getinfo",
+        "/v1/channels",
+        "/v1/channels/pending",
+        "/v1/channels/closed",
+        "/v1/balance/channels",
+        "/v1/payments",
+    ] {
+        assert_eq!(
+            paths.iter().filter(|p| **p == endpoint).count(),
+            1,
+            "{endpoint}: {paths:?}"
+        );
+    }
+    let invoices: Vec<&str> = requests
+        .iter()
+        .filter(|r| r.path.starts_with("/v1/invoices"))
+        .map(|r| r.path.as_str())
+        .collect();
+    assert_eq!(
+        invoices,
+        [
+            "/v1/invoices?index_offset=601&num_max_invoices=500",
+            "/v1/invoices?index_offset=0&num_max_invoices=2",
+        ],
+        "one newer page and a two-entry reread of the old open invoice"
+    );
+}

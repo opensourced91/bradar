@@ -61,8 +61,12 @@ async fn events_follow_the_engine_and_coalesce_bursts() {
     assert_eq!(field(&first, "retry"), Some("3000"));
     let view = state_of(&first);
     assert_eq!(
-        (view["phase"].as_str(), view["tip"].as_u64()),
-        (Some("live"), Some(140))
+        (
+            view["phase"].as_str(),
+            view["tip"].as_u64(),
+            view["checked_tip"].as_u64()
+        ),
+        (Some("live"), Some(140), Some(140))
     );
     for key in [
         "store_version",

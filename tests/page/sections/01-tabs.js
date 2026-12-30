@@ -109,8 +109,9 @@
           "callout: nothing (never 'offline') while connecting or catching up");
 
     // The total's age and the chart's text, without a Lightning node: offline since unlock, while
-    // histories are read, walking addresses, a catch-up with nothing new, and offline after a
-    // block; with amounts shown and hidden.
+    // histories are read, walking addresses, a catch-up with nothing new, an interrupted first
+    // catch-up, a reconnect at a higher tip that never finished, too many addresses before a
+    // check, stopped after a check, and offline after a block; with amounts shown and hidden.
     {
       const chartLabel = () => tagsIn($("chart").innerHTML, (n, a) => n === "svg")[0].attrs["aria-label"];
       eq($("h-chart").textContent, "Balance over time", "no Lightning node: the chart's heading");
@@ -121,25 +122,36 @@
             label.includes(`${asBtc(97500)} BTC`) && label.includes(`${asBtc(47500)} BTC`) && label.includes("highest"),
         "the chart's aria-label spells out its title and its first, highest and current balances");
       const states = [
-        ["walking addresses", { ...liveState, phase: "catching_up", tip: null, progress: { stage: "walking", checked: 400 } }, ""],
-        ["catch-up with nothing new", { ...liveState, phase: "catching_up", tip: 870120, progress: { stage: "processing", done: 0, total: 0 } }, ""],
-        ["histories being read", { ...liveState, phase: "catching_up", tip: 870120, progress: { stage: "processing", done: 120, total: 340 } },
-          "still reading your history · this total can still change"],
-        ["offline since unlock", { ...liveState, phase: "offline", tip: null, retry_at: 1, error: "could not reach the tor proxy" },
-          "from the history stored here · not checked with your node yet"],
-        ["offline after a block", { ...liveState, phase: "offline", tip: 140, last_contact: 1_800_000_000, retry_at: 1, error: "x" },
-          "as of block 140 · last contact"],
+        ["walking addresses", { ...liveState, phase: "catching_up", tip: null, checked_tip: null, progress: { stage: "walking", checked: 400 } }, "", null],
+        ["catch-up with nothing new", { ...liveState, phase: "catching_up", tip: 870120, checked_tip: 140, progress: { stage: "processing", done: 0, total: 0 } }, "", null],
+        ["histories being read", { ...liveState, phase: "catching_up", tip: 870120, checked_tip: 140, progress: { stage: "processing", done: 120, total: 340 } },
+          "still reading your history · this total can still change", null],
+        ["offline since unlock", { ...liveState, phase: "offline", tip: null, checked_tip: null, retry_at: 1, error: "could not reach the tor proxy" },
+          "from the history stored here · not fully checked with your node yet", null],
+        ["offline after the node answered", { ...liveState, phase: "offline", tip: 145, checked_tip: null, last_contact: 1_800_000_000, retry_at: 1, error: "x" },
+          "from the history stored here · not fully checked with your node yet", "as of block"],
+        ["offline after a reconnect at a higher tip", { ...liveState, phase: "offline", tip: 145, checked_tip: 140, last_contact: 1_800_000_000, retry_at: 1, error: "x" },
+          "as of block 140 · last contact", "145"],
+        ["offline after a block", { ...liveState, phase: "offline", tip: 140, checked_tip: 140, last_contact: 1_800_000_000, retry_at: 1, error: "x" },
+          "as of block 140 · last contact", null],
+        ["too many addresses before a check", { ...liveState, phase: "too_many_addresses", tip: 145, checked_tip: null, last_contact: 1_800_000_000, address_limit: 20000, error: "x" },
+          "from the history stored here · not fully checked with your node yet", "as of block"],
+        ["stopped after a check", { ...liveState, phase: "failed", tip: 145, checked_tip: 140, error: "x" },
+          "as of block 140", "145"],
       ];
-      for (const [name, st, want] of states) {
+      for (const [name, st, want, absent] of states) {
         sources[0].emit("state", st); await settle();
         const asof = $("asof");
         check(want ? !asof.hidden && asof.textContent.includes(want) : asof.hidden, `total's age — ${name}`);
+        if (absent) check(!asof.textContent.includes(absent), `total's age — ${name}: does not name ${absent}`);
         $("hide-toggle").click(); await settle();
         check($("total").innerHTML.includes("amount hidden") && !$("total").innerHTML.includes(asBtc(portfolio.total_confirmed)) &&
               (want ? $("asof").textContent.includes(want) : $("asof").hidden),
           `total's age — ${name}, amounts hidden`);
         $("hide-toggle").click(); await settle();
       }
+      eq(BT.pillModel({ phase: "offline", tip: 145, checked_tip: 140, retry_at: 70, last_contact: 40 }, 70, false).text,
+        "Offline — retrying now · last seen block 145, 30 s ago", "pill: last seen block is still the node's tip");
       $("hide-toggle").click(); await settle();
       const masked = chartLabel();
       check(masked.startsWith("Balance over time: ") && masked.includes("amount hidden") &&

@@ -7,8 +7,9 @@
 #   5. the test count                  (cargo test -- --list), to prove a move kept every test
 #   6. cargo doc --no-deps             (no warnings: every intra-doc link resolves)
 #   7. with --shots: tools/screenshots.sh (captures and installs changed docs/images/)
-# A gate that fails prints its output (up to 200 lines) under its summary line; every gate runs,
-# and the script exits 1 if any failed.
+# A gate that fails prints its output (up to 200 lines) under its summary line; the test gate
+# prints the failed tests' names, then their messages. Every gate runs, and the script exits 1 if
+# any failed.
 #
 # Builds go to $CARGO_TARGET_DIR if the caller set it (else cargo's default), and the tests'
 # scratch files to $TMPDIR if set (else the repo's git-ignored tmp/test-tmp — never the system
@@ -25,7 +26,7 @@ SHOTS=0
 for arg in "$@"; do
   case $arg in
     --shots) SHOTS=1 ;;
-    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "gates.sh: unknown option $arg (try --help)" >&2; exit 2 ;;
   esac
 done
@@ -66,13 +67,42 @@ st=$?
 errs=$(grep -c '^error' "$LOG/clippy")
 if [ $st -eq 0 ]; then report clippy 0 "" "$LOG/clippy"; else report clippy 1 "(errors: $errs)" "$LOG/clippy"; fi
 
-# 3. The Rust tests: sum every "test result:" line.
+# 3. The Rust tests: sum every "test result:" line. On failure, print the failed tests' names
+# first (the indented list under "failures:"), then their messages ("---- <name> stdout ----"
+# blocks). A compile error or an abort has neither: drop progress lines before the cap.
 cargo test > "$LOG/test" 2>&1
 st=$?
 sums=$(awk '/^test result:/ { for (i = 1; i <= NF; i++) {
     if ($(i+1) ~ /^passed/) p += $i; if ($(i+1) ~ /^failed/) f += $i; if ($(i+1) ~ /^ignored/) g += $i } }
   END { printf "%d passed, %d failed, %d ignored", p, f, g }' "$LOG/test")
-report test $st "$sums" "$LOG/test"
+if [ $st -eq 0 ]; then
+  report test 0 "$sums" "$LOG/test"
+else
+  awk '
+    /^failures:$/ { list = 1; next }
+    list && /^    [^ ]/ { print; next }
+    list { list = 0 }
+  ' "$LOG/test" > "$LOG/test.names"
+  awk '
+    /^---- .* stdout ----$/ { show = 1; print; next }
+    /^failures:$/ { show = 0 }
+    show { print }
+  ' "$LOG/test" > "$LOG/test.messages"
+  if [ -s "$LOG/test.names" ] || [ -s "$LOG/test.messages" ]; then
+    {
+      if [ -s "$LOG/test.names" ]; then
+        echo "failures:"
+        cat "$LOG/test.names"
+      fi
+      cat "$LOG/test.messages"
+    } > "$LOG/test.fail"
+  else
+    grep -vE '^ +(Compiling|Downloading|Downloaded) |^test .* \.\.\. (ok|ignored)$' \
+      "$LOG/test" > "$LOG/test.fail" || true
+    [ -s "$LOG/test.fail" ] || cp "$LOG/test" "$LOG/test.fail"
+  fi
+  report test $st "$sums" "$LOG/test.fail"
+fi
 
 # 4. The page harness (needs macOS osascript).
 if command -v osascript > /dev/null 2>&1; then
