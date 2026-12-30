@@ -700,3 +700,11 @@ confirmed cooperative close: it maps to `closing` with `limbo` 0, no blocks to m
 `channel_close` move. A close that reached only `CLOSINGD_SIGEXCHANGE` (for example one that
 failed during signing and was then forced) keeps `force_closing`, and a missing history or state
 stays `force_closing`; the free-text `status` is not parsed. No new request and no schema change.
+
+**2026-12-30 — a swept force close has no locked money.** For §3 and the 2026-12-20 locked-money
+amendment, our force-closing channel shows no locked money once a non-HTLC chain move
+(`to_wallet` or `penalty`) spends our closing transaction (the `channel_close` move's
+`spending_txid`, which equals `scratch_txid` for our own close): the main output is swept, so
+`limbo` is 0, `blocks_til_maturity` is `None` and `approximate` is false. An HTLC spend
+(`htlc_timeout` / `htlc_fulfill`), an unknown tag or no recorded sweep leaves the locked money
+and wait shown. No new request and no schema change.

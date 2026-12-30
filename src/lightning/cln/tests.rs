@@ -1299,6 +1299,98 @@ async fn a_cooperative_close_that_failed_and_was_forced_stays_a_force_close() {
     assert_eq!(forced.kind, "force_closing");
 }
 
+/// Once a non-HTLC chain move spends our force-close commitment, the main output is swept and
+/// nothing is waiting to unlock.
+#[tokio::test]
+async fn a_swept_force_close_has_no_locked_money() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let id = force_close_channel(&fake);
+    fake.ledger().chain_moves.push(fake_cln::chain_move_json(
+        20,
+        &id,
+        "to_wallet",
+        0,
+        119_000_000,
+        1_700_000_000,
+        &format!("{}:0", "e6".repeat(32)),
+        Some(&"ab".repeat(32)),
+        119_000_000,
+        191,
+    ));
+    let mut info = fake_cln::info_json();
+    info["blockheight"] = json!(200);
+    fake.set_answer("/v1/getinfo", info);
+    let pending = cln(&fake, None).pending_channels().await.unwrap();
+    let forced = pending
+        .channels
+        .iter()
+        .find(|c| c.kind == "force_closing")
+        .expect("the force close stays followed by the node");
+    assert_eq!(
+        (forced.limbo, forced.blocks_til_maturity, forced.approximate),
+        (0, None, false)
+    );
+    assert_eq!(forced.closing_txid, Some("e6".repeat(32)));
+    assert_eq!(pending.total_limbo, 120_000, "only the closing channel");
+}
+
+/// An HTLC spend of our commitment or an unknown tag does not prove the main output was swept, so
+/// the locked money stays shown (guard: passes before and after the fix).
+#[tokio::test]
+async fn an_htlc_or_unknown_spend_does_not_clear_our_locked_money() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let id = force_close_channel(&fake);
+    {
+        let mut ledger = fake.ledger();
+        ledger.chain_moves.push(fake_cln::chain_move_json(
+            20,
+            &id,
+            "htlc_timeout",
+            0,
+            20_000_000,
+            1_700_000_000,
+            &format!("{}:1", "e6".repeat(32)),
+            Some(&"ab".repeat(32)),
+            20_000_000,
+            191,
+        ));
+        ledger.chain_moves.push(fake_cln::chain_move_json(
+            21,
+            &id,
+            "mystery_move",
+            0,
+            100_000_000,
+            1_700_000_001,
+            &format!("{}:0", "e6".repeat(32)),
+            Some(&"ac".repeat(32)),
+            100_000_000,
+            192,
+        ));
+        // The sweep's spending transaction is unknown: not proof of a sweep.
+        ledger.chain_moves.push(fake_cln::chain_move_json(
+            22,
+            &id,
+            "to_wallet",
+            0,
+            100_000_000,
+            1_700_000_002,
+            &format!("{}:0", "e6".repeat(32)),
+            None,
+            100_000_000,
+            193,
+        ));
+    }
+    let pending = cln(&fake, None).pending_channels().await.unwrap();
+    let forced = pending
+        .channels
+        .iter()
+        .find(|c| c.kind == "force_closing")
+        .expect("the force close");
+    assert_eq!(forced.limbo, 120_000);
+    assert_eq!(forced.blocks_til_maturity, Some(50));
+    assert!(forced.approximate);
+}
+
 #[test]
 fn new_checks_the_rune_and_refuses_a_macaroon() {
     use crate::lightning::Call;

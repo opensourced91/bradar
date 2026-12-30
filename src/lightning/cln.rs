@@ -80,9 +80,12 @@
 //!   locked amount is the channel's `to_us_msat` (approximate — fees and pending HTLCs aren't
 //!   counted, so [`PendingChannel::approximate`] is set) and the unlock height is the
 //!   `channel_close` move's `blockheight` plus `our_to_self_delay`; `blocks_til_maturity` is
-//!   what remains from the current `getinfo.blockheight` (0 when the height has passed). Any
-//!   other case, or a missing field, shows no locked money: `limbo` is 0 and
-//!   `blocks_til_maturity` is `None`, never a guess.
+//!   what remains from the current `getinfo.blockheight` (0 when the height has passed). Once a
+//!   non-HTLC chain move (`to_wallet` or `penalty`) spends our closing transaction, the main
+//!   output is swept and no locked money is shown: `limbo` is 0, `blocks_til_maturity` is `None`
+//!   and `approximate` is false. An HTLC-only spend or no recorded sweep leaves the rule above in
+//!   force; any other case or a missing field shows no locked money (0 and `None`), never a
+//!   guess.
 
 use super::history::{
     self, HistoryMode, Invoice, InvoiceStatus, MAX_EXPIRY, PageRequest, Payment, PaymentStatus,
@@ -619,15 +622,19 @@ impl LightningNode for Cln {
         let mut items = Vec::with_capacity(pending.len());
         let mut need_height = false;
         for (c, kind, confirmed_cooperative) in pending {
-            let close = if matches!(kind, "closing" | "force_closing") {
-                c.channel_id
+            let (close, swept) = if matches!(kind, "closing" | "force_closing") {
+                let chain = locked(&self.chain);
+                let close = c
+                    .channel_id
                     .as_ref()
-                    .and_then(|id| locked(&self.chain).closes.get(id).cloned())
+                    .and_then(|id| chain.closes.get(id).cloned());
+                let swept = close_swept(&chain, close.as_ref());
+                (close, swept)
             } else {
-                None
+                (None, false)
             };
             let locked_money = if kind == "force_closing" {
-                locked_money(c, close.as_ref())
+                locked_money(c, close.as_ref()).filter(|_| !swept)
             } else {
                 None
             };
@@ -1096,6 +1103,16 @@ fn locked_money(c: &RawPeerChannel, close: Option<&CloseEvent>) -> Option<(u64, 
     let unlock = close.blockheight.checked_add(delay)?;
     let amount = history::check_msat(c.to_us_msat?).ok()? / 1_000;
     Some((amount, unlock))
+}
+
+/// Has a non-HTLC chain move spent our closing transaction? That move is the main output's
+/// sweep, so no locked money is waiting; an HTLC transaction (`htlc_timeout` / `htlc_fulfill`)
+/// or no recorded sweep does not prove the main output was swept.
+fn close_swept(chain: &ChainMoves, close: Option<&CloseEvent>) -> bool {
+    close
+        .and_then(|e| e.spending_txid.as_deref())
+        .and_then(|txid| chain.spends.get(txid))
+        .is_some_and(|spends| spends.iter().any(|s| !s.htlc_tx))
 }
 
 /// The sweeps of a close transaction: a `to_wallet`, `htlc_timeout`, `htlc_fulfill` or

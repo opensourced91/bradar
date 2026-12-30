@@ -222,8 +222,11 @@ listchainmoves` reason.
   amount is the channel's `to_us_msat` (sats, with `PendingChannel::approximate` set — fees and
   pending HTLCs aren't counted) and its unlock height is the `channel_close` move's `blockheight`
   plus `our_to_self_delay`; `blocks_til_maturity` is the blocks left from the last
-  `getinfo.blockheight` (0 when the height has passed). Any other case or a missing field shows
-  no locked money: `limbo` is 0 and `blocks_til_maturity` is `None`, never a guess.
+  `getinfo.blockheight` (0 when the height has passed). Once a non-HTLC chain move (`to_wallet`
+  or `penalty`) spends our closing transaction, the main output is swept, so no locked money is
+  shown: `limbo` is 0, `blocks_til_maturity` is `None` and `approximate` is false. An HTLC-only
+  spend or no recorded sweep leaves the locked money and wait shown. Any other case or a missing
+  field shows no locked money: `limbo` is 0 and `blocks_til_maturity` is `None`, never a guess.
 - **History.** `Cln::history_mode` is forward-only, never cancels on absence, marks a deleted
   open invoice `deleted_unknown` and groups payments (`backwards: false`,
   `absence_is_canceled: false`, `absence_marks_deleted: true`, `grouped_payments: true`).
