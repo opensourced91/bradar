@@ -195,7 +195,7 @@
   function coinNotesList(u, c, id) {
     const d = { inputs: [], outputs: [{ vout: u.vout, value: u.value }], origin: c.origin };
     const notes = byLevel(Array.isArray(c.notes) ? c.notes : [])
-      .map(n => findingHTML({ ...n, outputs: [u.vout], inputs: [] }, d, false, "", id)).filter(Boolean);
+      .map((n, i) => findingHTML({ ...n, outputs: [u.vout], inputs: [] }, d, false, "", `${id}-${i}`)).filter(Boolean);
     const fold = foldMore(notes, 3, "notes", id);
     return notes.length ? `<ul class="pv-list">${fold.items}</ul>${fold.more}` : "";
   }
@@ -249,11 +249,11 @@
     const k = keyReason(c);
     const key = k ? `<div class="cd-key">
           <p class="key-line"><b>Public key:</b> ${esc(KEY_VISIBLE[k].line)}.</p>
-          <details class="pv-why key-why"><summary>Why?</summary><p>${esc(KEY_VISIBLE[k].why)}</p></details>
+          ${detailsHTML(`key-why-${ref.replace(":", "-")}`, "pv-why key-why", "Why?", `<p>${esc(KEY_VISIBLE[k].why)}</p>`)}
         </div>` : "";
     const valid = coinRef(ref);
     const own = !!u.label && u.label.from === "coin";
-    const acts = [S.hide ? "" : `<button type="button" class="btn-sm" data-label-act="edit" data-kind="output" data-ref="${esc(ref)}">${own ? "Edit label" : "Add label"}</button>`,
+    const acts = [S.hide ? "" : `<button type="button" class="btn-sm" id="${esc(labelBtnId("coins", ref))}" data-label-act="edit" data-kind="output" data-scope="coins" data-ref="${esc(ref)}">${own ? "Edit label" : "Add label"}</button>`,
       `<a class="link" href="#activity?tx=${esc(u.txid)}">View transaction</a>`,
       valid ? `<a class="link" href="${esc(historyHref("coins", valid))}">Show history</a>` : ""].filter(Boolean).join("");
     return `<div class="cdetail">
@@ -317,7 +317,7 @@
   const CHEVRON = `<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M6 3.5 10.5 8 6 12.5"/></svg>`;
   function coinBodyHTML(u, now) {
     const ref = `${u.txid}:${u.vout}`;
-    if (editing("output", ref)) {
+    if (editing("output", ref, "coins")) {
       return `<tbody>
           <tr class="editing">
             <td class="n">${amt(u.value, { unit: false })}</td>
@@ -374,7 +374,7 @@
       if (gen !== R.gen || S.coins.open !== ref) return;
       R.error = e.message;
     }
-    if (S.tab === "coins") renderCoins();
+    if (S.tab === "coins") draw("coins");
   }
   // Open or close the full list of transactions of one source's path on an opened coin.
   function toggleCoinLinkList(id) {

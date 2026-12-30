@@ -123,10 +123,52 @@
     history: () => renderHistory(),
   };
   const shownView = () => S.hist.shown ? "history" : S.tab;
+  // Focus across a redraw (D58): give it back to the element with the same id, with the caret
+  // where it was, without scrolling. A control that isn't drawn yet (its row reloads after a
+  // save) is awaited until a redraw brings it, unless the user moves the focus meanwhile.
+  let awaited = null;
+  function focusId(id) {
+    const el = document.getElementById(id);
+    if (!el || !el.isConnected) return false;
+    if (el !== document.activeElement) el.focus({ preventScroll: true });
+    return document.activeElement === el;
+  }
+  // A control the page gives the focus to once a redraw has drawn it (after a save, its row
+  // reloads first): focus it at once when it exists, else wait. The user moving the focus gives up
+  // the wait.
+  function focusSoon(id) {
+    if (!id) return;
+    const was = document.activeElement;
+    if (was && was !== document.body) { awaited = null; return; }
+    if (!focusId(id)) awaited = id;
+  }
+  function cancelFocusWait() { awaited = null; }
+  function keepFocus() {
+    const was = document.activeElement;
+    const idle = !was || was === document.body;
+    if (!idle) awaited = null;
+    const target = idle ? awaited : (was && was.id ? was.id : null);
+    const from = was && typeof was.selectionStart === "number" ? was.selectionStart : null;
+    const to = was && typeof was.selectionEnd === "number" ? was.selectionEnd : null;
+    return () => {
+      if (!target) return;
+      if (!focusId(target)) {
+        if (idle) awaited = target;
+        return;
+      }
+      awaited = null;
+      const el = $(target);
+      if (el && from !== null && el.setSelectionRange) el.setSelectionRange(from, to);
+    };
+  }
   function draw(view) {
     S.dirty.delete(view);
     S.drawn.add(view);
+    const back = keepFocus();
+    const hadEditor = labelEditorOpen();
     RENDERERS[view]();
+    if (hadEditor) dropMissingEditor();
+    back();
   }
   // `views` changed: the one on screen is re-rendered now, the others when they are shown — a
   // live nudge on Overview no longer rebuilds thousands of hidden coin rows.

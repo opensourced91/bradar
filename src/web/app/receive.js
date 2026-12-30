@@ -147,6 +147,9 @@
   function closeReceiveLabel() {
     S.recv.editing = false;
     renderReceive();
+    if (shownView() === "receive" && !S.hide && !$("recv-lbl").hidden && !$("recv-lbl-add").hidden) {
+      $("recv-lbl-add").focus({ preventScroll: true });
+    }
     if (S.recv.pendingCheck || (livePhase() === "live" && !S.recv.checked && !S.recv.paid)) {
       S.recv.pendingCheck = false;
       recheckReceive(S.recv.checked);

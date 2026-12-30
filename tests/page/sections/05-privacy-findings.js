@@ -10,7 +10,7 @@
             "the real fixture's finding: the change, its amount, the reason");
       check(R.includes('<span class="pv-at">output #2</span>') && R.includes('<li class="pv-mark"><span class="pv-ref">#2</span>'),
             "the finding points at output #2, and that output is marked");
-      check(R.includes("<summary>Why? · What you can do</summary>") && R.includes("<b>What you can do:</b>"), "a collapsible Why? · What you can do");
+      check(/<details class="pv-why" id="detail-[^"]+"><summary id="detail-[^"]+-sum">Why\? · What you can do<\/summary>/.test(R) && R.includes("<b>What you can do:</b>"), "a collapsible Why? · What you can do");
     }
     const pvBase = JSON.parse(JSON.stringify(fx("detail_sent")));
     const pvAll = [
@@ -40,7 +40,7 @@
     ];
     const pvText = unesc(PV.replace(/<[^>]*>/g, ""));
     eq(SENTENCES.filter(t => !pvText.includes(t)), [], "every kind renders its sentence");
-    eq((PV.match(/<details class="pv-why">/g) || []).length, pvAll.length, "each finding has its Why? · What you can do");
+    eq((PV.match(/<details class="pv-why" id="detail-[^"]+"><summary id="detail-[^"]+-sum">/g) || []).length, pvAll.length, "each finding has its Why? · What you can do");
     eq([(PV.match(/pv-badge pv-exposed">Exposed</g) || []).length, (PV.match(/pv-badge pv-caution">Caution</g) || []).length,
         (PV.match(/pv-badge pv-note">Note</g) || []).length], [2, 5, 3], "levels map to their badge classes");
     const PV_CSS = (readFile(`${root}/src/web/app.css`).match(/\/\* Privacy findings[\s\S]*?li\.pv-mark[^\n]*\n/) || [""])[0];

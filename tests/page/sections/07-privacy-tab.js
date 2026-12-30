@@ -134,7 +134,7 @@
           advItems[0].includes('<p class="adv-title" id="adv-1" tabindex="-1">') && advItems[1].includes('id="adv-2"') &&
           advItems[0].includes('data-gref="A"') && unesc(advItems[1].replace(/<[^>]*>/g, "")).includes("Never spend your unlinked KYC coin with your unlinked non-KYC coin"),
           "never mix: group A with the loose non-KYC coin; the loose KYC coin with it");
-    check(advItems.every(a => a.includes("<summary>Why? · What you can do</summary>") && a.includes("<b>What you can do:</b>")),
+    check(advItems.every(a => /<details class="pv-why" id="detail-adv-why-\d+"><summary id="detail-adv-why-\d+-sum">Why\? · What you can do<\/summary>/.test(a) && a.includes("<b>What you can do:</b>")),
           "each piece of advice has its Why? · What you can do");
     check(advItems[0].includes('<button type="button" class="chip" data-coin-go="'), "a loose coin shows as a chip, a button to its row (the groups have their letters)");
     {

@@ -195,9 +195,11 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `app.css` — the dashboard's styles.
 - `app/parts.txt` — the order of the parts of `/app.js`:
   `head.js` (opens the IIFE: `api`, state), `format.js` (`amt`, masks, `foldMore` / `foldRuns` /
-  `toggleFold` — the long lists, D58; `sourceListHTML` — source names in a sentence, folded when
+  `toggleFold` — the long lists, D58; `detailsHTML` / `onDetailToggle` — open disclosures kept
+  across a redraw; `sourceListHTML` — source names in a sentence, folded when
   long; `msatText`; `satsAmt` — Lightning outside Activity), `router.js`
-  (`parseHash`, `route`, `showTab`, `activityHref`, `oneAtATime`), `overview.js` (`totalSplitHTML`,
+  (`parseHash`, `route`, `showTab`, `activityHref`, `oneAtATime`; `keepFocus` / `focusSoon` —
+  focus and caret across a redraw), `overview.js` (`totalSplitHTML`,
   `totalMovingHTML`, `chartTitle`, `chartText` — the total's parts and age, moving channel money,
   the chart's title and text), `activity.js` (`FINDINGS`, `ioListHTML`,
   `lnTxRowHTML`, `waitingRowHTML`, `setTxSource` — the feed's Lightning rows, D58), `coins.js` (`coinRows`, `coinDetailHTML`,

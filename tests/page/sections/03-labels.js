@@ -191,3 +191,221 @@
     const labelsText = ["set-data", "lbl-preview", "recv-lbl", "act-count"].map(id => $(id).textContent).join("\n");
     check(!/epic|roadmap|coming soon|\bD\d+\b/i.test(labelsText + INDEX2.replace(/<!--[\s\S]*?-->/g, "")), "no roadmap words in the label UI");
 
+
+    // ---- redraws keep drafts, focus returns to the opener, details stay open (Activity) ----
+    {
+      const drDetail = JSON.parse(JSON.stringify(fx("detail_sent")));
+      drDetail.labels = { tx: null, inputs: drDetail.inputs.map(() => null), outputs: drDetail.outputs.map(() => null) };
+      const drBootActivity = async () => {
+        BT = boot({ hash: "#activity" }); await settle();
+        BT.onState(liveState); await settle();
+        routes.unshift([`/api/transactions/${drDetail.txid}`, [200, drDetail]]);
+        const r = tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-tx"] === drDetail.txid)[0];
+        $("tx-list").click(targetFor(r)); await settle();
+        const drRegion = $(`txd-${drDetail.txid}`);
+        const edit = tagsIn(drRegion.innerHTML, (n, a) => n === "button" && a["data-label-act"] === "edit" && a["data-kind"] === "tx")[0];
+        $("tx-list").click(targetFor(edit)); await settle();
+        return edit.attrs.id;
+      };
+      let drOpener = await drBootActivity();
+      check(!!drOpener, "a label opener has a stable id");
+      const drInput = $("lbl-edit-input");
+      drInput.value = "Half typed";
+      $("tx-list").dispatch("input", { target: drInput });
+      drInput.selectionStart = 5; drInput.selectionEnd = 5;
+      drInput.focus();
+      sources[0].emit("lightning"); await settle();
+      check($("lbl-edit-input").value === "Half typed" && document.activeElement === drInput &&
+            drInput.selectionStart === 5 && drInput.selectionEnd === 5 && drInput.isConnected,
+            "a Lightning change keeps the half-typed Activity label, its caret and the focus");
+      // A block and a pending change redraw Activity while the editor is open too.
+      sources[0].emit("state", { ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 });
+      await settle(); await settle();
+      check($("lbl-edit-input").value === "Half typed" && document.activeElement === drInput &&
+            drInput.selectionStart === 5 && drInput.selectionEnd === 5 && drInput.isConnected,
+            "a block keeps the half-typed Activity label, its caret and the focus");
+      sources[0].emit("state", { ...liveState, version: liveState.version + 2, pending_version: liveState.pending_version + 1,
+        pending: [...liveState.pending, { wallet: "3r0wrtd9", sats: -1 }] });
+      await settle(); await settle();
+      check($("lbl-edit-input").value === "Half typed" && document.activeElement === drInput &&
+            drInput.selectionStart === 5 && drInput.selectionEnd === 5 && drInput.isConnected,
+            "a pending change keeps the half-typed Activity label, its caret and the focus");
+      // A redraw keeps the Source field and its error line too.
+      $("lbl-edit-input").value = "Half #kyc";
+      $("tx-list").dispatch("input", { target: $("lbl-edit-input") });
+      $("lbl-edit-source").value = "bad!";
+      $("tx-list").dispatch("input", { target: $("lbl-edit-source") });
+      $("lbl-edit-source").selectionStart = 4; $("lbl-edit-source").selectionEnd = 4;
+      $("lbl-edit-source").focus();
+      sources[0].emit("lightning"); await settle();
+      check($("lbl-edit-input").value === "Half #kyc" && $("lbl-edit-source").value === "bad!" &&
+            !$("lbl-edit-source-error").hidden && $("lbl-edit-source-error").textContent.includes("1 to 32") &&
+            document.activeElement === $("lbl-edit-source") && $("lbl-edit-source").selectionStart === 4,
+            "a redraw keeps the Source draft, its error line and the caret");
+      // A refused save's error line survives a redraw with the typed text.
+      $("lbl-edit-input").value = "Keep error";
+      $("tx-list").dispatch("input", { target: $("lbl-edit-input") });
+      routes.unshift(["/api/labels", [500, "database is locked"]]);
+      $("tx-list").click(targetFor(tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "save")[0]));
+      await settle();
+      sources[0].emit("lightning"); await settle();
+      check($("lbl-edit-input").value === "Keep error" && $("lbl-edit-error").textContent.includes("database is locked") &&
+            !$("lbl-edit-error").hidden,
+            "a redraw keeps the editor's refused-save line and its text");
+      // Escape closes the editor and gives the focus back to the button that opened it.
+      $("tx-list").dispatch("keydown", { key: "Escape" });
+      await settle();
+      drOpener = tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "edit" && a["data-kind"] === "tx")[0].attrs.id;
+      check(!$("tx-list").innerHTML.includes('id="lbl-edit-input"') && document.activeElement === $(drOpener) &&
+            document.activeElement.isConnected,
+            "Escape closes the editor and returns the focus to its opener");
+      // Cancel too.
+      $("tx-list").click(targetFor(tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "edit" && a["data-kind"] === "tx")[0]));
+      await settle();
+      $("lbl-edit-input").value = "Discard me"; $("tx-list").dispatch("input", { target: $("lbl-edit-input") });
+      $("tx-list").click(targetFor(tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "cancel")[0]));
+      await settle();
+      check(document.activeElement === $(drOpener) && document.activeElement.isConnected,
+            "Cancel returns the focus to the label opener, not to the list");
+      // Save: the row reloads first; the focus waits for the opener and lands on it.
+      await drBootActivity();
+      routes.unshift(["/api/labels", (url, opts) => [200, { label: JSON.parse(opts.body).label || null }]]);
+      $("lbl-edit-input").value = "Saved label"; $("tx-list").dispatch("input", { target: $("lbl-edit-input") });
+      $("tx-list").click(targetFor(tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "save")[0]));
+      await settle(); await settle();
+      const drSavedBtn = tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "edit" && a["data-kind"] === "tx")[0];
+      check(!!drSavedBtn && document.activeElement === $(drSavedBtn.attrs.id) && document.activeElement.isConnected,
+            "after Save the focus is on the button that opened the editor");
+      // A row that disappears while edited drops the editor without moving the focus elsewhere.
+      await drBootActivity();
+      const drEmpty = JSON.parse(JSON.stringify(fx("tx_all")));
+      drEmpty.items = drEmpty.items.filter(t => t.txid !== drDetail.txid);
+      routes.unshift([/^\/api\/transactions(\?|$)/, [200, drEmpty]]);
+      $("act-type").value = "sent"; $("act-type").dispatch("change");
+      await settle(); await settle();
+      check(BT.S.edit === null && !$("lbl-edit-input").isConnected && document.activeElement === document.body,
+            "a row gone while edited drops its editor and leaves the focus nowhere else");
+      $("act-type").value = "";
+      // An opened Activity detail stays open across a redraw, with the focus on its summary.
+      await drBootActivity();
+      $("tx-list").dispatch("keydown", { key: "Escape" }); await settle();
+      const drDet = tagsIn($("tx-list").innerHTML, (n, a) => n === "details" && (a.class || "").includes("pv-why"))[0];
+      check(!!drDet && !!drDet.attrs.id, "Activity privacy details have a stable id");
+      const drDetIds = tagsIn($("tx-list").innerHTML, n => n === "details").map(x => x.attrs.id);
+      check(drDetIds.every(Boolean) && new Set(drDetIds).size === drDetIds.length,
+            "Activity's details all have distinct ids");
+      if (drDet && drDet.attrs.id) {
+        drDet.open = true;
+        $("tx-list").dispatch("toggle", { target: drDet });
+        const drSumId = drDet.attrs.id + "-sum";
+        const drSum = tagsIn($("tx-list").innerHTML, (n, a) => n === "summary" && a.id === drSumId)[0];
+        check(!!drSum, "the detail's summary has a stable id for the focus");
+        $(drSumId).focus();
+        $("unit-sats").click(); await settle();
+        const drDet2 = tagsIn($("tx-list").innerHTML, (n, a) => n === "details" && a.id === drDet.attrs.id)[0];
+        check(!!drDet2 && "open" in drDet2.attrs && document.activeElement === $(drSumId) && document.activeElement.isConnected,
+              "an opened Activity detail stays open across a redraw and keeps the focus on its summary");
+        $("unit-btc").click(); await settle();
+      }
+      // The selected transaction's detail keeps an opened Why? across a reread too.
+      BT = boot({ hash: `#activity?tx=${drDetail.txid}` }); await settle();
+      BT.onState(liveState); await settle(); await settle();
+      const drFDet = tagsIn($("tx-focus").innerHTML, (n, a) => n === "details" && (a.class || "").includes("pv-why"))[0];
+      check(!!drFDet && !!drFDet.attrs.id, "the selected transaction's details have stable ids");
+      if (drFDet && drFDet.attrs.id) {
+        drFDet.open = true;
+        $("tx-focus").dispatch("toggle", { target: drFDet });
+        const drFSumId = drFDet.attrs.id + "-sum";
+        $(drFSumId).focus();
+        sources[0].emit("state", { ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 });
+        await settle(); await settle();
+        const drFAgain = tagsIn($("tx-focus").innerHTML, (n, a) => n === "details" && a.id === drFDet.attrs.id)[0];
+        check(!!drFAgain && "open" in drFAgain.attrs && document.activeElement === $(drFSumId) && document.activeElement.isConnected,
+              "an opened selected-transaction detail stays open across a reread and keeps the focus on its summary");
+      }
+      // The next redraw with a user-chosen focus gives up a waited-for opener.
+      // The same transaction shown in the list and in the selected panel gets distinct ids,
+      // and Cancel returns the focus to the button that was clicked.
+      BT = boot({ hash: `#activity?tx=${drDetail.txid}` }); await settle();
+      BT.onState(liveState); await settle(); await settle();
+      const drRowBtn = tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-tx"] === drDetail.txid)[0];
+      $("tx-list").click(targetFor(drRowBtn)); await settle();
+      const drIds = tagsIn($("tx-focus").innerHTML + $("tx-list").innerHTML,
+        (n, a) => n === "button" && a["data-label-act"] === "edit").map(x => x.attrs.id);
+      check(drIds.length >= 2 && drIds.every(Boolean) && new Set(drIds).size === drIds.length,
+            "label buttons for one transaction in the list and the selected panel have distinct ids");
+      const drRowEdit = tagsIn($("tx-list").innerHTML,
+        (n, a) => n === "button" && a["data-label-act"] === "edit" && a["data-kind"] === "tx")[0];
+      $("tx-list").click(targetFor(drRowEdit)); await settle();
+      $("tx-list").click(targetFor(tagsIn($("tx-list").innerHTML,
+        (n, a) => n === "button" && a["data-label-act"] === "cancel")[0]));
+      await settle();
+      check(document.activeElement === $(drRowEdit.attrs.id) && document.activeElement.isConnected,
+            "Cancel returns the focus to the button that was clicked");
+      await drBootActivity();
+      $("lbl-edit-input").value = "Later"; $("tx-list").dispatch("input", { target: $("lbl-edit-input") });
+      routes.unshift(["/api/labels", [200, { label: "Later" }]]);
+      // Hold the list reload so the opener is absent when the editor closes.
+      const drHeld = [];
+      routes.unshift([/^\/api\/transactions(\?|$)/, () => new Promise(ok => drHeld.push(ok))]);
+      $("tx-list").click(targetFor(tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "save")[0]));
+      await settle();
+      $("act-q").focus(); // the user moves the focus meanwhile
+      if (drHeld.length) { drHeld[drHeld.length - 1]([200, fx("tx_all")]); await settle(); await settle(); }
+      check(document.activeElement === $("act-q"), "a waited-for opener does not steal the focus the user moved");
+
+      // Receive Cancel returns focus to Add label.
+      BT = boot({ hash: "#receive" }); await settle(); await settle();
+      $("recv-lbl-add").click(); await settle();
+      $("recv-lbl-input").value = "x";
+      $("recv-lbl-cancel").click(); await settle();
+      check(document.activeElement === $("recv-lbl-add") && $("recv-lbl-edit").hidden,
+            "Receive label Cancel returns focus to Add label");
+      // Closing the selected transaction moves focus to the Activity heading.
+      BT = boot({ hash: `#activity?tx=${fx("detail_pending").txid}` }); await settle();
+      BT.onState(liveState); await settle();
+      const drClose = tagsIn($("tx-focus").innerHTML, (n, a) => n === "button" && a["data-act"] === "close-focus")[0];
+      $("tx-focus").click(targetFor(drClose)); await settle();
+      check(document.activeElement === $("h-activity"), "closing the selected transaction focuses the Activity heading");
+
+      // Escape closes the remove-wallet and rescan questions; Done, Cancel and Escape
+      // return the focus to their opener.
+      BT = boot({ hash: "#settings" }); await settle();
+      const drEdit1 = tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-edit" && a["data-i"] === "1")[0];
+      $("w-list").click(targetFor(drEdit1)); await settle();
+      $("w-list").click(targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-remove-ask")[0]));
+      await settle();
+      $("w-list").dispatch("keydown", { key: "Escape" }); await settle();
+      check(!$("w-list").innerHTML.includes("Remove <bdi>") && document.activeElement === $("w-rm-ask-1"),
+            "Escape cancels the remove-wallet question and returns focus to Remove wallet…");
+      if (tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-remove-ask").length) {
+        $("w-list").click(targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-remove-ask")[0]));
+        await settle();
+      }
+      if (tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-remove-no").length) {
+        $("w-list").click(targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-remove-no")[0]));
+        await settle();
+      }
+      check(document.activeElement === $("w-rm-ask-1"), "Cancel on Remove returns focus to Remove wallet…");
+      $("w-list").click(targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-done")[0]));
+      await settle();
+      check(document.activeElement === $("w-edit-1"), "Done on a wallet returns focus to its Edit button");
+      $("sub-data").click(); await settle();
+      $("rescan-ask").click(); await settle();
+      $("rescan-confirm").dispatch("keydown", { key: "Escape" }); await settle();
+      check($("rescan-confirm").hidden && document.activeElement === $("rescan-ask"),
+            "Escape cancels the rescan question and returns focus to Rescan from scratch…");
+      $("rescan-ask").click(); await settle();
+      $("rescan-no").click(); await settle();
+      check($("rescan-confirm").hidden && document.activeElement === $("rescan-ask"),
+            "Cancel on Rescan returns focus to Rescan from scratch…");
+
+      // Import cancel returns focus to Choose file.
+      BT.S.labels.preview = { token: "t".repeat(64), history_complete: true, new: 1, replace: 0, details: 0, unchanged: 0,
+        ignored: 0, shortened: 0, replacements: [], more_replacements: 0 };
+      routes.unshift(["/api/labels/import/cancel", [204, ""]]);
+      BT.renderLabelsSection();
+      $("lbl-preview").click(targetFor(tagsIn($("lbl-preview").innerHTML, (n, a) => n === "button" && a["data-import"] === "no")[0]));
+      await settle();
+      check(document.activeElement === $("lbl-choose") && $("lbl-preview").hidden, "import Cancel returns focus to Choose file");
+    }

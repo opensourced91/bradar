@@ -38,7 +38,7 @@
     const u1 = portfolio.utxos.find(u => refOfC(u) === exposedRef);
     check(CP.includes(`<dt>Address</dt><dd><code class="cd-addr">${u1.address}</code></dd>`) && CP.includes(`<dt>Path</dt><dd><code>${u1.chain}/${u1.index}</code>`) &&
           CP.includes("<dt>Origin</dt><dd><b>non-KYC</b>") && CP.includes("<dt>Received</dt>") && CP.includes(">Group A · linked with 1 other coin<") &&
-          CP.includes("<summary>Why? · What you can do</summary>") && !CP.includes("pv-at"),
+          /<details class="pv-why" id="detail-[^"]+"><summary id="detail-[^"]+-sum">Why\? · What you can do<\/summary>/.test(CP) && !CP.includes("pv-at"),
           "opened: the whole address, the path, origin, received, its group, the notes with Why? — and no input/output places");
     check(CP.includes('data-label-act="edit" data-kind="output"') && CP.includes(`>View transaction</a>`) && CP.includes(`>Show history</a>`),
           "…and Add label (a button) · View transaction · Show history");
@@ -71,7 +71,8 @@
     const uOfIdx = i => portfolio.utxos.find(u => refOfC(u) === refOfC(pvFx.coins[i]));
     const trDetail = BT.coinDetailHTML(uOfIdx(keyIdx("taproot")), pvFx.coins[keyIdx("taproot")]);
     check(unesc(trDetail.replace(/<[^>]*>/g, "")).includes("Public key: visible on the blockchain — a Taproot output carries its output key itself.") &&
-          trDetail.includes('<details class="pv-why key-why"><summary>Why?</summary>') && trDetail.includes("tweaked public key"),
+          /<details class="pv-why key-why" id="detail-key-why-[0-9a-f]+-[0-9]+"><summary id="detail-key-why-[0-9a-f]+-[0-9]+-sum">Why\?<\/summary>/.test(trDetail) &&
+          trDetail.includes("tweaked public key"),
           "coin detail: a Taproot coin's key is visible, with its explanation behind Why?");
     const spentDetail = BT.coinDetailHTML(uOfIdx(keyIdx("spent_from")), pvFx.coins[keyIdx("spent_from")]);
     check(unesc(spentDetail.replace(/<[^>]*>/g, "")).includes("Public key: visible on the blockchain — a spend from this address has already shown it.") &&
@@ -693,4 +694,117 @@
       CD = $("coins-table").innerHTML;
       check(CD.includes("<b>&lt;img src=x onerror=alert(1)&gt;</b> — paid you this coin") && !CD.includes("<img"),
             "a source name with HTML characters is escaped in the opened coin's Linked to line");
+    }
+
+    // ---- redraws in Coins/Privacy/Lightning: drafts, focus and open details ----
+    {
+      const drOpenCoinEditor = async (p = portfolio) => {
+        BT = boot({ hash: "#coins", p }); await settle();
+        $("coins-table").click(targetFor(tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && "data-coin-open" in a)[0]));
+        await settle();
+        const edit = tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "edit")[0];
+        $("coins-table").click(targetFor(edit)); await settle();
+        return edit;
+      };
+      const drEdit = await drOpenCoinEditor();
+      const drCoinRef = drEdit.dataset.ref;
+      const drCoinsBtn = drEdit.attrs.id;
+      check(!!drCoinsBtn && drCoinsBtn.includes(drCoinRef) && !drCoinsBtn.includes("lbl-btn-output"),
+            "Coins' label button has its own id, apart from Activity's");
+      $("lbl-edit-input").value = "Half coin";
+      $("coins-table").dispatch("input", { target: $("lbl-edit-input") });
+      $("lbl-edit-input").selectionStart = 4; $("lbl-edit-input").selectionEnd = 4;
+      $("lbl-edit-input").focus();
+      // A block change redraws Coins (store change -> portfolio -> privacy -> draw).
+      sources[0].emit("state", { ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 });
+      await settle(); await settle();
+      check($("lbl-edit-input").value === "Half coin" && document.activeElement === $("lbl-edit-input") &&
+            $("lbl-edit-input").selectionStart === 4 && $("lbl-edit-input").selectionEnd === 4 && $("lbl-edit-input").isConnected,
+            "a block keeps the half-typed coin label, its caret and focus");
+      // A pending change redraws it too.
+      sources[0].emit("state", { ...liveState, version: liveState.version + 2, pending_version: liveState.pending_version + 1,
+        pending: [...liveState.pending, { wallet: "3r0wrtd9", sats: -1 }] });
+      await settle(); await settle();
+      check($("lbl-edit-input").value === "Half coin" && document.activeElement === $("lbl-edit-input") &&
+            $("lbl-edit-input").selectionStart === 4 && $("lbl-edit-input").isConnected,
+            "a pending change keeps the half-typed coin label, its caret and focus");
+      // Cancel returns the focus to its opener.
+      $("coins-table").click(targetFor(tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "cancel")[0]));
+      await settle();
+      check(document.activeElement === $(drCoinsBtn) && document.activeElement.isConnected,
+            "Coins Cancel returns focus to the button that opened the editor");
+      // Save too.
+      await drOpenCoinEditor();
+      routes.unshift(["/api/labels", (url, opts) => [200, { label: JSON.parse(opts.body).label || null }]]);
+      $("lbl-edit-input").value = "Saved coin"; $("coins-table").dispatch("input", { target: $("lbl-edit-input") });
+      $("coins-table").click(targetFor(tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "save")[0]));
+      await settle(); await settle();
+      check(document.activeElement === $(drCoinsBtn) && document.activeElement.isConnected,
+            "Coins Save returns focus to the button that opened the editor");
+      // A coin that disappears while edited drops the editor, without moving the focus elsewhere.
+      await drOpenCoinEditor();
+      $("lbl-edit-input").value = "Gone soon"; $("coins-table").dispatch("input", { target: $("lbl-edit-input") });
+      const drGone = JSON.parse(JSON.stringify(portfolio));
+      drGone.utxos = drGone.utxos.filter(u => `${u.txid}:${u.vout}` !== drCoinRef);
+      routes.unshift(["/api/portfolio/stored", [200, drGone]]);
+      sources[0].emit("state", { ...liveState, version: liveState.version + 3, store_version: liveState.store_version + 1 });
+      await settle(); await settle();
+      check(BT.S.edit === null && !$("lbl-edit-input").isConnected && document.activeElement === document.body,
+            "a coin gone while edited drops its editor and leaves the focus nowhere else");
+      // Open details stay open across redraws in Coins, Privacy and Lightning, with the focus
+      // on their summary.
+      BT = boot({ hash: "#coins" }); await settle();
+      $("coins-table").click(targetFor(tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && "data-coin-open" in a)[0]));
+      await settle();
+      const drCDet = tagsIn($("coins-table").innerHTML, (n, a) => n === "details" && (a.class || "").includes("pv-why"))[0];
+      check(!!drCDet && !!drCDet.attrs.id, "Coins' details have stable ids");
+      const drCDetIds = tagsIn($("coins-table").innerHTML, n => n === "details").map(x => x.attrs.id);
+      check(drCDetIds.every(Boolean) && new Set(drCDetIds).size === drCDetIds.length,
+            "Coins' details all have distinct ids");
+      if (drCDet && drCDet.attrs.id) {
+        drCDet.open = true;
+        $("coins-table").dispatch("toggle", { target: drCDet });
+        const sumId = drCDet.attrs.id + "-sum";
+        $(sumId).focus();
+        $("unit-sats").click(); await settle();
+        const again = tagsIn($("coins-table").innerHTML, (n, a) => n === "details" && a.id === drCDet.attrs.id)[0];
+        check(!!again && "open" in again.attrs && document.activeElement === $(sumId) && document.activeElement.isConnected,
+              "an opened Coins detail stays open across a redraw and keeps the focus on its summary");
+        $("unit-btc").click(); await settle();
+      }
+      BT = boot({ hash: "#overview" }); await settle();
+      G.location.hash = "#privacy"; fire("hashchange"); await settle();
+      const drPDet = tagsIn($("privacy-body").innerHTML, (n, a) => n === "details" && (a.class || "").includes("pv-why"))[0];
+      check(!!drPDet && !!drPDet.attrs.id, "Privacy's details have stable ids");
+      const drPDetIds = tagsIn($("privacy-body").innerHTML, n => n === "details").map(x => x.attrs.id);
+      check(drPDetIds.every(Boolean) && new Set(drPDetIds).size === drPDetIds.length,
+            "Privacy's details all have distinct ids");
+      if (drPDet && drPDet.attrs.id) {
+        drPDet.open = true;
+        $("privacy-body").dispatch("toggle", { target: drPDet });
+        const sumId = drPDet.attrs.id + "-sum";
+        $(sumId).focus();
+        sources[0].emit("state", { ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 });
+        await settle(); await settle();
+        const again = tagsIn($("privacy-body").innerHTML, (n, a) => n === "details" && a.id === drPDet.attrs.id)[0];
+        check(!!again && "open" in again.attrs && document.activeElement === $(sumId) && document.activeElement.isConnected,
+              "an opened Privacy detail stays open across a redraw and keeps the focus on its summary");
+      }
+      BT = boot({ hash: "#overview", ln: fx("lightning") }); await settle();
+      G.location.hash = "#lightning"; fire("hashchange"); await settle();
+      const drLDet = tagsIn($("ln-body").innerHTML, (n, a) => n === "details")[0];
+      check(!!drLDet && !!drLDet.attrs.id, "Lightning's details have stable ids");
+      const drLDetIds = tagsIn($("ln-body").innerHTML, n => n === "details").map(x => x.attrs.id);
+      check(drLDetIds.every(Boolean) && new Set(drLDetIds).size === drLDetIds.length,
+            "Lightning's details all have distinct ids");
+      if (drLDet && drLDet.attrs.id) {
+        drLDet.open = true;
+        $("ln-body").dispatch("toggle", { target: drLDet });
+        const sumId = drLDet.attrs.id + "-sum";
+        $(sumId).focus();
+        sources[0].emit("lightning"); await settle();
+        const again = tagsIn($("ln-body").innerHTML, (n, a) => n === "details" && a.id === drLDet.attrs.id)[0];
+        check(!!again && "open" in again.attrs && document.activeElement === $(sumId) && document.activeElement.isConnected,
+              "the opened Closed channels detail stays open across a redraw and keeps the focus on its summary");
+      }
     }

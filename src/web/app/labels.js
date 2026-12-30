@@ -1,8 +1,13 @@
   // ---------- label editing (Activity details, Coins, Receive) ----------
   // POST one label; the stored text (null = removed), or undefined on failure (shown in
   // `errorId`). Toasts "Label saved" / "Label removed" and refreshes what shows labels.
+  // The editor's error line is also kept in S.edit, so a redraw shows it again.
   async function postLabel(kind, ref, text, errorId) {
-    showError(errorId, "");
+    const say = msg => {
+      showError(errorId, msg);
+      if (errorId === "lbl-edit-error" && S.edit) S.edit.error = msg || "";
+    };
+    say("");
     try {
       const r = await api("/api/labels", {
         method: "POST",
@@ -10,15 +15,15 @@
         body: JSON.stringify({ type: kind, ref, label: text }),
       });
       if (r.status === 401) { goHome(); return undefined; }
-      if (r.status === 404) { showError(errorId, "This isn't one of your transactions, coins or addresses."); return undefined; }
-      if (!r.ok) { showError(errorId, (await failure(r)).message); return undefined; }
+      if (r.status === 404) { say("This isn't one of your transactions, coins or addresses."); return undefined; }
+      if (!r.ok) { say((await failure(r)).message); return undefined; }
       const j = await r.json();
       toast(j.label ? "Label saved" : "Label removed");
       S.labels.counts = null;
       afterLabelsChanged();
       return j.label ?? null;
     } catch (e) {
-      showError(errorId, `Couldn't reach the app: ${e.message}`);
+      say(`Couldn't reach the app: ${e.message}`);
       return undefined;
     }
   }
@@ -44,6 +49,35 @@
     await loadPortfolio();
   }
   function rerenderLabels() { refresh("activity", "coins"); }
+  // Keep what is typed in the open label editor (its label, Source field and error lines) in
+  // S.edit, so a redraw draws it again. The input and change handlers call this after updating
+  // the fields; a draw must not read the old mark-up when another editor is being opened.
+  function keepLabelDraft() {
+    if (!S.edit) return;
+    const input = $("lbl-edit-input");
+    if (input && input.isConnected) S.edit.draft = input.value;
+    const source = $("lbl-edit-source");
+    if (source && source.isConnected) S.edit.source = source.value;
+    const err = $("lbl-edit-error");
+    if (err && err.isConnected) S.edit.error = err.textContent;
+    const sourceErr = $("lbl-edit-source-error");
+    if (sourceErr && sourceErr.isConnected) S.edit.sourceError = sourceErr.textContent;
+  }
+  // Is the open label editor on the page? A redraw that removes its row drops the editor state
+  // instead of bringing it back on a later render.
+  function labelEditorOpen() {
+    if (!S.edit) return false;
+    const input = $("lbl-edit-input");
+    return !!(input && input.isConnected);
+  }
+  function dropMissingEditor() { if (S.edit && !labelEditorOpen()) S.edit = null; }
+  // Close the open label editor; the focus goes back to the button that opened it.
+  function closeLabelEditor() {
+    const opener = S.edit && S.edit.opener;
+    S.edit = null;
+    rerenderLabels();
+    if (opener) focusSoon(opener);
+  }
   // The KYC source names already used in your labels or as wallet defaults
   // (/api/labels/sources), for the Source fields' suggestions: asked once per change, when
   // KYC is shown; a failure leaves the fields working without suggestions and asks again at
@@ -85,7 +119,7 @@
   // Escape drops it).
   function setOriginKyc(txid) {
     if (S.hide || !TXID.test(String(txid))) return;
-    S.edit = { kind: "tx", ref: txid, preset: "kyc" };
+    S.edit = { kind: "tx", ref: txid, scope: "focus", opener: labelBtnId("tx", txid, "focus"), preset: "kyc" };
     loadLabelSources(true);
     const target = `#activity?tx=${txid}`;
     if (location.hash === target) { showTab("activity", false); showTxFocus(txid); } else location.hash = target;
@@ -93,22 +127,23 @@
   async function labelAction(btn) {
     const act = btn.dataset.labelAct;
     if (act === "edit") {
-      S.edit = { kind: btn.dataset.kind, ref: btn.dataset.ref };
+      S.edit = { kind: btn.dataset.kind, ref: btn.dataset.ref, scope: btn.dataset.scope || "", opener: btn.id || "" };
       rerenderLabels();
       $("lbl-edit-origin").value = originOf($("lbl-edit-input").value);
       syncSource($("lbl-edit-input").value, "lbl-edit", true);
       $("lbl-edit-input").focus();
     } else if (act === "cancel") {
-      S.edit = null;
-      rerenderLabels();
+      closeLabelEditor();
     } else if (act === "save" || act === "remove") {
       if (act === "save" && !commitSourceField("lbl-edit")) {
+        keepLabelDraft();
         $("lbl-edit-source")?.focus();
         return;
       }
+      keepLabelDraft();
       const text = act === "save" ? $("lbl-edit-input").value : "";
       const saved = await postLabel(btn.dataset.kind, btn.dataset.ref, text, "lbl-edit-error");
-      if (saved !== undefined) { S.edit = null; rerenderLabels(); }
+      if (saved !== undefined) closeLabelEditor();
     }
   }
   function onLabelInput(e) {
@@ -122,6 +157,7 @@
     } else if (t.id === "lbl-edit-source") {
       checkSourceInput(t, "lbl-edit");
     }
+    keepLabelDraft();
   }
   // The Origin selector rewrites the tag in the label field (`input`), or says why it can't.
   function applyOrigin(select, input, count, errorId) {
@@ -146,6 +182,7 @@
     } else if (t.id === "lbl-edit-source") {
       applySourceField(t, "lbl-edit");
     }
+    keepLabelDraft();
   }
   // Type-to-search, debounced: one request once typing pauses.
   function debounce(f, ms) {
@@ -337,6 +374,7 @@
       if (r.status === 200) {
         const j = await r.json();
         resetImport();
+        $("lbl-choose").focus({ preventScroll: true });
         toast(importedText(j));
         loadLabelCounts();
         afterLabelsChanged();
@@ -359,5 +397,6 @@
       }).catch(() => { /* it expires anyway */ });
     }
     resetImport();
+    $("lbl-choose").focus({ preventScroll: true });
   }
 

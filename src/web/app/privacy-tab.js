@@ -596,7 +596,7 @@
     // Its change habit is said in What you can do (with this count); other findings stay here.
     const said = refs.length > 0;
     const notes = wnotes.filter(n => !(said && n?.kind === "change_position"))
-      .map(n => findingHTML({ ...n, outputs: [], inputs: [] }, {}, false)).filter(Boolean);
+      .map((n, i) => findingHTML({ ...n, outputs: [], inputs: [] }, {}, false, "", `fp-${w.wallet}-${i}`)).filter(Boolean);
     const missing = Number(w.missing) || 0;
     const span = fpSpanText(w);
     return `<section class="gcard fpcard" aria-label="${esc(walletName(w.wallet))}">
@@ -634,7 +634,8 @@
     return `<li class="pv-item adv"><div class="pv-line">${num}${badgeHTML(a.level)}<div class="adv-body">` +
       `<p class="adv-title"${n ? ` id="adv-${n}" tabindex="-1"` : ""}>${k.title(a, groups, n)}</p><p class="adv-d">${k.text(a, groups, all, n)}</p>${detail}` +
       `${chips.length ? `<span class="chips">${chips.join("")}</span>` : ""}</div></div>` +
-      `<details class="pv-why"><summary>Why? · What you can do</summary><p>${esc(k.why)}</p><p><b>What you can do:</b> ${esc(k.todo)}</p></details></li>`;
+      detailsHTML(`adv-why-${n || a.kind}`, "pv-why", "Why? · What you can do",
+        `<p>${esc(k.why)}</p><p><b>What you can do:</b> ${esc(k.todo)}</p>`) + `</li>`;
   }
   const ADVICE_SHOWN = 5;
   function adviceHTML(advice, groups, all) {
@@ -818,12 +819,13 @@
       coins: a => a.coins || [],
     },
   };
-  function lnFindingHTML(f) {
+  function lnFindingHTML(f, i = 0) {
     if (!f || !hasOwn(LN_FINDINGS, f.kind) || !hasOwn(LEVEL_NAMES, f.level)) return "";
     const k = LN_FINDINGS[f.kind];
     return `<li class="pv-item"><div class="pv-line">${badgeHTML(f.level)}<span class="pv-text">${k.text(f)}</span></div>` +
       `<p class="ln-sees">What an observer sees: ${esc(k.sees)}</p>` +
-      `<details class="pv-why"><summary>Why? · What you can do</summary><p>${esc(k.why)}</p><p><b>What you can do:</b> ${esc(k.todo)}</p></details></li>`;
+      detailsHTML(`ln-why-${f.kind}-${i}`, "pv-why", "Why? · What you can do",
+        `<p>${esc(k.why)}</p><p><b>What you can do:</b> ${esc(k.todo)}</p>`) + `</li>`;
   }
   function lnAdviceHTML(a, all) {
     if (!a || !hasOwn(LN_ADVICE, a.kind) || !hasOwn(LEVEL_NAMES, a.level)) return "";
@@ -881,7 +883,7 @@
   }
   function lnPrivacyHTML(L, all) {
     if (!L || typeof L !== "object") return "";
-    const findings = asList(L.findings).map(lnFindingHTML).filter(Boolean);
+    const findings = asList(L.findings).map((f, i) => lnFindingHTML(f, i)).filter(Boolean);
     const advice = asList(L.advice).map(a => lnAdviceHTML(a, all)).filter(Boolean);
     const facts = lnFactsText(L).map(t => `<p class="stat-line">${esc(t)}</p>`).join("");
     const notChecked = lnUnavailableHTML(L);

@@ -186,14 +186,17 @@
   const sourceOptionsHTML = names =>
     (names || []).map(n => `<option value="${esc(String(n))}"></option>`).join("");
   // The Source field markup, shared by the inline editor (Receive's markup is static HTML).
-  function sourceFieldHTML(prefix, text) {
+  // `draft` (the open editor's state) supplies an unsaved typed value and its error line.
+  function sourceFieldHTML(prefix, text, draft = null) {
     const st = sourceFieldState(text);
+    const value = draft && known(draft.source) ? draft.source : st.value;
+    const error = draft && draft.sourceError ? draft.sourceError : "";
     return `<div class="field field-source" id="${prefix}-source-field"${st.visible ? "" : " hidden"}>
         <label for="${prefix}-source">Source</label>
-        <input type="text" id="${prefix}-source" list="${prefix}-source-list" autocomplete="off" placeholder="e.g. exchange-a"${st.readonly ? " readonly" : ""} value="${esc(st.value)}" aria-describedby="${prefix}-source-hint">
+        <input type="text" id="${prefix}-source" list="${prefix}-source-list" autocomplete="off" placeholder="e.g. exchange-a"${st.readonly ? " readonly" : ""} value="${esc(value)}" aria-describedby="${prefix}-source-hint">
         <datalist id="${prefix}-source-list">${sourceOptionsHTML(S.labelSources.names)}</datalist>
         <span class="source-hint" id="${prefix}-source-hint">${esc(st.hint)}</span>
-        <span class="error" id="${prefix}-source-error" role="alert"></span>
+        <span class="error" id="${prefix}-source-error" role="alert"${error ? "" : " hidden"}>${esc(error)}</span>
       </div>`;
   }
   // The Source field's draft (pure): the label it would become, or the message that refuses it.
@@ -292,8 +295,12 @@
   // tag, shown in the field — and nothing is saved until Save (the "Set origin: KYC" action).
   function editorHTML(kind, ref, current, what) {
     const own = cleanLabel(current);
-    const preset = S.edit && S.edit.kind === kind && S.edit.ref === ref ? S.edit.preset : "";
-    const v = preset && charCount(withOrigin(own, preset)) <= MAX_LABEL ? withOrigin(own, preset) : own;
+    const mine = S.edit && S.edit.kind === kind && S.edit.ref === ref ? S.edit : null;
+    const preset = mine ? mine.preset || "" : "";
+    const initial = preset && charCount(withOrigin(own, preset)) <= MAX_LABEL ? withOrigin(own, preset) : own;
+    // The open editor's draft (typed text, Source field, errors) is kept in S.edit across redraws.
+    const v = mine && known(mine.draft) ? mine.draft : initial;
+    const error = mine ? mine.error || "" : "";
     const effective = kind === "output" ? effectiveOriginText(S.privacy.coins?.get(ref)) : "";
     const data = `data-kind="${esc(kind)}" data-ref="${esc(ref)}"`;
     return `<div class="label-edit">
@@ -303,17 +310,22 @@
           <select id="lbl-edit-origin" aria-describedby="lbl-edit-origin-hint${effective ? " lbl-edit-effective" : ""}">${originOptions(originOf(v))}</select>
           <span class="sr" id="lbl-edit-origin-hint">Adds the tag #kyc or #nokyc to the label</span>
           ${effective ? `<span class="effective" id="lbl-edit-effective">${effective}</span>` : ""}</div>
-        ${sourceFieldHTML("lbl-edit", v)}
+        ${sourceFieldHTML("lbl-edit", v, mine)}
         <span class="count" id="lbl-edit-count">${charCount(v)} / ${MAX_LABEL}</span>
-        <button type="button" class="btn-primary" data-label-act="save" ${data}>Save label</button>
-        <button type="button" data-label-act="cancel">Cancel</button>
-        ${own ? `<button type="button" class="btn-link" data-label-act="remove" ${data}>Remove label</button>` : ""}
-        <span class="error" id="lbl-edit-error" role="alert"></span>
+        <button type="button" class="btn-primary" id="lbl-edit-save" data-label-act="save" ${data}>Save label</button>
+        <button type="button" id="lbl-edit-cancel" data-label-act="cancel">Cancel</button>
+        ${own ? `<button type="button" class="btn-link" id="lbl-edit-remove" data-label-act="remove" ${data}>Remove label</button>` : ""}
+        <span class="error" id="lbl-edit-error" role="alert"${error ? "" : " hidden"}>${esc(error)}</span>
       </div>`;
   }
-  const editing = (kind, ref) => !S.hide && S.edit && S.edit.kind === kind && S.edit.ref === ref;
-  const editButton = (kind, ref, has, text) => S.hide ? "" :
-    `<button type="button" class="btn-link" data-label-act="edit" data-kind="${esc(kind)}" data-ref="${esc(ref)}">${text ?? (has ? "Edit label" : "Add label")}</button>`;
+  const editing = (kind, ref, scope = "") => !S.hide && S.edit && S.edit.kind === kind && S.edit.ref === ref &&
+    (S.edit.scope || "") === scope;
+  // The button that opens a label editor; `kind` names Coins' own (`coins`) and `scope` names
+  // the detail it sits in, since Activity, hidden, may hold the same coin's or show the same
+  // transaction in the list and in the selected transaction. Each button has an id of its own.
+  const labelBtnId = (kind, ref, scope = "") => `lbl-btn-${scope ? `${scope}-` : ""}${kind}-${ref}`;
+  const editButton = (kind, ref, has, text, scope = "") => S.hide ? "" :
+    `<button type="button" class="btn-link" id="${esc(labelBtnId(kind, ref, scope))}" data-label-act="edit" data-kind="${esc(kind)}" data-ref="${esc(ref)}" data-scope="${esc(scope)}">${text ?? (has ? "Edit label" : "Add label")}</button>`;
 
   // ---------- long lists (D58): the important lines always, the rest behind one click ----------
   // One helper for every list that can grow, in two forms. Each item is ONE element's HTML
@@ -371,6 +383,20 @@
     if (S.fold.has(id)) S.fold.delete(id); else S.fold.add(id);
     draw(shownView());
     $(`${id}-btn`)?.focus();
+  }
+  // A disclosure (`<details>`) whose open state survives a redraw, kept in S.fold like the long
+  // lists' folds. `key` names it there; its summary has an id so a redraw can keep the focus on it.
+  function detailsHTML(key, cls, summary, body) {
+    const id = `detail-${key}`;
+    const open = S.fold.has(id) ? " open" : "";
+    return `<details class="${esc(cls)}" id="${esc(id)}"${open}><summary id="${esc(id)}-sum">${summary}</summary>${body}</details>`;
+  }
+  // A `<details>` toggled by the user: remember its state for the next redraw (wire.js). Reading
+  // its open state keeps this right even if a redraw's own open attribute raises the event.
+  function onDetailToggle(e) {
+    const t = e && e.target;
+    if (!t || t.tagName !== "DETAILS" || typeof t.id !== "string" || !t.id.startsWith("detail-")) return;
+    if (t.open) S.fold.add(t.id); else S.fold.delete(t.id);
   }
   // Notes in order of importance (pure): Exposed, Caution, Note — a stable sort, so notes of one
   // level keep the server's order.

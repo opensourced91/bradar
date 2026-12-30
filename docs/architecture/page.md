@@ -100,7 +100,7 @@ The source is in parts, `src/web/app/*.js`, joined at compile time in the order
 file, and a part uses the names of the parts before it. Which part holds what:
 [code-map](../code-map.md#srcweb--what-the-browser-gets-compiled-in).
 
-What each function does is the comment above it, in its part. Four rules hold across every
+What each function does is the comment above it, in its part. Five rules hold across every
 part:
 
 - **Amounts reach the page only through `amt()` / `amtText()`** (`format.js`): satcomma BTC or
@@ -121,6 +121,23 @@ part:
   re-renders the view and returns focus to the button (the gap's top row). Amounts in a fold go
   through `amt()` like any other. Already paged lists (Activity, Lightning payments) keep
   *Load older activity*.
+- **A redraw keeps the reader's place** (D58): a view is rebuilt by replacing its HTML, so what
+  is being done lives in the state. An open label editor keeps its typed label, Source field
+  and error lines in `S.edit`, which `editorHTML` draws into the editor; each label button has
+  an id of its own (its kind, its reference and the detail it sits in, or Coins' own) and the
+  editor keeps that id, since Activity, hidden, may hold the same coin's button and one
+  transaction can be shown in the list and the selected panel. `draw` captures the focused
+  element's id and caret before rendering and restores them afterwards with
+  `focus({ preventScroll: true })` (`keepFocus`, `focusId`), without scrolling; it moves the
+  focus only to an element the user was on, a control just opened, or the opener on close.
+  After a save the button that opened the editor is drawn when its row reloads: `focusSoon`
+  waits for it and gives up if the user moves the focus; Cancel, Escape and the other closing
+  actions return the focus to it at once. A row that disappears while its editor is open drops
+  the editor without moving the focus elsewhere. Every disclosure (`<details>`) is drawn by
+  `detailsHTML` with a stable id and a summary id: its open state is kept in `S.fold` like the
+  long lists' folds, and a redraw restores the focus to its summary. Escape closes the rescan
+  and remove-wallet questions and returns the focus to the button
+  that opened them.
 
 The page never decides what a wallet *is*: type labels, the multisig flag and the first receive
 address come from the server (`config::wallet_kind`, `Wallet::first_address`).

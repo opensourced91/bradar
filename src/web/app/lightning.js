@@ -247,8 +247,9 @@
     }
     const closed = v.closed;
     if (closed && closed.length) {
-      parts.push(`<section class="card"><details class="ln-closed"><summary><h2>Closed channels <span class="muted">(${fmtNum(closed.length)})</span></h2></summary>
-        <ul class="ln-list">${closed.map(lnClosedHTML).join("")}</ul></details></section>`);
+      parts.push(`<section class="card">${detailsHTML("ln-closed", "ln-closed",
+        `<h2>Closed channels <span class="muted">(${fmtNum(closed.length)})</span></h2>`,
+        `<ul class="ln-list">${closed.map(lnClosedHTML).join("")}</ul>`)}</section>`);
     } else if (UNAVAILABLE(v, "closed")) {
       parts.push(`<section class="card"><h2>Closed channels</h2>${unavailableHTML(v, "closed")}</section>`);
     }
