@@ -127,6 +127,50 @@ fn assert_no_inline_code(page: &str) {
     }
 }
 
+/// Every page names the tab icon once, and the path it names is a served asset with the SVG
+/// type: the icon loads while locked and says nothing about wallets or state.
+#[test]
+fn pages_link_the_icon_asset_once() {
+    for (name, page) in [
+        ("index.html", include_str!("../../web/index.html")),
+        ("setup.html", include_str!("../../web/setup.html")),
+        ("unlock.html", include_str!("../../web/unlock.html")),
+    ] {
+        let mut icons = Vec::new();
+        for tag in page.split("<link").skip(1) {
+            let tag = &tag[..tag.find('>').expect("a closed <link> tag")];
+            let (mut rel, mut href, mut link_type) = (None, None, None);
+            for attr in tag.split_whitespace() {
+                let Some((key, value)) = attr.split_once("=\"") else {
+                    continue;
+                };
+                let value = value.trim_end_matches('"');
+                match key {
+                    "rel" => rel = Some(value),
+                    "href" => href = Some(value),
+                    "type" => link_type = Some(value),
+                    _ => {}
+                }
+            }
+            if rel == Some("icon") {
+                icons.push((href.expect("href on the icon link"), link_type));
+            }
+        }
+        assert_eq!(icons.len(), 1, "{name}: one <link rel=\"icon\">");
+        let (href, link_type) = icons[0];
+        assert_eq!(
+            link_type,
+            Some(SVG),
+            "{name}: the icon link names the SVG type"
+        );
+        let asset = ASSETS
+            .iter()
+            .find(|(path, _, _)| *path == href)
+            .unwrap_or_else(|| panic!("{name}: {href} is not served in ASSETS"));
+        assert_eq!(asset.1, SVG, "{name}: {href} is served as SVG");
+    }
+}
+
 /// The page sources the static check reads: everything the browser runs or renders. The
 /// dashboard's script is read as its parts ([`app_parts`]), so a finding names the part and
 /// its line.

@@ -8,10 +8,12 @@
 
 `index.html` is a slim shell (markup only); the dashboard's logic is `src/web/app/` and its styles
 `src/web/app.css`, served at `/app.js` and `/app.css`; `setup.html` and `unlock.html` load
-`/setup.js` / `/unlock.js` and the shared `/auth.css`. All five are compiled into the binary
-(`include_str!` in the `ASSETS` table of `server/assets.rs`, one `GET` route each) — the app still ships
-as one file and loads nothing from elsewhere. Splitting them out is what lets the CSP say
-`script-src 'self'; style-src 'self'` instead of `'unsafe-inline'`.
+`/setup.js` / `/unlock.js` and the shared `/auth.css`. All three pages name `/icon.svg` as the
+browser tab's icon (`<link rel="icon" type="image/svg+xml">`, D60), so the icon is the same while
+the app is locked and says nothing about wallets or state. The six assets are compiled into the
+binary (`include_str!` in the `ASSETS` table of `server/assets.rs`, one `GET` route each) — the
+app still ships as one file and loads nothing from elsewhere. Splitting them out is what lets the
+CSP say `script-src 'self'; style-src 'self'` instead of `'unsafe-inline'`.
 
 Consequences the code follows:
 
