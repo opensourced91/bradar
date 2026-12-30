@@ -6,6 +6,11 @@
 //!   poll task, each round (after the channel reads):
 //!     bind the node (info's pubkey): another node's rows → purged
 //!     for payments, then invoices — if the credential allows the call:
+//!       ⓪ numbering: when rows are stored, at the task's first round, after an outage and
+//!          once an hour (NUMBERING_ROUNDS): one newest entry (oldest on a forward-only
+//!          backend), or up to PAGE_MIN when that doesn't settle it, compared with the stored
+//!          numbering → proof of a renumbered or rebuilt node stops this list, says why and
+//!          deletes nothing (nothing later in the list runs)
 //!       ① newer:   offset = highest stored index, forwards      ─┐ ≤ CATCH_UP_PAGES
 //!       ② older:   offset = lowest stored index, backwards      ─┘   pages a round
 //!                  (only if the backend's HistoryMode reads backwards; until a short page =
@@ -19,6 +24,18 @@
 //!                    canceled (LND) or deleted_unknown (Core Lightning, never canceled)
 //!     summary + the latest movements → the view
 //! ```
+//!
+//! **Renumbered or rebuilt nodes.** A node can number its list differently while keeping its
+//! key: LND's native-SQL migration renumbers payments from 1 (and invoices when canceled ones
+//! were deleted or not migrated), and a node rebuilt from its seed starts from 1 under the same
+//! public key. Every step reads by index, so it would miss new entries, store some twice and
+//! cancel or delete open invoices; and on a rebuilt node the stored rows may be the only copy.
+//! `store::same_numbering` / `store::same_cln_payments` hold the proof: a finished stored
+//! entry's hash under another index, or nothing listed where it was stored and something
+//! contradicting a finished stored row. On proof the list stops (nothing is deleted or fetched
+//! again by itself) and the reason says so, including what a rescan from scratch deletes; the
+//! user chooses a rescan. An empty list, deleted old entries, gaps and reused top indexes
+//! prove nothing.
 //!
 //! **Retried LND payments.** While the highest stored payment is failed, step ① starts one
 //! index earlier so a retry that reused that index is read and replaces the row. In step ④, an
@@ -112,6 +129,10 @@ pub const MAX_MEMO_BYTES: usize = 1_024;
 pub const CATCH_UP_PAGES: usize = 5;
 /// Pages of unfinished entries re-read per kind and round.
 pub const REREAD_PAGES: usize = 5;
+/// Rounds between two comparisons of the node's numbering with the stored one: 60 rounds at
+/// the ordinary minute refresh, an hour. The node can only renumber while it is stopped or
+/// rebuilt; a task's first round and the first round after an outage compare at once.
+pub const NUMBERING_ROUNDS: u32 = 60;
 /// 21 million BTC in millisatoshis: no amount can be larger.
 pub const MAX_MSAT: u64 = 21_000_000 * 100_000_000 * 1_000;
 /// The largest index or time accepted (2^53: exact as a JSON number in the page, and far
@@ -524,6 +545,12 @@ pub struct SyncState {
     /// The backend was given the stored invoice metadata for this task (D62; a new node's
     /// purge or a task restart seeds it again).
     invoice_metadata_seeded: bool,
+    /// Rounds until the numbering is compared again, per kind (0 = now: a task's first round,
+    /// or the first after an outage).
+    numbering_in: [u32; 2],
+    /// The numbering proof stopped this kind's list; kept until an outage or a fresh task (a
+    /// rescan, a Lock) clears it, so a stopped list makes no further check requests.
+    numbering_stopped: [bool; 2],
 }
 
 impl Default for SyncState {
@@ -533,11 +560,20 @@ impl Default for SyncState {
             reread_after: [0; 2],
             max_rows: MAX_ROWS,
             invoice_metadata_seeded: false,
+            numbering_in: [0; 2],
+            numbering_stopped: [false; 2],
         }
     }
 }
 
 impl SyncState {
+    /// The node was unreachable: it may have been restarted, moved or rebuilt meanwhile, so
+    /// compare the numbering again at the next round, even if a list was stopped.
+    pub fn node_was_away(&mut self) {
+        self.numbering_in = [0; 2];
+        self.numbering_stopped = [false; 2];
+    }
+
     /// Tests: smaller pages and a smaller row cap, to reach the edges with few entries.
     #[cfg(test)]
     pub fn small(page: u32, max_rows: u64) -> Self {
@@ -546,6 +582,8 @@ impl SyncState {
             reread_after: [0; 2],
             max_rows,
             invoice_metadata_seeded: false,
+            numbering_in: [0; 2],
+            numbering_stopped: [false; 2],
         }
     }
 }
@@ -673,6 +711,79 @@ impl From<DbStop> for Stop {
     }
 }
 
+/// The reason a list stopped because its node numbers it differently than the stored copy.
+fn numbering_changed(kind: Kind) -> Stop {
+    let k = kind.name();
+    Stop::Node(NodeError::Invalid(format!(
+        "Your node numbers its {k} differently than before: its database was moved or rebuilt. \
+         New {k} aren't added here, and nothing stored is deleted. Settings \u{2192} Data \
+         \u{2192} Rescan from scratch deletes the stored Lightning history (payments, invoices \
+         and channel transactions) and copies your node's lists again; {k} your node no longer \
+         has would then be gone."
+    )))
+}
+
+/// Refuse to go on when the node numbers its list differently from what is stored (a database
+/// moved to native SQL, or a node rebuilt from its seed): every later step reads by index, so
+/// it would miss new entries, store others twice and cancel or delete open invoices. Nothing
+/// is deleted or fetched again: a rebuilt node no longer has the old entries, and this copy
+/// may be the only one.
+///
+/// The comparison runs at the task's first round for the kind, once every [`NUMBERING_ROUNDS`]
+/// rounds, and again after an outage ([`SyncState::node_was_away`]). It asks for the newest
+/// entry (the oldest on a forward-only backend) and, only when that doesn't settle it, up to
+/// [`PAGE_MIN`] entries. Once proof stops the list, it stays stopped without further requests
+/// until an outage or a fresh task (a rescan, a Lock) resets the state.
+async fn check_numbering<N: LightningNode>(
+    node: &N,
+    kind: Kind,
+    db: &HistoryDb,
+    pubkey: &str,
+    state: &mut SyncState,
+) -> Result<(), Stop> {
+    let slot = kind.slot();
+    if state.numbering_stopped[slot] {
+        return Err(numbering_changed(kind));
+    }
+    if state.numbering_in[slot] > 0 {
+        state.numbering_in[slot] -= 1;
+        return Ok(());
+    }
+    let mode = node.history_mode();
+    let grouped = kind == Kind::Payments && mode.grouped_payments;
+    let mut size = state.page_size[slot];
+    for max in [1, PAGE_MIN] {
+        let page = if grouped {
+            Batch::Payments(fetch_payment_page(node, 0, max, &mut size).await?.1.rows)
+        } else {
+            // the newest entries, or the oldest from a node that only lists forwards
+            fetch_page(node, kind, 0, mode.backwards, max, &mut size)
+                .await?
+                .1
+        };
+        let listed: Vec<(u64, String)> = match page {
+            Batch::Payments(p) => p.into_iter().map(|p| (p.index, p.hash)).collect(),
+            Batch::Invoices(i) => i.into_iter().map(|i| (i.index, i.hash)).collect(),
+        };
+        let key = pubkey.to_string();
+        let same = db
+            .run(move |c| {
+                if grouped {
+                    store::same_cln_payments(c, &key, &listed)
+                } else {
+                    store::same_numbering(c, &key, kind, &listed, mode.backwards)
+                }
+            })
+            .await?;
+        if same {
+            state.numbering_in[slot] = NUMBERING_ROUNDS.saturating_sub(1);
+            return Ok(());
+        }
+    }
+    state.numbering_stopped[slot] = true;
+    Err(numbering_changed(kind))
+}
+
 /// One kind's round for Core Lightning payments (D62 choice 5): the forward newer pass from
 /// the persisted `ln_cln_payments_seen` cursor (a fresh node starts at 0), then the unfinished
 /// reread over open groups and their pending parts. A succeeded group is also compacted during
@@ -694,6 +805,12 @@ async fn sync_grouped_payments<N: LightningNode>(
         let key = key.clone();
         db.run(move |c| store::cln_payments_seen(c, &key)).await?
     };
+    if cursor > 0 {
+        check_numbering(node, Kind::Payments, db, pubkey, state).await?;
+    } else {
+        state.numbering_stopped[slot] = false;
+        state.numbering_in[slot] = 0;
+    }
     let cap = state.max_rows;
     let mut budget = CATCH_UP_PAGES;
     let mut more = false;
@@ -818,6 +935,12 @@ async fn sync_kind<N: LightningNode>(
     let mut count = progress.count;
     let mut more = false;
     let cap = state.max_rows;
+    if count > 0 {
+        check_numbering(node, kind, db, pubkey, state).await?;
+    } else {
+        state.numbering_stopped[slot] = false;
+        state.numbering_in[slot] = 0;
+    }
     // A failed top payment can be replaced under its own index by its retry: read it again too.
     if kind == Kind::Payments && max > 0 {
         let key = key.clone();

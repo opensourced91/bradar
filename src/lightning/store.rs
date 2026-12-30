@@ -2,7 +2,10 @@
 //! payment heads and parts v16, D62): what the sync writes ([`store`], [`store_cln_payments`],
 //! [`seal_cln_payments`], [`cancel_absent`], [`deleted_absent`], [`fail_retried`], [`bind_node`],
 //! [`forget`]) and what the Activity feed reads ([`list`],
-//! [`waiting`]; D58) and the live view ([`latest`]).
+//! [`waiting`]; D58) and the live view ([`latest`]). [`same_numbering`] and
+//! [`same_cln_payments`] hold the proof that a node renumbered or rebuilt its lists, so the
+//! sync stops writing before it would miss new entries or cancel/delete stored open invoices;
+//! a proof changes nothing in the database and only a rescan from scratch purges it.
 //!
 //! **Core Lightning's payment model (D62 choice 5).** `Cln` lists one entry per route attempt or
 //! MPP part. [`store_cln_payments`] groups the parts by `(node_pubkey, payment_hash, groupid)`
@@ -1217,6 +1220,119 @@ pub fn fail_retried(
         )?;
     }
     Ok(changed)
+}
+
+/// Does the node still number `kind` as it did when the rows were stored? `listed` are entries
+/// `(index, hash)` it lists now. `backwards` says whether old entries can be read backwards
+/// (an LND backend: every entry up to the highest stored index was read; a forward-only Core
+/// Lightning backend starts at the beginning until the row cap). Returns `false` only on proof
+/// of a changed numbering:
+///
+/// - a listed index at or below the highest stored one holds a hash that is stored, finished
+///   (`succeeded` for payments, `settled` for invoices), under another index; or
+/// - no listed entry is where it was stored, and at least one contradicts a finished stored row
+///   (a different non-empty hash at its index, or an index missing from a fully backfilled
+///   list).
+///
+/// Entries above the highest stored index are new, an empty list proves nothing, an empty
+/// invoice hash is ignored (LND writes none for a spontaneous AMP receipt), and reused top
+/// indexes beside matching entries (LND's SQLite index reuse after deletion) are accepted.
+pub fn same_numbering(
+    conn: &Connection,
+    pubkey: &str,
+    kind: Kind,
+    listed: &[(u64, String)],
+    backwards: bool,
+) -> Result<bool, Box<dyn Error>> {
+    let t = table(kind);
+    let done = match kind {
+        Kind::Payments => "succeeded",
+        Kind::Invoices => "settled",
+    };
+    let top = progress(conn, pubkey, kind)?.max_index;
+    // Every entry up to `top` was read, so one that isn't stored contradicts it.
+    let older = meta(conn, &older_key(kind))?;
+    let whole = if backwards {
+        older.as_deref() == Some("done")
+    } else {
+        older.is_none() // a forward-only backend starts at the beginning, until the row cap
+    };
+    let (mut matching, mut contradicting) = (false, false);
+    for (idx, hash) in listed.iter().filter(|(i, h)| *i <= top && !h.is_empty()) {
+        let here: Option<(String, String)> = conn
+            .query_row(
+                &format!(
+                    "SELECT payment_hash, status FROM {t} WHERE node_pubkey = ?1 AND idx = ?2"
+                ),
+                params![pubkey, idx],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if here.as_ref().is_some_and(|(h, _)| h == hash) {
+            matching = true;
+            continue;
+        }
+        let elsewhere: bool = conn.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM {t} WHERE node_pubkey = ?1 AND payment_hash = ?2 \
+                   AND idx != ?3 AND status = ?4)"
+            ),
+            params![pubkey, hash, idx, done],
+            |r| r.get(0),
+        )?;
+        if elsewhere {
+            return Ok(false);
+        }
+        // LND can delete a failed payment or an unpaid invoice and give its index to a new one;
+        // Core Lightning (forward only) never reuses an index.
+        contradicting |= match &here {
+            Some((stored, status)) => !backwards || (status == done && !stored.is_empty()),
+            None => whole,
+        };
+    }
+    Ok(matching || !contradicting)
+}
+
+/// [`same_numbering`] for Core Lightning's grouped payments, whose stored heads don't keep
+/// every part's index: an entry the cursor has passed belongs to a stored payment, unless the
+/// row cap evicted it (`older` set) or its amount was unknown (`ln_cln_payments_inexact`).
+/// A listed entry at or below the cursor whose hash is stored nowhere, when no listed entry is
+/// stored and a finished stored payment remains, proves the node renumbered or rebuilt its
+/// payment database.
+pub fn same_cln_payments(
+    conn: &Connection,
+    pubkey: &str,
+    listed: &[(u64, String)],
+) -> Result<bool, Box<dyn Error>> {
+    if meta(conn, &older_key(Kind::Payments))?.is_some()
+        || meta(conn, CLN_PAYMENTS_INEXACT_KEY)?.is_some()
+    {
+        return Ok(true);
+    }
+    let seen = cln_payments_seen(conn, pubkey)?;
+    let (mut known, mut unknown) = (false, false);
+    for (_, hash) in listed.iter().filter(|(i, h)| *i <= seen && !h.is_empty()) {
+        let stored: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ln_payments WHERE node_pubkey = ?1 AND payment_hash = ?2)",
+            params![pubkey, hash],
+            |r| r.get(0),
+        )?;
+        if stored {
+            known = true;
+        } else {
+            unknown = true;
+        }
+    }
+    if !unknown || known {
+        return Ok(true);
+    }
+    let finished: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ln_payments WHERE node_pubkey = ?1 \
+           AND status IN ('succeeded', 'failed'))",
+        [pubkey],
+        |r| r.get(0),
+    )?;
+    Ok(!finished)
 }
 
 /// Mark open invoices a successful, checked reread page proves absent as canceled. `first` is

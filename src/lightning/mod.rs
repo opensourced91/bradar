@@ -937,6 +937,7 @@ impl<N: LightningNode> Poll<N> {
                     timing.refused_retry
                 }
                 Err(e) => {
+                    sync.node_was_away();
                     let wait = backoff;
                     backoff = (backoff * 2).min(timing.backoff_max);
                     hub.update(generation, |v| {

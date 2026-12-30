@@ -740,10 +740,11 @@ async fn a_steady_round_rereads_one_old_open_invoice_in_two_entries() {
     assert_eq!(
         invoices,
         [
+            "/v1/invoices?index_offset=0&num_max_invoices=1&reversed=true",
             "/v1/invoices?index_offset=601&num_max_invoices=500",
             "/v1/invoices?index_offset=0&num_max_invoices=2",
         ],
-        "one newer page and a two-entry reread of the old open invoice"
+        "the numbering check, one newer page and a two-entry reread of the old open invoice"
     );
 }
 
@@ -785,6 +786,17 @@ fn stored_invoices(
     .unwrap()
     .collect::<Result<_, _>>()
     .unwrap()
+}
+
+fn stored_payments(db: &Arc<std::sync::Mutex<rusqlite::Connection>>) -> Vec<(u64, String, String)> {
+    let conn = crate::util::locked(db);
+    let mut stmt = conn
+        .prepare("SELECT idx, status, payment_hash FROM ln_payments ORDER BY idx")
+        .unwrap();
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
 }
 
 fn lnd_history(db: &Arc<std::sync::Mutex<rusqlite::Connection>>) -> HistoryDb {
@@ -1013,4 +1025,220 @@ async fn an_empty_invoice_hash_never_matches_a_payment_and_two_receipts_stay_two
     );
     assert_eq!(page.rows.iter().filter(|m| m.kind == "sent").count(), 1);
     assert_eq!(page.rows.iter().filter(|m| m.kind == "received").count(), 2);
+}
+
+/// A node whose lists were renumbered from 1: both lists stop, say why and what a rescan
+/// deletes, and nothing stored is changed or canceled. A rescan fetches the new numbering.
+#[tokio::test]
+async fn a_renumbered_lnd_node_stops_both_lists_and_says_so() {
+    let fake = FakeLnd::start(Mode::Normal).await;
+    let now = 1_700_000_000u64;
+    let dest = format!("02{}", "a1".repeat(32));
+    let pay = |index, tag: u8, created| {
+        fake_lnd::payment_json(
+            index,
+            "SUCCEEDED",
+            1_000,
+            0,
+            created,
+            &fake_lnd::hash_hex(tag),
+            &dest,
+        )
+    };
+    let inv = |index, state, tag: u8, created| {
+        fake_lnd::invoice_json(
+            index,
+            state,
+            5_000,
+            &format!("invoice {tag}"),
+            created,
+            86_400,
+            tag,
+            false,
+        )
+    };
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments = vec![
+            pay(1_001, 0x11, now),
+            pay(2_001, 0x12, now + 1),
+            pay(3_001, 0x13, now + 2),
+        ];
+        ledger.invoices = vec![
+            inv(50, "SETTLED", 0x21, now),
+            inv(60, "OPEN", 0x22, now + 1),
+        ];
+    }
+    let (node, allowed) = Lnd::new(&config(&fake, None), &fake.proxy()).unwrap();
+    let (_path, db) = test_db("renumbered_lnd");
+    let history = lnd_history(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::default();
+    let first = sync_until_done(&node, allowed, &history, &pubkey, &mut state).await;
+    assert!(first.unavailable.is_empty(), "{:?}", first.unavailable);
+    assert_eq!(stored_payments(&db).len(), 3);
+    assert_eq!(stored_invoices(&db).len(), 2);
+
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments = vec![
+            pay(1, 0x11, now),
+            pay(2, 0x12, now + 1),
+            pay(3, 0x13, now + 2),
+            pay(4, 0x14, now + 3),
+        ];
+        ledger.invoices = vec![inv(1, "SETTLED", 0x21, now), inv(2, "OPEN", 0x22, now + 1)];
+    }
+    let before_payments = stored_payments(&db);
+    let before_invoices = stored_invoices(&db);
+    let second = sync_until_done(&node, allowed, &history, &pubkey, &mut state).await;
+    let reasons: Vec<&str> = second
+        .unavailable
+        .iter()
+        .map(|u| u.reason.as_str())
+        .collect();
+    assert_eq!(reasons.len(), 2, "{reasons:?}");
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.contains("numbers its payments differently")),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.contains("numbers its invoices differently")),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons
+            .iter()
+            .all(|r| r.contains("Rescan from scratch") && r.contains("deleted")),
+        "the message says what a rescan deletes: {reasons:?}"
+    );
+    assert_eq!(
+        stored_payments(&db),
+        before_payments,
+        "nothing stored changed"
+    );
+    assert_eq!(
+        stored_invoices(&db),
+        before_invoices,
+        "nothing duplicated or canceled"
+    );
+
+    // A rescan from scratch starts a fresh task and fetches the new numbering.
+    store::forget(&mut crate::util::locked(&db)).unwrap();
+    let mut fresh = SyncState::default();
+    let rescued = sync_until_done(&node, allowed, &history, &pubkey, &mut fresh).await;
+    assert!(rescued.unavailable.is_empty(), "{:?}", rescued.unavailable);
+    assert_eq!(stored_payments(&db).len(), 4);
+    assert_eq!(stored_invoices(&db).len(), 2);
+    assert!(
+        stored_invoices(&db)
+            .iter()
+            .any(|(idx, status, _, _)| *idx == 2 && status == "open"),
+        "the new invoice 2 is open"
+    );
+}
+
+/// A node rebuilt from its seed under the same key: the old rows stay (including an open
+/// invoice), both lists say why before any reread can cancel or delete anything, and new
+/// entries are not stored.
+#[tokio::test]
+async fn a_rebuilt_lnd_node_stops_both_lists_before_canceling_anything() {
+    let fake = FakeLnd::start(Mode::Normal).await;
+    let now = 1_700_000_000u64;
+    let dest = format!("02{}", "b1".repeat(32));
+    let old_pay = |index: u64| {
+        fake_lnd::payment_json(
+            index,
+            "SUCCEEDED",
+            1_000,
+            0,
+            now + index,
+            &fake_lnd::hash_hex(0x10 + index as u8),
+            &dest,
+        )
+    };
+    let old_inv = |index: u64| {
+        fake_lnd::invoice_json(
+            index,
+            if index == 9 { "OPEN" } else { "SETTLED" },
+            5_000,
+            &format!("old {index}"),
+            now + index,
+            86_400,
+            0x20 + index as u8,
+            false,
+        )
+    };
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments = (1..=10).map(old_pay).collect();
+        ledger.invoices = (1..=10).map(old_inv).collect();
+    }
+    let (node, allowed) = Lnd::new(&config(&fake, None), &fake.proxy()).unwrap();
+    let (_path, db) = test_db("rebuilt_lnd");
+    let history = lnd_history(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut state = SyncState::default();
+    let first = sync_until_done(&node, allowed, &history, &pubkey, &mut state).await;
+    assert!(first.unavailable.is_empty(), "{:?}", first.unavailable);
+    let before_payments = stored_payments(&db);
+    let before_invoices = stored_invoices(&db);
+    assert_eq!(before_payments.len(), 10);
+    assert_eq!(before_invoices.len(), 10);
+    assert_eq!(before_invoices.iter().find(|i| i.0 == 9).unwrap().1, "open");
+
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments = vec![
+            fake_lnd::payment_json(
+                1,
+                "SUCCEEDED",
+                2_000,
+                0,
+                now + 100,
+                &fake_lnd::hash_hex(0xa1),
+                &dest,
+            ),
+            fake_lnd::payment_json(
+                2,
+                "SUCCEEDED",
+                2_000,
+                0,
+                now + 101,
+                &fake_lnd::hash_hex(0xa2),
+                &dest,
+            ),
+        ];
+        ledger.invoices = vec![fake_lnd::invoice_json(
+            1,
+            "SETTLED",
+            6_000,
+            "new",
+            now + 100,
+            86_400,
+            0xb1,
+            false,
+        )];
+    }
+    let second = sync_until_done(&node, allowed, &history, &pubkey, &mut state).await;
+    assert_eq!(second.unavailable.len(), 2, "{:?}", second.unavailable);
+    assert_eq!(
+        stored_payments(&db),
+        before_payments,
+        "old payments stay and new ones are not stored"
+    );
+    assert_eq!(
+        stored_invoices(&db),
+        before_invoices,
+        "nothing is duplicated, canceled or deleted"
+    );
+    assert_eq!(
+        stored_invoices(&db).iter().find(|i| i.0 == 9).unwrap().1,
+        "open",
+        "the open invoice is not canceled on a rebuilt node"
+    );
 }

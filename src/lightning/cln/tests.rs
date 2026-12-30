@@ -1712,8 +1712,8 @@ async fn a_full_invoice_cache_keeps_new_open_invoices_remembered() {
     assert!(!synced.more);
     assert_eq!(
         decodes(),
-        3,
-        "the stored open invoices (2, 3) are still remembered"
+        4,
+        "the numbering check decoded the evicted oldest invoice once; the stored open invoices (2, 3) are still remembered"
     );
 
     // A new open invoice past the cap is decoded once and stays remembered on the next reread.
@@ -1735,7 +1735,7 @@ async fn a_full_invoice_cache_keeps_new_open_invoices_remembered() {
         .await
         .unwrap();
     assert!(!synced.more);
-    assert_eq!(decodes(), 4, "only the new invoice decoded");
+    assert_eq!(decodes(), 5, "only the new invoice decoded");
     assert_eq!(
         pcount(&db, "ln_invoices"),
         2,
@@ -1747,7 +1747,7 @@ async fn a_full_invoice_cache_keeps_new_open_invoices_remembered() {
     assert!(!synced.more);
     assert_eq!(
         decodes(),
-        4,
+        5,
         "the new open invoice is remembered on the next reread"
     );
 
@@ -1759,8 +1759,8 @@ async fn a_full_invoice_cache_keeps_new_open_invoices_remembered() {
         .unwrap();
     assert_eq!(
         decodes(),
-        4,
-        "a new task decodes only invoices not stored yet"
+        6,
+        "a new task decodes only invoices not stored yet (the numbering check decodes the evicted oldest once)"
     );
 }
 
@@ -3454,4 +3454,187 @@ async fn cln_payment_catch_up_does_not_reread_until_the_newer_pass_reaches_the_e
         Some(r#"{"index":"created","start":1,"limit":2}"#),
         "the reread runs once the newer pass reached the end: {bodies:?}"
     );
+}
+
+/// A Core Lightning node rebuilt from its seed starts its indexes at 1 under the same public
+/// key: both lists stop and say why before any reread can delete an open invoice, and nothing
+/// stored is changed. A rescan fetches the new numbering.
+#[tokio::test]
+async fn a_rebuilt_cln_node_stops_both_lists_and_says_so() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let now = 1_790_000_000u64;
+    let dest = format!("02{}", "33".repeat(32));
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments = (1..=5u64)
+            .map(|i| {
+                payment_json(
+                    i,
+                    "complete",
+                    0x10 + i as u8,
+                    0,
+                    0,
+                    1_000_000,
+                    100,
+                    now + i,
+                    &dest,
+                )
+            })
+            .collect();
+        ledger.invoices = (1..=6u64)
+            .map(|i| {
+                invoice_json(
+                    i,
+                    if i == 6 { "unpaid" } else { "paid" },
+                    Some(5_000_000),
+                    &format!("old invoice {i}"),
+                    now + i,
+                    86_400,
+                    0x20 + i as u8,
+                    false,
+                    0,
+                )
+            })
+            .collect();
+    }
+    let (_path, db, writer) = history_setup("rebuilt_cln");
+    let mut state = SyncState::default();
+    let first = sync_cln(&fake, &writer, &mut state).await;
+    assert!(first.unavailable.is_empty(), "{:?}", first.unavailable);
+    let before = (
+        pcount(&db, "ln_payments"),
+        pcount(&db, "ln_invoices"),
+        inv_status(&db, 6),
+    );
+    assert_eq!(before, (5, 6, "open".into()));
+
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments = vec![payment_json(
+            1,
+            "complete",
+            0xf1,
+            1,
+            0,
+            5_000_000,
+            10,
+            now + 50,
+            &dest,
+        )];
+        ledger.invoices = vec![invoice_json(
+            1,
+            "paid",
+            Some(6_000_000),
+            "after the rebuild",
+            now + 40,
+            3_600,
+            0xf2,
+            false,
+            0,
+        )];
+    }
+    let second = sync_cln(&fake, &writer, &mut state).await;
+    let reasons: Vec<&str> = second
+        .unavailable
+        .iter()
+        .map(|u| u.reason.as_str())
+        .collect();
+    assert_eq!(reasons.len(), 2, "{reasons:?}");
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.contains("numbers its payments differently")),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.contains("numbers its invoices differently")),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons
+            .iter()
+            .all(|r| r.contains("Rescan from scratch") && r.contains("deleted")),
+        "the message says what a rescan deletes: {reasons:?}"
+    );
+    assert_eq!(
+        (
+            pcount(&db, "ln_payments"),
+            pcount(&db, "ln_invoices"),
+            inv_status(&db, 6),
+        ),
+        before,
+        "nothing stored is deleted or marked deleted_unknown"
+    );
+    let new_hashes = db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT \
+               (SELECT COUNT(*) FROM ln_payments WHERE payment_hash LIKE 'f1f1%') + \
+               (SELECT COUNT(*) FROM ln_invoices WHERE payment_hash LIKE 'f2f2%')",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap();
+    assert_eq!(
+        new_hashes, 0,
+        "the new entries are not stored while stopped"
+    );
+
+    // A rescan starts a fresh task and fetches the new numbering.
+    store::forget(&mut db.lock().unwrap()).unwrap();
+    let mut fresh = SyncState::default();
+    let rescued = sync_cln(&fake, &writer, &mut fresh).await;
+    assert!(rescued.unavailable.is_empty(), "{:?}", rescued.unavailable);
+    assert_eq!(
+        (pcount(&db, "ln_payments"), pcount(&db, "ln_invoices")),
+        (1, 1)
+    );
+    assert_eq!(inv_status(&db, 1), "settled");
+}
+
+/// Deleting entries from the front of Core Lightning's lists (autoclean, `delinvoice`) is
+/// honest: the numbering check runs, accepts each list, and the sync carries on.
+#[tokio::test]
+async fn an_honest_cln_node_with_deleted_entries_is_never_reported() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let (_path, _db, writer) = history_setup("cln_honest_deletions");
+    let mut state = SyncState::default();
+    sync_cln(&fake, &writer, &mut state).await;
+    for drop in [0usize, 1, 1, 2, 99] {
+        {
+            let mut ledger = fake.ledger();
+            let (p, i) = (
+                drop.min(ledger.payments.len()),
+                drop.min(ledger.invoices.len()),
+            );
+            ledger.payments.drain(..p);
+            ledger.invoices.drain(..i);
+        }
+        let before = fake.requests().len();
+        let mut round = SyncState::default();
+        let synced = sync_cln(&fake, &writer, &mut round).await;
+        assert!(
+            synced.unavailable.is_empty(),
+            "{drop}: {:?}",
+            synced.unavailable
+        );
+        let requests = &fake.requests()[before..];
+        let payment_body = requests.iter().any(|r| {
+            r.path == "/v1/listsendpays" && r.body == r#"{"index":"created","start":1,"limit":1}"#
+        });
+        let invoice_body = requests.iter().any(|r| {
+            r.path == "/v1/listinvoices" && r.body == r#"{"index":"created","start":1,"limit":1}"#
+        });
+        assert!(
+            payment_body && invoice_body,
+            "{drop}: both numbering checks ran: {:?}",
+            requests
+                .iter()
+                .map(|r| (&r.path, &r.body))
+                .collect::<Vec<_>>()
+        );
+    }
 }

@@ -150,6 +150,19 @@ several parts is one row with the summed amount and fee:
   exact amount or fee, so it isn't listed; the page says *some payments have no exact amount
   and aren't listed*.
 
+**When a node renumbers or is rebuilt**
+
+If the app finds proof that your node numbers its payments or invoices differently than the
+copy in `history.db` — for example after moving LND's database to native SQLite, or after
+rebuilding a node from its seed under the same key — it stops updating that list and shows the
+reason under *Payments and invoices → Activity* on the Lightning tab. Nothing stored is deleted
+or marked canceled. The reason says what **Settings → Data → Rescan from scratch** does before
+you start it: it deletes the stored Lightning history (payments, invoices and channel
+transactions) and copies your node's lists again, so entries the node doesn't list are then
+gone. Your on-chain transactions and labels stay. Until you choose a rescan, the stored
+payments and invoices stay visible. A node that only deleted old entries, has gaps in its
+numbering, or has an empty list isn't reported as renumbered.
+
 **The first time** the app copies your whole history, a page at a time. Your channels and
 balance appear as soon as the node answers; the history loads behind them, and the Lightning
 tab says *Loading your history from your node…*; once the first pages are stored and more

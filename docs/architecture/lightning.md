@@ -316,7 +316,7 @@ This is the LND backend's `HistoryMode` (`backwards: true`, `absence_is_canceled
 steps below (D62). Core Lightning reports
 `backwards: false`, `absence_is_canceled: false`, `absence_marks_deleted: true`,
 `grouped_payments: true` and `invoice_page_max: CLN_INVOICE_PAGE_MAX`: its payments follow the
-grouped path below, its invoices use steps ①
+grouped path below, its invoices use steps ⓪, ①
 and ④ forward-only (from the highest stored index; ② and ③ never run), start at pages of 50
 entries (halved to `PAGE_MIN` if an answer is over 2 MiB), and an open invoice a
 checked reread proves absent becomes `deleted_unknown`, never `canceled`.
@@ -327,17 +327,44 @@ Per round and per kind (payments, then invoices), if the credential allows the c
 flowchart TD
   B["bind_node(pubkey): another node's rows → deleted"] --> E{"rows stored,<br/>or older ones done?"}
   E -- "no (first sync)" --> O
-  E -- yes --> N["① newer: offset = highest idx, forwards,<br/>until a short page"]
+  E -- yes --> C["⓪ numbering check (first round, outage, hourly):<br/>proof → stop that list, say why, delete nothing"]
+  C -- "no proof" --> N["① newer: offset = highest idx, forwards,<br/>until a short page"]
   N --> O{"older done?"}
   O -- no --> R["② older: offset = lowest idx (0 = newest), reversed,<br/>until a short page (done) or MAX_ROWS (capped)"]
-  O -- yes --> C
-  R --> C{"invoices, and highest<br/>stored row canceled?"}
-  C -- yes --> T["③ canceled top: one reversed page, ≤ 25 entries,<br/>ending at the highest stored invoice"]
-  C -- no --> U
+  O -- yes --> C2{"invoices, and highest<br/>stored row canceled?"}
+  R --> C2
+  C2 -- yes --> T["③ canceled top: one reversed page, ≤ 25 entries,<br/>ending at the highest stored invoice"]
+  C2 -- no --> U
   T --> U["④ unfinished: in-flight payments, open invoices at any expiry —<br/>from the lowest, jumping finished stretches, ≤ 5 pages, rotating"]
   U --> V["summary + latest 3 → the view"]
 ```
 
+- ⓪ runs at each list's first round with stored rows, after an outage, and then once every
+  `NUMBERING_ROUNDS` (60) rounds — an hour at the ordinary 60-second refresh. It asks for one
+  entry at the newest end (LND: reversed offset 0; Core Lightning, forward only: offset 0
+  forward, the oldest) and, only when that doesn't settle it, for up to `PAGE_MIN` (25) entries.
+  `store::same_numbering` / `store::same_cln_payments` prove a changed numbering only on a
+  finished stored entry's hash at another index, or when nothing listed is where it was stored
+  and something contradicts a finished stored row. On proof the list reports an `unavailable`
+  reason (which says what a rescan deletes: the stored payments, invoices and channel
+  transactions; entries the node doesn't list would then be gone) and none of ①–④ runs for it
+  in that round: nothing stored is deleted, marked canceled or `deleted_unknown`, or fetched
+  again by itself; the other list goes on. The stopped list keeps reporting the reason and makes
+  no further requests until an outage or a fresh task (a rescan or Lock) resets the check. An
+  empty list, a deleted top or deleted old entries, holes, the KV numbering continuing, a SQLite
+  reused top beside matching entries (or one reused invoice), and Core Lightning deletions and
+  autoclean are all accepted; an empty node proves nothing until its first new entry. Core
+  Lightning's grouped-payment check is skipped when the row cap evicted an entry or a skipped
+  unamountable entry set `ln_cln_payments_inexact` (the stored copy doesn't hold every entry at
+  or below the cursor), so a rebuilt node on such a history isn't reported. Cost: 2 small
+  requests (one per stored list) per start and per hour, usually one entry each (a few hundred
+  bytes to a few KB; Core Lightning's invoice entry carries its invoice string, typically 0.3–7
+  KB); the 25-entry page only runs when the one entry doesn't settle it (for Core Lightning
+  invoices typically ≤ 175 KB, bounded by `MAX_INVOICE_TEXT_BYTES` and the 2 MiB answer cap). In
+  steady state that is 48 requests a day, roughly 0.05–0.3 MiB a day, against at least 2,880
+  ordinary polling requests a day. On Core Lightning, a check that reads an invoice the decoder
+  no longer remembers (the oldest entry after the cache cap) costs one `decode` request, like
+  any reread of an unremembered invoice.
 - ③ applies to invoices only, while the highest stored row is canceled: one reversed page of at
   most `CANCELED_TOP_PAGE` (25) entries, whose exclusive offset is that index + 1, so the page
   includes the top. Deleted indexes do not occupy the page, so a deleted canceled run longer than

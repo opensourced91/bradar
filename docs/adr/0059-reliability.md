@@ -388,3 +388,39 @@ PostgreSQL rewrites it to `BIGSERIAL` ([PostgreSQL rewrite]) and does not. Two a
   index, so this is a fact. Without a newer try of the same hash nothing is inferred: a payment
   missing from the page stays in flight. The update shares the reread's DB step. Core Lightning's
   grouped payments and invoice paths are unchanged.
+
+**Renumbered or rebuilt Lightning nodes (2026-12-30).** A Lightning node can number its payments
+or invoices differently while keeping its public key. LND's native-SQL migration gives payments
+sequential indexes from 1 in the same order (and invoices when canceled ones were deleted or
+some could not be migrated; [`sql_migration.go`](https://github.com/lightningnetwork/lnd/blob/v0.20.8-beta/invoices/sql_migration.go#L261),
+[`sql_store.go`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/payments/db/sql_store.go#L636));
+`db.skip-native-sql-migration` starts an empty database; SQLite `deletepayments --all` restarts
+ids at 1. A node rebuilt from its seed (LND's recovery keeps the node key and rebuilds channels
+and on-chain funds; Core Lightning uses `hsm_secret` and `emergency.recover`) starts its lists
+from 1 in a fresh database. Every sync step reads by index, so it misses new entries (for years
+after a 1,000-block LND KV gap), stores some twice, marks an open invoice canceled (LND) or
+`deleted_unknown` (Core Lightning), and on a rebuilt node can delete or cancel the only copy.
+
+The app compares the node's numbering with the stored one at each list's first round with rows,
+after an outage, and once every `NUMBERING_ROUNDS` (60) rounds — an hour at the ordinary 60-second
+refresh — asking for one entry at the newest end (the oldest on Core Lightning's forward-only
+lists) and, only when that doesn't settle it, up to `PAGE_MIN` (25) entries. The proof lives in
+`lightning/store.rs::same_numbering` (and `same_cln_payments` for Core Lightning's grouped
+payment parts): a finished stored entry's hash at another index, or nothing listed where it was
+stored and something contradicting a finished stored row. An empty list proves nothing until its
+first new entry; deleted old entries, holes, the KV numbering going on, a reused SQLite top
+beside matching entries (or one reused invoice), and Core Lightning deletions/autoclean are
+accepted. Core Lightning's grouped-payment check is skipped once the row cap evicted an entry or
+a skipped unamountable entry set `ln_cln_payments_inexact`, because the stored copy doesn't
+hold every entry at or below the cursor.
+
+On proof that list stops before any newer/older/reread step (so `cancel_absent` and
+`deleted_absent` never run for it in that round), reports an `unavailable` reason saying what a
+rescan deletes (the stored payments, invoices and channel transactions; entries the node doesn't
+list would then be gone), and deletes nothing. It makes no further requests until an outage or a
+fresh task; the user chooses **Rescan from scratch** (D59: only proof stops a list, and honest
+gaps and deletions are never errors). Cost: two small requests per start and per hour (one per
+stored list), about 48 a day in steady state; the 25-entry fallback page runs only when the one
+entry doesn't settle it. Rejected: purging and refetching automatically (a rebuilt node would
+lose the only copy silently), and keeping the old rows beside a new numbering (a separate
+schema-change decision; the proof stays in one place for it).
