@@ -291,4 +291,19 @@
       check(rowCount() > 0 && $("tx-error").hidden, "a filter that works brings the rows back and clears the error");
     }
 
+    // ---- 18. Activity recovers from failed loads without stale rows, Loading… or lost focus ----
+    {
+      const TX = /^\/api\/transactions(\?|$)/;
+      const go = async h => { G.location.hash = h; fire("hashchange"); await settle(); };
+      const rowCount = () => ($("tx-list").innerHTML.match(/class="tx-row"/g) || []).length;
+
+      // A redraw while the first load is in flight, then its failure: no "Loading activity…" stays.
+      BT = boot({ hash: "#overview" }); await settle(); BT.onState(liveState); await settle();
+      const held = []; routes.unshift([TX, () => new Promise(ok => held.push(ok))]);
+      await go("#activity"); $("unit-sats").click(); await settle();
+      while (held.length) { held.shift()([500, "database error"]); await settle(); }
+      check(!$("tx-list").textContent.includes("Loading") && !$("tx-error").hidden,
+            "a failed first load doesn't stay on Loading… after a redraw");
+    }
+
 

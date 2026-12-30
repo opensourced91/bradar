@@ -76,8 +76,8 @@
     } catch (e) {
       if (gen === tx.gen) {
         tx.error = e.message;
-        // Another filter's rows would be wrong under this one: only the error stays.
-        if (tx.loaded && filters !== tx.shown) {
+        // No rows belong to this filter: only the error stays (never "Loading activity…").
+        if (!tx.loaded || filters !== tx.shown) {
           tx.loaded = false; tx.next = null; tx.matchCount = null;
           renderActivity();
         }
