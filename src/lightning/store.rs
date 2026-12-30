@@ -142,32 +142,36 @@ pub fn progress(conn: &Connection, pubkey: &str, kind: Kind) -> Result<Progress,
     })
 }
 
+/// The status of the highest stored row of `kind` (`None` when there is none).
+fn top_status(
+    conn: &Connection,
+    pubkey: &str,
+    kind: Kind,
+) -> Result<Option<String>, Box<dyn Error>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT status FROM {} WHERE node_pubkey = ?1 ORDER BY idx DESC LIMIT 1",
+                table(kind)
+            ),
+            [pubkey],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 /// Is the highest stored invoice canceled? Native SQLite can reuse its index after a backend
 /// that deletes canceled invoices drops one (LND), so this is the one stored position that can
 /// hide a distinct newer invoice.
 pub fn top_invoice_canceled(conn: &Connection, pubkey: &str) -> Result<bool, Box<dyn Error>> {
-    let status: Option<String> = conn
-        .query_row(
-            "SELECT status FROM ln_invoices WHERE node_pubkey = ?1 ORDER BY idx DESC LIMIT 1",
-            [pubkey],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(status.as_deref() == Some("canceled"))
+    Ok(top_status(conn, pubkey, Kind::Invoices)?.as_deref() == Some("canceled"))
 }
 
 /// Is the highest stored payment a failed one? LND's native SQLite store deletes a failed
 /// payment before a retry and can give the retry the same index, so only then can the stored
 /// top hide a newer try.
 pub fn top_payment_failed(conn: &Connection, pubkey: &str) -> Result<bool, Box<dyn Error>> {
-    let status: Option<String> = conn
-        .query_row(
-            "SELECT status FROM ln_payments WHERE node_pubkey = ?1 ORDER BY idx DESC LIMIT 1",
-            [pubkey],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(status.as_deref() == Some("failed"))
+    Ok(top_status(conn, pubkey, Kind::Payments)?.as_deref() == Some("failed"))
 }
 
 fn meta(conn: &Connection, key: &str) -> Result<Option<String>, Box<dyn Error>> {

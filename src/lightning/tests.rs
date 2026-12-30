@@ -1912,3 +1912,45 @@ async fn a_missing_payment_without_a_newer_try_stays_in_flight() {
         "a different hash under a higher index is not a retry"
     );
 }
+
+/// Only a checked reread page that proves the first try gone marks it failed: an entry the page
+/// returned, or one past the end of a full page, stays in flight even beside a newer try.
+#[test]
+fn a_retry_marks_only_first_tries_the_page_proves_gone() {
+    let (_path, db) = test_db("retry_proven_gone");
+    let pubkey = demo_node().info.pubkey;
+    let mut conn = locked(&db);
+    let mut batch = vec![
+        payment(2, PaymentStatus::InFlight),
+        payment(4, PaymentStatus::InFlight),
+    ];
+    for (first, newer) in [(2, 6), (4, 7)] {
+        let mut retry = payment(first, PaymentStatus::Succeeded);
+        retry.index = newer;
+        batch.push(retry);
+    }
+    let batch = history::Batch::Payments(batch);
+    store::store(&mut conn, &pubkey, &batch, store::Mark::Newer, 1_000).unwrap();
+    let status = |conn: &rusqlite::Connection, idx: u64| -> String {
+        conn.query_row(
+            "SELECT status FROM ln_payments WHERE idx = ?1",
+            [idx],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    // A full page 2..=3 that still lists 2: neither 2 (listed) nor 4 (not covered) is gone.
+    assert_eq!(
+        store::fail_retried(&conn, &pubkey, 2, Some(3), &[2, 3]).unwrap(),
+        0
+    );
+    assert_eq!(status(&conn, 2), "in_flight");
+    assert_eq!(status(&conn, 4), "in_flight");
+    // A short page that lists only 2 covers the rest of the list: 4 is gone.
+    assert_eq!(
+        store::fail_retried(&conn, &pubkey, 2, None, &[2]).unwrap(),
+        1
+    );
+    assert_eq!(status(&conn, 2), "in_flight");
+    assert_eq!(status(&conn, 4), "failed");
+}
