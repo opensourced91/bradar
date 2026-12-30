@@ -1,6 +1,7 @@
 {
  "phase": "live",
  "tip": 140,
+ "checked_tip": 140,
  "version": 30,
  "store_version": 15,
  "pending_version": 30,

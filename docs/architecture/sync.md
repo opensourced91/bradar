@@ -18,7 +18,7 @@ node's subscription notifications. Rationale: [D27](../adr/0027-live-engine.md),
 | Shared thing | What it carries |
 |---|---|
 | `mpsc` **command channel** | `Command::Stop`, `Command::Rescan { reply }` — `reply` is an `mpsc::Sender<Result<(), String>>` the engine answers when the rescan is done. |
-| `Arc<Mutex<LiveState>>` | Phase, tip, the pending overlay and pending txs, `version`, `store_version`, `pending_version`, `progress`, `last_contact`, and the `watch::Sender<LiveView>` it publishes on (D30) — locked only through `util::locked` (poison-tolerant) and only briefly. |
+| `Arc<Mutex<LiveState>>` | Phase, tip, the checked block (`checked_tip`), the pending overlay and pending txs, `version`, `store_version`, `pending_version`, `progress`, `last_contact`, and the `watch::Sender<LiveView>` it publishes on (D30) — locked only through `util::locked` (poison-tolerant) and only briefly. |
 | `Arc<AtomicBool>` **rescanning** | Set by `Engine::rescan` (compare-exchange, so a second request while one is unanswered gets `None` → 409), cleared when the engine answers the waiting rescans or when the command cannot be sent. |
 | `Arc<AtomicBool>` **stop flag** | Set by `Engine::stop` / `Drop` together with the Stop command. Shared with the engine's `ElectrumClient` too (`with_stop`, D44): every call checks it between reply lines and before each pipelined chunk and then returns `provider::Stopped`, and block times aren't retried after it — so a long batch (a rescan's refetch, thousands of txs over Tor) ends within one reply after a Lock instead of running on detached. |
 | a "done" channel | Its sender lives in the thread: when the thread ends — however it ends — the receiver disconnects. `Engine::stop(wait)` waits on it with `recv_timeout(5 s)` (std's `JoinHandle` has no timed join), joins if it ended, else **detaches** (returns `false`; the HTTP response never hangs). |
@@ -165,7 +165,9 @@ per address.
 - `wait_notification(poll = 1 s)` — between waits the engine checks its commands, so a Stop is
   seen within a second when idle (during a call, the call's own deadline bounds the delay).
 - On a notification it **coalesces** for `coalesce = 1 s`: the last status per scripthash, the
-  last tip. A new tip updates the tip (and `version`); statuses of watched scripthashes go
+  last tip. A new tip updates the tip (and `version`) and starts the settle time (`block_settle`
+  = 30 s), and a quiet moment after it names the tip as the checked block (a node may send the
+  changed statuses after the header); statuses of watched scripthashes go
   through [processing](#processing-addresses) (unknown scripthashes are ignored), then the
   pending overlay is recomputed. A burst beyond the history-fetch ceiling is paced, not an
   error: coalescing leaves one queued status per watched address, `refresh` retains the surplus
@@ -469,6 +471,7 @@ What the view carries beyond D27's:
 
 | Field | Meaning |
 |---|---|
+| `checked_tip` | The block up to which the store was last completely checked: the tip a catch-up ended well at, or while Live a new block's tip only once `block_settle` (30 s: ElectrumX sends the header first, then computes and sends the changed statuses within 30 s) has passed since its header and a quiet moment has no notification queued, every changed address announced before then stored; cleared when a rescan from scratch begins, kept while Offline, `None` after an unlock or a restart. The total's age uses it, never `tip`. |
 | `store_version` | The `version` at the last store write — new txs, moved or deleted rows, the end of a rescan. |
 | `pending_version` | The `version` at the last change of the pending transactions (D31). |
 | `progress` | `Walking { checked }` during the walk, `Processing { done, total }` while processing changed addresses; `None` outside a catch-up. |
@@ -547,8 +550,9 @@ any same-origin GET.
   the offline countdown and "ago" are re-rendered every second in 10-second steps (so the live
   region isn't chatty). `asOfText` puts the total's age under it: while histories are being
   read, *still reading your history · this total can still change*; offline or stopped,
-  *as of block N · last contact X ago* when a block is known, else *from the history stored here ·
-  not checked with your node yet*; nothing otherwise.
+  *as of block N · last contact X ago* when `checked_tip` is known (the block up to which the
+  store was completely checked — never the node's newer `tip`), else *from the history stored
+  here · not fully checked with your node yet*; nothing otherwise.
 - All server text reaches the DOM through `textContent`, `title` or `esc()`.
 - Unlock and Lock use `fetch`, not a plain form post: under `Referrer-Policy: no-referrer` a
   navigational form POST carries `Origin: null`, which the Origin guard (correctly) refuses.
@@ -570,8 +574,8 @@ any same-origin GET.
 The page loads it at open (D17) and again whenever an event says the phase, tip, pending amounts
 or the store changed. Under the total `asOfText` gives its age: while histories are read,
 *still reading your history · this total can still change*; offline or stopped, *as of block N ·
-last contact X ago* once the node has given a block since the unlock, else *from the history
-stored here · not checked with your node yet*.
+last contact X ago* once `checked_tip` is known (the block up to which the store was completely
+checked), else *from the history stored here · not fully checked with your node yet*.
 Each request reads the stored UTXOs, the label index and the pending overlay while holding the DB
 lock, taking the live-state lock second (the engine's commit order). It releases both locks before
 the pure portfolio fold, so a request sees a confirmation wholly in the stored rows or wholly

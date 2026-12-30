@@ -36,16 +36,17 @@
   }
 
   // The total's age under it (pure): while histories are being read the total can still change;
-  // offline or stopped, "as of block N · last contact X ago" when a block is known, else that it
-  // comes from the history stored here and hasn't been checked with the node yet; "" otherwise.
+  // offline or stopped, "as of block N · last contact X ago" for the block up to which the store
+  // was completely checked (`checked_tip`, never the node's `tip`), else that it comes from the
+  // history stored here and hasn't been fully checked with the node yet; "" otherwise.
   function asOfText(v, now) {
     if (v?.phase === "catching_up" && v.progress?.stage === "processing" && v.progress.total) {
       return "still reading your history · this total can still change";
     }
     if (!v || !disconnected(v.phase)) return "";
-    if (!known(v.tip)) return "from the history stored here · not checked with your node yet";
+    if (!known(v.checked_tip)) return "from the history stored here · not fully checked with your node yet";
     const ago = known(v.last_contact) ? ` · last contact ${fmtAgo(now - v.last_contact)}` : "";
-    return `as of block ${fmtNum(v.tip)}${ago}`;
+    return `as of block ${fmtNum(v.checked_tip)}${ago}`;
   }
 
   // What a new state means for the page (pure): the portfolio on a store, phase, tip or
