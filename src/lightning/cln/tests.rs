@@ -1299,6 +1299,57 @@ async fn a_cooperative_close_that_failed_and_was_forced_stays_a_force_close() {
     assert_eq!(forced.kind, "force_closing");
 }
 
+/// A peer's commitment can confirm after both sides reached `CLOSINGD_COMPLETE` (our last
+/// signature never reached the peer, or the peer was restored): it is a force close, not closing.
+#[tokio::test]
+async fn the_peers_commitment_after_a_completed_close_is_a_force_close() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    edit_peer(&fake, "ONCHAIN", |c| {
+        c["state_changes"] = mutual_close_changes();
+        // our last transaction is the agreed close; the peer's commitment confirmed instead
+        c["scratch_txid"] = json!("cc".repeat(32));
+    });
+    let pending = cln(&fake, None).pending_channels().await.unwrap();
+    let c = pending
+        .channels
+        .iter()
+        .find(|c| c.closing_txid == Some("e6".repeat(32)))
+        .expect("the closed channel");
+    assert_eq!(c.kind, "force_closing");
+    assert_eq!(
+        (c.limbo, c.blocks_til_maturity, c.approximate),
+        (0, None, false)
+    );
+    assert_eq!(pending.total_limbo, 120_000, "only the unconfirmed close");
+}
+
+/// With no `channel_close` move known (no move yet, or a rune without `listchainmoves`),
+/// `CLOSINGD_COMPLETE` alone still reads as a completed cooperative close (guard: this passes
+/// before and after the fix).
+#[tokio::test]
+async fn a_completed_cooperative_close_without_a_known_spending_transaction_stays_closing() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let id = force_close_channel(&fake);
+    fake.ledger().chain_moves.retain(|m| {
+        !(m["account_id"].as_str() == Some(id.as_str()) && m["primary_tag"] == "channel_close")
+    });
+    edit_peer(&fake, "ONCHAIN", |c| {
+        c["state_changes"] = mutual_close_changes();
+    });
+    let pending = cln(&fake, None).pending_channels().await.unwrap();
+    let c = pending
+        .channels
+        .iter()
+        .find(|c| c.channel_point == format!("{}:0", "e5".repeat(32)))
+        .expect("the closed channel");
+    assert_eq!(c.kind, "closing");
+    assert_eq!(c.closing_txid, None);
+    assert_eq!(
+        (c.limbo, c.blocks_til_maturity, c.approximate),
+        (0, None, false)
+    );
+}
+
 /// Once a non-HTLC chain move spends our force-close commitment, the main output is swept and
 /// nothing is waiting to unlock.
 #[tokio::test]

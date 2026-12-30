@@ -55,9 +55,12 @@
 //!   its point is known, and a state this version doesn't know is a pending channel of kind
 //!   `unknown` with its state name (D62 §5), outside the open channels and the balance sums. A
 //!   `FUNDING_SPEND_SEEN` or `ONCHAIN` channel whose `state_changes` reached
-//!   `CLOSINGD_COMPLETE` is a confirmed cooperative close: it maps to `closing` with `limbo` 0
-//!   and no maturity, not `force_closing`; one that stopped at `CLOSINGD_SIGEXCHANGE` and was
-//!   then forced, or whose history is missing, stays `force_closing` (D62's amendment). An
+//!   `CLOSINGD_COMPLETE` is an agreed cooperative close: it maps to `closing` with `limbo` 0
+//!   and no maturity when the `channel_close` move is unknown (no move yet, or a rune without
+//!   `listchainmoves`) or its spending transaction equals `scratch_txid`; if the move names
+//!   another spending transaction, a peer commitment confirmed and it stays `force_closing` with
+//!   no locked money. One that stopped at `CLOSINGD_SIGEXCHANGE` and was then forced, or whose
+//!   history is missing, stays `force_closing` (D62's amendment). An
 //!   opening channel with no amounts also adds nothing to the balance instead of refusing it.
 //!   `scratch_txid` is never a
 //!   closing txid — a `channel_close` chain move names the actual close transaction when it
@@ -602,14 +605,14 @@ impl LightningNode for Cln {
             let Some(mut kind) = channel_kind(&c.state) else {
                 continue;
             };
-            let confirmed_cooperative = cooperative_close_confirmed(c);
-            if confirmed_cooperative {
+            let cooperative_agreed = cooperative_close_agreed(c);
+            if cooperative_agreed {
                 kind = "closing";
             }
             if kind == "opening" && c.funding_point("channel list")?.is_none() {
                 continue; // no funding point yet: not listed and not counted
             }
-            pending.push((c, kind, confirmed_cooperative));
+            pending.push((c, kind, cooperative_agreed));
         }
         if self.chain_moves_allowed
             && pending
@@ -621,7 +624,7 @@ impl LightningNode for Cln {
         // What the locked-money rule needs from the chain-move facts (no awaits under the lock).
         let mut items = Vec::with_capacity(pending.len());
         let mut need_height = false;
-        for (c, kind, confirmed_cooperative) in pending {
+        for (c, mut kind, mut cooperative_agreed) in pending {
             let (close, swept) = if matches!(kind, "closing" | "force_closing") {
                 let chain = locked(&self.chain);
                 let close = c
@@ -633,13 +636,20 @@ impl LightningNode for Cln {
             } else {
                 (None, false)
             };
+            if cooperative_agreed
+                && let Some(spent) = close.as_ref().and_then(|e| e.spending_txid.as_deref())
+                && c.scratch_txid.as_deref().and_then(txid_of).as_deref() != Some(spent)
+            {
+                kind = "force_closing"; // a peer commitment confirmed, not the agreed close
+                cooperative_agreed = false;
+            }
             let locked_money = if kind == "force_closing" {
                 locked_money(c, close.as_ref()).filter(|_| !swept)
             } else {
                 None
             };
             need_height |= locked_money.is_some();
-            items.push((c, kind, close, locked_money, confirmed_cooperative));
+            items.push((c, kind, close, locked_money, cooperative_agreed));
         }
         let current = if need_height {
             Some(self.current_block_height().await?)
@@ -648,7 +658,7 @@ impl LightningNode for Cln {
         };
         let mut channels = Vec::with_capacity(items.len());
         let mut total_limbo = 0u64;
-        for (c, kind, close, locked_money, confirmed_cooperative) in items {
+        for (c, kind, close, locked_money, cooperative_agreed) in items {
             let what = "channel list";
             let remote_pubkey = checked(what, history::check_pubkey(&c.peer_id))?;
             let channel_point = c.funding_point(what)?.unwrap_or_default();
@@ -665,8 +675,8 @@ impl LightningNode for Cln {
             };
             let closing_txid = close.as_ref().and_then(|e| e.spending_txid.clone());
             let (limbo, blocks_til_maturity, approximate) =
-                if kind == "opening" || confirmed_cooperative {
-                    // Opening, or the close confirmed: our output is already on-chain.
+                if kind == "opening" || cooperative_agreed {
+                    // Opening, or the agreed close confirmed: our output is already on-chain.
                     (0, None, false)
                 } else if kind == "closing" {
                     (local, None, true)
@@ -1017,11 +1027,15 @@ fn channel_kind(state: &str) -> Option<&'static str> {
     }
 }
 
-/// Did a cooperative close confirm? The funding output is spent (`FUNDING_SPEND_SEEN` or
-/// `ONCHAIN`) and `state_changes` reached `CLOSINGD_COMPLETE`, which both sides reach only after
-/// signing the mutual close. A close that stopped at `CLOSINGD_SIGEXCHANGE` and was then forced
-/// never shows it; a missing history keeps the cautious force-closing mapping.
-fn cooperative_close_confirmed(c: &RawPeerChannel) -> bool {
+/// Did both sides agree on a cooperative close? `state_changes` reached `CLOSINGD_COMPLETE`,
+/// which both sides reach only after signing the mutual close, and the funding output is spent
+/// (`FUNDING_SPEND_SEEN` or `ONCHAIN`). That alone does not prove the agreed transaction
+/// confirmed: a peer commitment can confirm after the agreement (our last signature never
+/// reached the peer, the peer was restored from a backup, or the agreed transaction was stuck).
+/// The caller keeps `closing` only when no spending transaction is known or it equals
+/// `scratch_txid`; a close that stopped at `CLOSINGD_SIGEXCHANGE` and was then forced never
+/// shows `CLOSINGD_COMPLETE`, and a missing history keeps the cautious force-closing mapping.
+fn cooperative_close_agreed(c: &RawPeerChannel) -> bool {
     matches!(c.state.as_str(), "FUNDING_SPEND_SEEN" | "ONCHAIN")
         && c.state_changes.as_ref().is_some_and(|changes| {
             changes

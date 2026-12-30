@@ -174,9 +174,12 @@ listchainmoves` reason.
   `CHANNELD_AWAITING_SPLICE` channels (`active = peer_connected`); `pending_channels` maps the opening, cooperative-closing,
   force-closing and unknown states (`unknown` keeps the node's state name, outside the open
   channels and balance sums). A `FUNDING_SPEND_SEEN` or `ONCHAIN` channel whose `state_changes`
-  reached `CLOSINGD_COMPLETE` is a confirmed cooperative close and maps to `closing` with
-  `limbo` 0, no maturity and `approximate` false; one that stopped at `CLOSINGD_SIGEXCHANGE` and
-  was then forced, or whose history is missing, stays `force_closing` (D62's amendment).
+  reached `CLOSINGD_COMPLETE` is an agreed cooperative close: it maps to `closing` with
+  `limbo` 0, no maturity and `approximate` false when the `channel_close` move is unknown (no
+  move yet, or a rune without `listchainmoves`) or its spending transaction equals
+  `scratch_txid`; if the move names another spending transaction, a peer commitment confirmed
+  and it stays `force_closing` with no locked money. One that stopped at `CLOSINGD_SIGEXCHANGE`
+  and was then forced, or whose history is missing, stays `force_closing` (D62's amendment).
   `balance` sums open `spendable_msat` / `receivable_msat` as
   `local` / `remote`, on each open channel `owned` as `to_us_msat` less outgoing HTLCs (the
   offered HTLCs stay in `to_us_msat` until fulfilled; a channel without `to_us_msat` falls back to

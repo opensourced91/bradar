@@ -693,13 +693,17 @@ transaction or locked money (and closed channels without their close heights or 
 the closed list stays unavailable through the existing `ClosedChannels` permission
 (`listclosedchannels + listchainmoves`). No new request and no schema change.
 
-**2026-12-30 — a confirmed cooperative close is closing, not force-closing.** For §3, a channel
-in `FUNDING_SPEND_SEEN` or `ONCHAIN` whose `state_changes` reached `CLOSINGD_COMPLETE` is a
-confirmed cooperative close: it maps to `closing` with `limbo` 0, no blocks to maturity and
-`approximate` false, not `force_closing`, while `closing_txid` still comes from the
-`channel_close` move. A close that reached only `CLOSINGD_SIGEXCHANGE` (for example one that
-failed during signing and was then forced) keeps `force_closing`, and a missing history or state
-stays `force_closing`; the free-text `status` is not parsed. No new request and no schema change.
+**2026-12-30 — an agreed cooperative close is closing only when its transaction confirmed.**
+For §3, a channel in `FUNDING_SPEND_SEEN` or `ONCHAIN` whose `state_changes` reached
+`CLOSINGD_COMPLETE` is an agreed cooperative close: it maps to `closing` with `limbo` 0, no
+blocks to maturity and `approximate` false, not `force_closing`, when the `channel_close` move
+is unknown (no move yet, or a rune without `listchainmoves`) or its `spending_txid` equals the
+channel's `scratch_txid`, while `closing_txid` still comes from the `channel_close` move. When
+the move names a different spending transaction, a peer commitment confirmed after the
+agreement and the channel stays `force_closing`, with no locked money. A close that reached only
+`CLOSINGD_SIGEXCHANGE` (for example one that failed during signing and was then forced) keeps
+`force_closing`, and a missing history or state stays `force_closing`; the free-text `status` is
+not parsed. No new request and no schema change.
 
 **2026-12-30 — a swept force close has no locked money.** For §3 and the 2026-12-20 locked-money
 amendment, our force-closing channel shows no locked money once a non-HTLC chain move

@@ -44,12 +44,12 @@ one, see [Connect your Lightning node](settings.md#connect-your-lightning-node).
   channels come first, then the largest; beyond five, **Show N more channels** lists the rest.
 - **Opening and closing** — channels being opened or closed: what is yours, what is on its way
   back on-chain, and for a force-close how many blocks until you can sweep it (or that you can
-  sweep it now). A cooperative close that has confirmed still reads *Closing* until the node
-  forgets the channel, with nothing on its way back; a close that failed during signing and was
-  then forced reads *Force-closing*. After a force close's main output is swept, nothing is
-  shown as waiting to unlock. Core Lightning's locked amount is approximate — fees and pending
-  HTLCs aren't counted — and the page says so. A pending state Core Lightning adds later is shown
-  as *Unknown (STATE)* until the app knows it.
+  sweep it now). A cooperative close whose transaction confirmed still reads *Closing* until the
+  node forgets the channel, with nothing on its way back; a forced close reads *Force-closing*,
+  even when both sides had agreed on a cooperative close. After a force close's main output is
+  swept, nothing is shown as waiting to unlock. Core Lightning's locked amount is approximate —
+  fees and pending HTLCs aren't counted — and the page says so. A pending state Core Lightning
+  adds later is shown as *Unknown (STATE)* until the app knows it.
 - **Closed channels** — click to open: how each one was closed (*Closed together*,
   *Force-closed by you* / *by the peer* for LND; *Closed by you*, *Closed by the peer*, *Closed
   after a protocol error*, *Closed on-chain while offline* or *Closed* when Core Lightning states
