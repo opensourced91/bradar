@@ -123,9 +123,21 @@
     history: () => renderHistory(),
   };
   const shownView = () => S.hist.shown ? "history" : S.tab;
+  // The containers each label-editing view draws its editor into, and whether one of them holds
+  // the editor in `S.edit`. Used to drop the editor only when its own view removes it and to
+  // clear a stale hidden editor when another view opens one.
+  const LABEL_VIEW_BOXES = { activity: ["tx-list", "tx-focus"], coins: ["coins-table"] };
+  const editorKeysIn = view => (LABEL_VIEW_BOXES[view] || []).flatMap(id => $(id) ? [editorKey($(id).innerHTML)] : []).filter(Boolean);
+  const viewHasEditor = view => editorKeysIn(view).length > 0;
+  function viewHasCurrentEditor(view) {
+    const key = currentEditorKey();
+    return !!key && editorKeysIn(view).includes(key);
+  }
   // Focus across a redraw (D58): give it back to the element with the same id, with the caret
-  // where it was, without scrolling. A control that isn't drawn yet (its row reloads after a
-  // save) is awaited until a redraw brings it, unless the user moves the focus meanwhile.
+  // where it was, without scrolling. A focused control without an id is matched by what it is
+  // (tag, href, data attributes, words, and its place among equal controls in its nearest id
+  // container). A control that isn't drawn yet (its row reloads after a save) is awaited until
+  // a redraw brings it, unless the user moves the focus meanwhile.
   let awaited = null;
   function focusId(id) {
     const el = document.getElementById(id);
@@ -143,31 +155,87 @@
     if (!focusId(id)) awaited = id;
   }
   function cancelFocusWait() { awaited = null; }
+  // Has the user not moved the focus while an await was running? True when nothing has it, or
+  // when it is still on a control a redraw has just hidden or removed.
+  function focusIdle() {
+    const a = document.activeElement;
+    if (!a || a === document.body || a === document.documentElement) return true;
+    return typeof a.closest === "function" && !!a.closest("[hidden]");
+  }
+  const cssValue = v => String(v).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\a ").replace(/\r/g, "\\d ");
+  function focusDescriptor(el) {
+    if (!el || !el.tagName) return null;
+    if (el.id) return { id: el.id };
+    const tag = el.tagName.toLowerCase();
+    const attrs = [];
+    if (el.attributes && typeof el.attributes.length === "number") {
+      for (let i = 0; i < el.attributes.length; i++) {
+        const a = el.attributes[i];
+        if (a && (a.name === "href" || a.name === "title" || a.name.startsWith("data-"))) attrs.push([a.name, a.value]);
+      }
+    } else if (el.attrs && typeof el.attrs === "object") {
+      for (const k of Object.keys(el.attrs)) if (k === "href" || k === "title" || k.startsWith("data-")) attrs.push([k, el.attrs[k]]);
+      for (const [k, v] of Object.entries(el.dataset || {})) {
+        const n = "data-" + k.replace(/[A-Z]/g, c => "-" + c.toLowerCase());
+        if (!attrs.some(x => x[0] === n)) attrs.push([n, v]);
+      }
+    }
+    const selector = tag + attrs.map(([n, v]) => `[${n}="${cssValue(v)}"]`).join("");
+    const text = String(el.textContent || "").trim().slice(0, 200);
+    let rootId = "", root = document.body;
+    if (typeof el.closest === "function") {
+      const anc = el.closest("[id]");
+      if (anc && anc !== el && anc.id) { rootId = anc.id; root = anc; }
+    }
+    let index = 0;
+    if (root && typeof root.querySelectorAll === "function") {
+      const nodes = Array.from(root.querySelectorAll(selector))
+        .filter(n => String(n.textContent || "").trim().slice(0, 200) === text);
+      const at = nodes.indexOf(el);
+      if (at >= 0) index = at;
+    }
+    return { selector, rootId, index, text };
+  }
+  function restoreDescriptor(t) {
+    const root = t.rootId ? document.getElementById(t.rootId) : document.body;
+    if (!root || typeof root.querySelectorAll !== "function") return false;
+    let nodes;
+    try { nodes = Array.from(root.querySelectorAll(t.selector)); } catch (_) { return false; }
+    const el = nodes.filter(n => String(n.textContent || "").trim().slice(0, 200) === t.text)[t.index];
+    if (!el) return false;
+    if (el !== document.activeElement) el.focus({ preventScroll: true });
+    return document.activeElement === el;
+  }
   function keepFocus() {
     const was = document.activeElement;
     const idle = !was || was === document.body;
     if (!idle) awaited = null;
-    const target = idle ? awaited : (was && was.id ? was.id : null);
-    const from = was && typeof was.selectionStart === "number" ? was.selectionStart : null;
-    const to = was && typeof was.selectionEnd === "number" ? was.selectionEnd : null;
+    const target = idle ? (awaited ? { id: awaited } : null) : focusDescriptor(was);
+    const from = !idle && was && typeof was.selectionStart === "number" ? was.selectionStart : null;
+    const to = !idle && was && typeof was.selectionEnd === "number" ? was.selectionEnd : null;
     return () => {
       if (!target) return;
-      if (!focusId(target)) {
-        if (idle) awaited = target;
+      if (idle) {
+        if (!focusId(target.id)) { awaited = target.id; return; }
+        awaited = null;
         return;
       }
-      awaited = null;
-      const el = $(target);
-      if (el && from !== null && el.setSelectionRange) el.setSelectionRange(from, to);
+      if (was && document.activeElement === was) return; // its container was not redrawn
+      if (target.id) {
+        if (!focusId(target.id)) return;
+        const el = $(target.id);
+        if (el && from !== null && el.setSelectionRange) el.setSelectionRange(from, to);
+      } else restoreDescriptor(target);
     };
   }
   function draw(view) {
     S.dirty.delete(view);
     S.drawn.add(view);
-    const back = keepFocus();
-    const hadEditor = labelEditorOpen();
+    const shown = shownView() === view;
+    const back = shown ? keepFocus() : () => {};
+    const held = viewHasCurrentEditor(view);
     RENDERERS[view]();
-    if (hadEditor) dropMissingEditor();
+    if (!S.hide && held && !viewHasCurrentEditor(view)) S.edit = null;
     back();
   }
   // `views` changed: the one on screen is re-rendered now, the others when they are shown — a
@@ -272,7 +340,7 @@
       const page = await r.json();
       S.recent = { loaded: true, items: page.items || [], pending: page.pending || [],
                    available: page.pending_available !== false };
-      renderOverview();
+      draw("overview");
     } catch (e) {
       S.stale.recent = true;
       $("recent").replaceChildren(Object.assign(document.createElement("p"),

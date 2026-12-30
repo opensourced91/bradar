@@ -126,19 +126,26 @@ part:
   and error lines in `S.edit`, which `editorHTML` draws into the editor; each label button has
   an id of its own (its kind, its reference and the detail it sits in, or Coins' own) and the
   editor keeps that id, since Activity, hidden, may hold the same coin's button and one
-  transaction can be shown in the list and the selected panel. `draw` captures the focused
-  element's id and caret before rendering and restores them afterwards with
-  `focus({ preventScroll: true })` (`keepFocus`, `focusId`), without scrolling; it moves the
-  focus only to an element the user was on, a control just opened, or the opener on close.
-  After a save the button that opened the editor is drawn when its row reloads: `focusSoon`
-  waits for it and gives up if the user moves the focus; Cancel, Escape and the other closing
-  actions return the focus to it at once. A row that disappears while its editor is open drops
-  the editor without moving the focus elsewhere. Every disclosure (`<details>`) is drawn by
-  `detailsHTML` with a stable id and a summary id: its open state is kept in `S.fold` like the
-  long lists' folds, and a redraw restores the focus to its summary. A coin's open button names
-  its coin in its screen-reader text: its amount, unless amounts are hidden, and its outpoint.
-  Escape closes the rescan and remove-wallet questions and returns the focus to the button
-  that opened them.
+  transaction can be shown in the list and the selected panel. Only one editor is in the
+  document: opening or closing one also redraws a hidden view that still held an old editor.
+  A save remembers the editor it started from, so a late answer closes or writes an error into
+  that editor only, never another one opened meanwhile. `draw` captures the focused element
+  and restores it afterwards with `focus({ preventScroll: true })` (`keepFocus`, `focusId`),
+  without scrolling: by id, or for a control without one by its tag, href and data attributes,
+  its words and its place among equal controls in its nearest id container. The redraws caused
+  by data go through `draw` too (coin history, recent rows, the Coins search), and a waiting
+  focus / a focus after a save or an import gives way when the user moves the focus meanwhile.
+  A control not drawn yet (its row reloads after a save) is awaited until a redraw brings it:
+  `focusSoon` waits for it and gives up if the user moves the focus; Cancel, Escape and the
+  other closing actions return the focus to the opener at once. A row that disappears while
+  its editor is open drops the editor without moving the focus elsewhere. Every disclosure
+  (`<details>`) is drawn by `detailsHTML` with a stable id and a summary id: its open state is
+  kept in `S.fold` like the long lists' folds, its key built from what the item is about (its
+  kind, coins, groups, wallet, inputs or outputs) so an item added or removed above does not
+  open or close another, and a redraw restores the focus to its summary. A coin's open button
+  names its coin in its screen-reader text: its amount, unless amounts are hidden, and its
+  outpoint. Escape closes the rescan and remove-wallet questions and returns the focus to the
+  button that opened them.
 
 The page never decides what a wallet *is*: type labels, the multisig flag and the first receive
 address come from the server (`config::wallet_kind`, `Wallet::first_address`).

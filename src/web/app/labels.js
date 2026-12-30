@@ -2,10 +2,15 @@
   // POST one label; the stored text (null = removed), or undefined on failure (shown in
   // `errorId`). Toasts "Label saved" / "Label removed" and refreshes what shows labels.
   // The editor's error line is also kept in S.edit, so a redraw shows it again.
-  async function postLabel(kind, ref, text, errorId) {
+  async function postLabel(kind, ref, text, errorId, edit = null) {
     const say = msg => {
+      if (errorId === "lbl-edit-error") {
+        if (S.edit !== edit) return; // a late answer never writes into another editor
+        showError(errorId, msg);
+        S.edit.error = msg || "";
+        return;
+      }
       showError(errorId, msg);
-      if (errorId === "lbl-edit-error" && S.edit) S.edit.error = msg || "";
     };
     say("");
     try {
@@ -48,7 +53,15 @@
     if (S.coins.q) searchCoins();
     await loadPortfolio();
   }
-  function rerenderLabels() { refresh("activity", "coins"); }
+  function rerenderLabels() {
+    refresh("activity", "coins");
+    // A hidden view can keep the old markup of an editor opened before the user moved to another
+    // tab. When another editor opens or one closes, redraw such a view too, so only one editor
+    // is ever in the document.
+    for (const v of ["activity", "coins"]) {
+      if (v !== shownView() && viewHasEditor(v)) draw(v);
+    }
+  }
   // Keep what is typed in the open label editor (its label, Source field and error lines) in
   // S.edit, so a redraw draws it again. The input and change handlers call this after updating
   // the fields; a draw must not read the old mark-up when another editor is being opened.
@@ -63,14 +76,6 @@
     const sourceErr = $("lbl-edit-source-error");
     if (sourceErr && sourceErr.isConnected) S.edit.sourceError = sourceErr.textContent;
   }
-  // Is the open label editor on the page? A redraw that removes its row drops the editor state
-  // instead of bringing it back on a later render.
-  function labelEditorOpen() {
-    if (!S.edit) return false;
-    const input = $("lbl-edit-input");
-    return !!(input && input.isConnected);
-  }
-  function dropMissingEditor() { if (S.edit && !labelEditorOpen()) S.edit = null; }
   // Close the open label editor; the focus goes back to the button that opened it.
   function closeLabelEditor() {
     const opener = S.edit && S.edit.opener;
@@ -121,6 +126,7 @@
     if (S.hide || !TXID.test(String(txid))) return;
     S.edit = { kind: "tx", ref: txid, scope: "focus", opener: labelBtnId("tx", txid, "focus"), preset: "kyc" };
     loadLabelSources(true);
+    rerenderLabels();
     const target = `#activity?tx=${txid}`;
     if (location.hash === target) { showTab("activity", false); showTxFocus(txid); } else location.hash = target;
   }
@@ -135,6 +141,7 @@
     } else if (act === "cancel") {
       closeLabelEditor();
     } else if (act === "save" || act === "remove") {
+      const edit = S.edit;
       if (act === "save" && !commitSourceField("lbl-edit")) {
         keepLabelDraft();
         $("lbl-edit-source")?.focus();
@@ -142,8 +149,8 @@
       }
       keepLabelDraft();
       const text = act === "save" ? $("lbl-edit-input").value : "";
-      const saved = await postLabel(btn.dataset.kind, btn.dataset.ref, text, "lbl-edit-error");
-      if (saved !== undefined) closeLabelEditor();
+      const saved = await postLabel(btn.dataset.kind, btn.dataset.ref, text, "lbl-edit-error", edit);
+      if (saved !== undefined && S.edit === edit) closeLabelEditor();
     }
   }
   function onLabelInput(e) {
@@ -374,7 +381,7 @@
       if (r.status === 200) {
         const j = await r.json();
         resetImport();
-        $("lbl-choose").focus({ preventScroll: true });
+        if (focusIdle()) $("lbl-choose").focus({ preventScroll: true });
         toast(importedText(j));
         loadLabelCounts();
         afterLabelsChanged();

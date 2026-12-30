@@ -77,7 +77,7 @@ inline before anything happens.
   **Save wallets** and your passphrase.
 - **Remove** is at the bottom of a wallet's editor: **Remove wallet…** asks *Remove 'Spending'?
   When you save, its stored history and its labels are deleted from this device.* — **Remove**
-  takes it out of the list, **Cancel** keeps it. Nothing is deleted until you save.
+  takes it out of the list, **Cancel** or **Escape** keeps it. Nothing is deleted until you save.
 - **Origin** (**Unknown** · **KYC** · **non-KYC**) is the wallet's default
   [origin](everyday-use.md#origin-kyc-or-non-kyc): every coin of the wallet whose labels have no `#kyc` or
   `#nokyc` tag takes it. A wallet with a default shows it on its row. Changing it deletes
@@ -462,7 +462,8 @@ re-reads every address's history and fetches every transaction again, fixing wha
 and filling in any details missing. With a Lightning node configured, **its stored payments,
 invoices and channel transactions are deleted first**, then fetched again from the node. Those
 Lightning entries can disappear at once and remain missing while the node cannot answer.
-**Rescan from scratch…** asks first; confirm with **Rescan** and watch the status pill. Your
+**Rescan from scratch…** asks first; confirm with **Rescan**, or **Cancel** or **Escape** to
+close the question, and watch the status pill. Your
 **on-chain transactions and labels stay**; nothing on-chain is deleted. Over Tor it can take a
 few minutes. If you lock (or the app locks itself) before it finishes,
 it carries on at the next unlock. Asking again meanwhile says *A rescan is already running, or

@@ -134,8 +134,49 @@
           advItems[0].includes('<p class="adv-title" id="adv-1" tabindex="-1">') && advItems[1].includes('id="adv-2"') &&
           advItems[0].includes('data-gref="A"') && unesc(advItems[1].replace(/<[^>]*>/g, "")).includes("Never spend your unlinked KYC coin with your unlinked non-KYC coin"),
           "never mix: group A with the loose non-KYC coin; the loose KYC coin with it");
-    check(advItems.every(a => /<details class="pv-why" id="detail-adv-why-\d+"><summary id="detail-adv-why-\d+-sum">Why\? · What you can do<\/summary>/.test(a) && a.includes("<b>What you can do:</b>")),
+    check(advItems.every(a => /<details class="pv-why" id="detail-adv-[^"]+"><summary id="detail-adv-[^"]+-sum">Why\? · What you can do<\/summary>/.test(a) && a.includes("<b>What you can do:</b>")),
           "each piece of advice has its Why? · What you can do");
+    {
+      // A detail's key is what the item is about, not its place: adding or removing an item
+      // above an opened one keeps it opened, and opens nothing else.
+      const advSaved = BT.S.privacy.advice;
+      const advItemOf = (html, needle) => html.split('<li class="pv-item adv">').slice(1).find(x => x.includes(needle)) || "";
+      const secondNeedle = "Never spend your unlinked KYC coin";
+      const detInfo = (html, id) => {
+        const m = new RegExp(`<details class="pv-why" id="${id}"([^>]*)>`).exec(html);
+        return m ? m[1] : null;
+      };
+      const advSecondItem = advItemOf(PT, secondNeedle);
+      const advSecondWhy = /<details class="pv-why" id="(detail-[^"]+)"/.exec(advSecondItem)[1];
+      BT.S.fold.add(advSecondWhy);
+      BT.S.privacy.advice = [{ kind: "freeze_dust", coins: [], level: "note" }, ...advSaved];
+      const advShifted = BT.privacyTabHTML();
+      const shiftedItem = advItemOf(advShifted, secondNeedle);
+      const advFirstNew = /<details class="pv-why" id="(detail-[^"]+)"/.exec(advShifted)[1];
+      check(advFirstNew !== advSecondWhy && shiftedItem.includes(`id="${advSecondWhy}"`) &&
+            !/\bopen\b/.test(detInfo(advShifted, advFirstNew) || "") &&
+            /\bopen\b/.test(detInfo(shiftedItem, advSecondWhy) || ""),
+            "a new advice item above leaves the opened one opened and the new one closed");
+      BT.S.privacy.advice = advSaved;
+      check(/\bopen\b/.test(detInfo(advItemOf(BT.privacyTabHTML(), secondNeedle), advSecondWhy) || ""),
+            "removing the item above keeps the opened advice item opened");
+      BT.S.fold.delete(advSecondWhy);
+      // The same identity rule applies to a finding's Why?.
+      const fBase = fx("detail_sent");
+      const fA = { kind: "merged_coins", count: 2, level: "caution", inputs: [0, 1], outputs: [] };
+      const fB = { kind: "dust", value: 546, level: "caution", inputs: [], outputs: [1] };
+      const fItemOf = (html, needle) => html.split('<li class="pv-item">').slice(1).find(x => x.includes(needle)) || "";
+      const fOrig = BT.privacyHTML({ ...fBase, privacy: [fA, fB] });
+      const fBItem = fItemOf(fOrig, "A tiny coin");
+      const fId = /<details class="pv-why" id="(detail-[^"]+)"/.exec(fBItem)[1];
+      BT.S.fold.add(fId);
+      const fNew = BT.privacyHTML({ ...fBase, privacy: [{ kind: "address_reuse", times: 2, level: "caution", inputs: [], outputs: [0] }, fA, fB] });
+      const fFirst = tagsIn(fNew, n => n === "details")[0].attrs.id;
+      check(fFirst !== fId && fItemOf(fNew, "A tiny coin").includes(`id="${fId}"`) &&
+            !("open" in tagsIn(fNew, n => n === "details")[0].attrs) && /\bopen\b/.test(detInfo(fNew, fId) || ""),
+            "a new finding above leaves the opened one opened and the new one closed");
+      BT.S.fold.delete(fId);
+    }
     check(advItems[0].includes('<button type="button" class="chip" data-coin-go="'), "a loose coin shows as a chip, a button to its row (the groups have their letters)");
     {
       const goRef = /data-coin-go="([^"]+)"/.exec(advItems[0])[1];
@@ -154,7 +195,7 @@
     $("privacy-body").click(targetFor(rowBtn2())); await settle();
     PT = $("privacy-body").innerHTML;
     check(rowBtn2().attrs["aria-expanded"] === "true" && PT.includes(`id="pvc-${rowRef.replace(":", "-")}"`) &&
-          PT.includes("This coin, marked non-KYC, is linked to 1 coin known to a KYC source") && PT.includes(`href="#activity?tx=${pvFx.coins[1].txid}">View transaction</a>`) &&
+          PT.includes("This coin, marked non-KYC, is linked to 1 coin known to a KYC source") && PT.includes(`id="pvn-view-${pvFx.coins[1].txid}-${pvFx.coins[1].vout}" href="#activity?tx=${pvFx.coins[1].txid}">View transaction</a>`) &&
           !PT.includes("data-pv-group"), "clicking it opens the coin's notes (the Coins renderer), with a link to its tx");
     $("privacy-body").click(targetFor(rowBtn2())); await settle();
     check(!$("privacy-body").innerHTML.includes(`id="pvc-`), "…and closes them again");

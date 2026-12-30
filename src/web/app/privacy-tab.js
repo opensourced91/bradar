@@ -595,8 +595,9 @@
     const fold = foldMore(lines.map(l => l.html), lines.length <= FP_ALL ? lines.length : Math.max(tagged, FP_MIN), "traits", `fp-${w.wallet}-more`);
     // Its change habit is said in What you can do (with this count); other findings stay here.
     const said = refs.length > 0;
-    const notes = wnotes.filter(n => !(said && n?.kind === "change_position"))
-      .map((n, i) => findingHTML({ ...n, outputs: [], inputs: [] }, {}, false, "", `fp-${w.wallet}-${i}`)).filter(Boolean);
+    const wnotesShown = wnotes.filter(n => !(said && n?.kind === "change_position"));
+    const fpKeys = uniqueKeys(wnotesShown, n => idSafe(`fp-${w.wallet}-${findingIdentity(n)}`));
+    const notes = wnotesShown.map((n, i) => findingHTML({ ...n, outputs: [], inputs: [] }, {}, false, "", fpKeys[i])).filter(Boolean);
     const missing = Number(w.missing) || 0;
     const span = fpSpanText(w);
     return `<section class="gcard fpcard" aria-label="${esc(walletName(w.wallet))}">
@@ -622,7 +623,30 @@
   }
   // One item of What you can do (pure): its number `n` (the evidence cards point back to it),
   // its level chip, title, one sentence, the coins or the fingerprint it concerns, Why?.
-  function adviceItemHTML(a, groups, all, n = 0) {
+  // What a piece of advice is about (its kind and the groups, coins, wallet or sources),
+  // independent of its place in the list: a new item above it does not change its key.
+  const groupIdentity = (groups, i) => {
+    const g = Array.isArray(groups) ? groups[i] : null;
+    if (!g) return `g${Number.isInteger(i) ? i : "?"}`;
+    if (typeof g.letter === "string" && g.letter) return `L${g.letter}`;
+    return `C${Array.isArray(g.coins) ? g.coins.slice().sort().join(",") : ""}`;
+  };
+  function adviceIdentity(a, groups) {
+    const sorted = xs => (Array.isArray(xs) ? xs.map(String).sort().join(",") : "");
+    switch (a?.kind) {
+      case "never_mix": return idSafe(`never_mix:${sorted(asIdx(a.kyc).map(i => groupIdentity(groups, i)))}|${sorted(asIdx(a.non_kyc).map(i => groupIdentity(groups, i)))}|${sorted(a.sources)}`);
+      case "keep_apart": return idSafe(`keep_apart:${groupIdentity(groups, a.group)}|${sorted(a.sources)}`);
+      case "keep_sources_apart": return idSafe(`keep_sources_apart:${sorted((Array.isArray(a.by_source) ? a.by_source : []).map(s => s?.source))}`);
+      case "freeze_dust": return idSafe(`freeze_dust:${sorted(a.coins)}`);
+      case "change_with_mixed": return idSafe(`change_with_mixed:${sorted([...(Array.isArray(a.change) ? a.change : []), ...(Array.isArray(a.mixed) ? a.mixed : [])])}`);
+      case "mixed_together": return idSafe(`mixed_together:${sorted(a.coins)}`);
+      case "same_address": return idSafe(`same_address:${groupIdentity(groups, a.group)}|${sorted(a.coins)}`);
+      case "close_in_time": return idSafe(`close_in_time:${sorted((Array.isArray(a.pairs) ? a.pairs : []).map(p => Array.isArray(p) ? p.map(i => groupIdentity(groups, i)).sort().join("-") : ""))}`);
+      case "change_position": return idSafe(`change_position:${a.wallet ?? ""}|${a.position ?? ""}`);
+      default: return idSafe(String(a?.kind || "advice"));
+    }
+  }
+  function adviceItemHTML(a, groups, all, n = 0, key = "") {
     if (!a || !hasOwn(ADVICE, a.kind) || !hasOwn(LEVEL_NAMES, a.level)) return "";
     const k = ADVICE[a.kind];
     const chips = k.coins(a, groups).map(r => all.get(r)).filter(Boolean).map(x => chipHTML(x, true));
@@ -631,16 +655,26 @@
     }
     const detail = k.detail ? k.detail(a, groups, all, n) : "";
     const num = n ? `<span class="adv-n" aria-hidden="true">${fmtNum(n)}.</span>` : "";
+    const whyKey = key || `adv-${adviceIdentity(a, groups)}`;
     return `<li class="pv-item adv"><div class="pv-line">${num}${badgeHTML(a.level)}<div class="adv-body">` +
       `<p class="adv-title"${n ? ` id="adv-${n}" tabindex="-1"` : ""}>${k.title(a, groups, n)}</p><p class="adv-d">${k.text(a, groups, all, n)}</p>${detail}` +
       `${chips.length ? `<span class="chips">${chips.join("")}</span>` : ""}</div></div>` +
-      detailsHTML(`adv-why-${n || a.kind}`, "pv-why", "Why? · What you can do",
+      detailsHTML(`${whyKey}-why`, "pv-why", "Why? · What you can do",
         `<p>${esc(k.why)}</p><p><b>What you can do:</b> ${esc(k.todo)}</p>`) + `</li>`;
   }
   const ADVICE_SHOWN = 5;
   function adviceHTML(advice, groups, all) {
     let n = 0;
-    const items = advice.map(a => { const h = adviceItemHTML(a, groups, all, n + 1); if (h) n += 1; return h; }).filter(Boolean);
+    const counts = new Map();
+    const items = advice.map(a => {
+      if (!a || !hasOwn(ADVICE, a.kind) || !hasOwn(LEVEL_NAMES, a.level)) return "";
+      const base = `adv-${adviceIdentity(a, groups)}`;
+      const c = (counts.get(base) || 0) + 1;
+      counts.set(base, c);
+      const h = adviceItemHTML(a, groups, all, n + 1, c === 1 ? base : `${base}-${c}`);
+      if (h) n += 1;
+      return h;
+    }).filter(Boolean);
     // The server sends the advice most serious first: the first 5, the rest folded.
     const fold = foldMore(items, ADVICE_SHOWN, "", "adv-more");
     return `<section aria-labelledby="h-pv-adv"><h2 id="h-pv-adv">What you can do</h2>${items.length
@@ -819,12 +853,13 @@
       coins: a => a.coins || [],
     },
   };
-  function lnFindingHTML(f, i = 0) {
+  function lnFindingHTML(f, key = "") {
     if (!f || !hasOwn(LN_FINDINGS, f.kind) || !hasOwn(LEVEL_NAMES, f.level)) return "";
     const k = LN_FINDINGS[f.kind];
+    const id = key || `ln-${findingIdentity(f)}`;
     return `<li class="pv-item"><div class="pv-line">${badgeHTML(f.level)}<span class="pv-text">${k.text(f)}</span></div>` +
       `<p class="ln-sees">What an observer sees: ${esc(k.sees)}</p>` +
-      detailsHTML(`ln-why-${f.kind}-${i}`, "pv-why", "Why? · What you can do",
+      detailsHTML(`${id}-why`, "pv-why", "Why? · What you can do",
         `<p>${esc(k.why)}</p><p><b>What you can do:</b> ${esc(k.todo)}</p>`) + `</li>`;
   }
   function lnAdviceHTML(a, all) {
@@ -883,7 +918,9 @@
   }
   function lnPrivacyHTML(L, all) {
     if (!L || typeof L !== "object") return "";
-    const findings = asList(L.findings).map((f, i) => lnFindingHTML(f, i)).filter(Boolean);
+    const rawFindings = asList(L.findings);
+    const fkeys = uniqueKeys(rawFindings, f => `ln-${findingIdentity(f)}`);
+    const findings = rawFindings.map((f, i) => lnFindingHTML(f, fkeys[i])).filter(Boolean);
     const advice = asList(L.advice).map(a => lnAdviceHTML(a, all)).filter(Boolean);
     const facts = lnFactsText(L).map(t => `<p class="stat-line">${esc(t)}</p>`).join("");
     const notChecked = lnUnavailableHTML(L);

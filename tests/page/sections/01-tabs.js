@@ -215,7 +215,7 @@
     check(!coins.includes("<a ") && !coins.includes("<th scope=\"col\">Address</th>") && !coins.includes("<th scope=\"col\">Path</th>"),
           "no links in the rows; no Address or Path column");
     BT.S.coins.open = `${portfolio.utxos[0].txid}:${portfolio.utxos[0].vout}`; BT.renderAll(); await settle();
-    check($("coins-table").innerHTML.includes(`<a class="link" href="#activity?tx=${portfolio.utxos[0].txid}">View transaction</a>`),
+    check($("coins-table").innerHTML.includes(`<a class="link" id="cd-view-${portfolio.utxos[0].txid}-${portfolio.utxos[0].vout}" href="#activity?tx=${portfolio.utxos[0].txid}">View transaction</a>`),
           "the opened coin links to its transaction in Activity");
     BT.S.coins.open = null; BT.renderAll(); await settle();
     const byAge = BT.coinRows(portfolio, "", "age");

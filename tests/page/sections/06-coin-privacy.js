@@ -751,6 +751,50 @@
       await settle(); await settle();
       check(BT.S.edit === null && !$("lbl-edit-input").isConnected && document.activeElement === document.body,
             "a coin gone while edited drops its editor and leaves the focus nowhere else");
+      // An editor left open in hidden Activity is cleared when Coins' editor opens, and a
+      // block keeps the coin's own typed label.
+      BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
+      const drATx = fx("detail_sent").txid;
+      routes.unshift([`/api/transactions/${drATx}`, [200, fx("detail_sent")]]);
+      const drARow = tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-tx"] === drATx)[0];
+      $("tx-list").click(targetFor(drARow)); await settle();
+      const drAEdit = tagsIn($(`txd-${drATx}`).innerHTML,
+        (n, a) => n === "button" && a["data-label-act"] === "edit" && a["data-kind"] === "tx")[0];
+      $("tx-list").click(targetFor(drAEdit)); await settle();
+      $("lbl-edit-input").value = "ACTIVITY TEXT"; $("tx-list").dispatch("input", { target: $("lbl-edit-input") });
+      G.location.hash = "#coins"; fire("hashchange"); await settle(); await settle();
+      $("coins-table").click(targetFor(tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && "data-coin-open" in a)[0]));
+      await settle();
+      const drCoinEdit = tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "edit")[0];
+      $("coins-table").click(targetFor(drCoinEdit)); await settle();
+      check(!$("tx-list").innerHTML.includes('id="lbl-edit-input"') && !$("tx-focus").innerHTML.includes('id="lbl-edit-input"'),
+            "opening Coins' editor leaves only one label editor in the document");
+      $("lbl-edit-input").value = "COIN TEXT"; $("coins-table").dispatch("input", { target: $("lbl-edit-input") });
+      $("lbl-edit-input").focus();
+      sources[0].emit("state", { ...liveState, version: liveState.version + 7, store_version: liveState.store_version + 2 });
+      await settle(); await settle();
+      check($("lbl-edit-input").value === "COIN TEXT" && document.activeElement === $("lbl-edit-input"),
+            "a block keeps the coin's own typed label, not the hidden Activity editor's");
+
+      // Saving with a Coins search on goes through draw and keeps the focus on its opener.
+      BT = boot({ hash: "#coins" }); await settle(); await settle(); await settle();
+      const drSrchOpen = tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && "data-coin-open" in a)[0];
+      const drSrchRef = drSrchOpen.dataset.coinOpen;
+      routes.unshift([/^\/api\/labels\/coins\?q=/, [200, { matches: [drSrchRef] }]]);
+      $("coins-table").click(targetFor(drSrchOpen));
+      await settle();
+      const drSrchEdit = tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "edit")[0];
+      const drSrchId = drSrchEdit.attrs.id;
+      $("coins-table").click(targetFor(drSrchEdit)); await settle();
+      $("coins-q").value = "x"; $("coins-q").dispatch("input"); timers[timers.length - 1](); await settle();
+      $("lbl-edit-input").value = "Found label"; $("coins-table").dispatch("input", { target: $("lbl-edit-input") });
+      routes.unshift(["/api/labels", (url, opts) => [200, { label: JSON.parse(opts.body).label || null }]]);
+      const drSrchSave = tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "save")[0];
+      $("coins-table").click(targetFor(drSrchSave));
+      for (let k = 0; k < 6; k++) await settle();
+      check(document.activeElement === $(drSrchId) && document.activeElement.isConnected,
+            "with a search on, Save in Coins leaves the focus on the opener");
+
       // Open details stay open across redraws in Coins, Privacy and Lightning, with the focus
       // on their summary.
       BT = boot({ hash: "#coins" }); await settle();

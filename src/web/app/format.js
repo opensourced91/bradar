@@ -293,7 +293,8 @@
   // The inline editor (pure): one at a time, so its input has a fixed id.
   // `S.edit.preset` ("kyc"): the Origin selector starts at that origin — the label text gets its
   // tag, shown in the field — and nothing is saved until Save (the "Set origin: KYC" action).
-  function editorHTML(kind, ref, current, what) {
+  // `scope` names the place it is drawn in, so only the editor the user opened is shown.
+  function editorHTML(kind, ref, current, what, scope = "") {
     const own = cleanLabel(current);
     const mine = S.edit && S.edit.kind === kind && S.edit.ref === ref ? S.edit : null;
     const preset = mine ? mine.preset || "" : "";
@@ -302,7 +303,7 @@
     const v = mine && known(mine.draft) ? mine.draft : initial;
     const error = mine ? mine.error || "" : "";
     const effective = kind === "output" ? effectiveOriginText(S.privacy.coins?.get(ref)) : "";
-    const data = `data-kind="${esc(kind)}" data-ref="${esc(ref)}"`;
+    const data = `data-kind="${esc(kind)}" data-ref="${esc(ref)}" data-scope="${esc(scope)}"`;
     return `<div class="label-edit">
         <div class="field"><label for="lbl-edit-input">Label for this ${esc(what)}</label>
           <input type="text" id="lbl-edit-input" autocomplete="off" value="${esc(v)}"></div>
@@ -318,6 +319,19 @@
         <span class="error" id="lbl-edit-error" role="alert"${error ? "" : " hidden"}>${esc(error)}</span>
       </div>`;
   }
+  // Which label editor a piece of markup holds (its kind, reference and scope, carried by the
+  // Save button), or null. A re-render that switches to another label's editor must not carry
+  // its state over.
+  function editorKey(html) {
+    const save = /<button[^>]*\bdata-label-act="save"[^>]*>/.exec(html);
+    if (!save) return null;
+    const kind = /\bdata-kind="([^"]*)"/.exec(save[0]);
+    const ref = /\bdata-ref="([^"]*)"/.exec(save[0]);
+    const scope = /\bdata-scope="([^"]*)"/.exec(save[0]);
+    return kind && ref ? `${kind[1]}:${ref[1]}:${scope ? scope[1] : ""}` : null;
+  }
+  // The key of the open label editor in `S.edit`, in the same form as editorKey.
+  const currentEditorKey = () => S.edit ? `${S.edit.kind}:${S.edit.ref}:${S.edit.scope || ""}` : null;
   const editing = (kind, ref, scope = "") => !S.hide && S.edit && S.edit.kind === kind && S.edit.ref === ref &&
     (S.edit.scope || "") === scope;
   // The button that opens a label editor; `kind` names Coins' own (`coins`) and `scope` names
@@ -397,6 +411,38 @@
     const t = e && e.target;
     if (!t || t.tagName !== "DETAILS" || typeof t.id !== "string" || !t.id.startsWith("detail-")) return;
     if (t.open) S.fold.add(t.id); else S.fold.delete(t.id);
+  }
+  // An id-safe piece of text: letters, digits, `_` and `-` stay; anything else is escaped as a
+  // dot and its code points in hex (injective, so two keys never meet by accident).
+  const idSafe = text => String(text).replace(/[^A-Za-z0-9_-]/g, c => `.${c.codePointAt(0).toString(16)}`);
+  // The same value with object keys and array items in a fixed order, for stable keys.
+  function stableValue(v) {
+    if (Array.isArray(v)) return v.map(stableValue).sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1);
+    if (v && typeof v === "object") {
+      const out = {};
+      for (const k of Object.keys(v).sort()) out[k] = stableValue(v[k]);
+      return out;
+    }
+    return v;
+  }
+  // What a finding is about (its kind and the coins, groups, wallet, inputs or outputs), as a
+  // key that keeps the same value when other findings come and go.
+  function findingIdentity(f) {
+    const about = {};
+    for (const k of ["inputs", "outputs", "group", "wallet", "position", "script", "sources", "coin", "txid", "other_txid", "peer", "channel", "from", "to"]) {
+      if (f && f[k] !== undefined) about[k] = f[k];
+    }
+    return idSafe(`${f?.kind || ""}:${JSON.stringify(stableValue(about))}`);
+  }
+  // One key per item: its identity, with a counter only between items otherwise equal.
+  function uniqueKeys(items, base) {
+    const counts = new Map();
+    return items.map(item => {
+      const key = base(item);
+      const n = (counts.get(key) || 0) + 1;
+      counts.set(key, n);
+      return n === 1 ? key : `${key}-${n}`;
+    });
   }
   // Notes in order of importance (pure): Exposed, Caution, Note — a stable sort, so notes of one
   // level keep the server's order.

@@ -436,7 +436,7 @@
     if (gen !== H.gen || H.ref !== ref) return;
     H.data = data;
     H.error = error;
-    renderHistory();
+    draw("history");
   }
   // A step's details: open or closed in place; focus stays on its button.
   function toggleStep(i) {

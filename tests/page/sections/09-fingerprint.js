@@ -181,6 +181,20 @@
       check(BT.setOriginButton(payTx, { origin: "unknown" }) === "" && BT.setOriginButton("<x>", { origin: "unknown" }) === "", "not while hidden, never for a bad txid");
       BT.S.hide = false;
 
+      // Set origin: KYC opens its editor when Activity was stale and is drawn before the
+      // transaction is selected.
+      BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
+      routes.unshift(["/api/privacy", [200, rep]]);
+      routes.unshift([`/api/transactions/${payTx}`, [200, { ...fx("detail_sent"), txid: payTx, labels: { tx: null, inputs: [], outputs: [] }, privacy: [] }]]);
+      G.location.hash = "#coins"; fire("hashchange"); await settle(); await settle();
+      $("unit-sats").click(); await settle();
+      $("coins-table").click(targetFor(badgeOf(payRef))); await settle();
+      const actionStale = tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && "data-set-origin" in a)[0];
+      $("coins-table").click(targetFor(actionStale)); fire("hashchange"); await settle(); await settle();
+      check(BT.S.edit?.kind === "tx" && BT.S.edit.ref === payTx && !!$("lbl-edit-input") &&
+            $("lbl-edit-input").value === "#kyc" && document.activeElement === $("lbl-edit-input"),
+            "Set origin: KYC opens its editor after a stale Activity draw");
+
       // Privacy tab: the close-in-time lines on both cards, the advice, the wallet card's traits.
       G.location.hash = "#privacy"; fire("hashchange"); await settle();
       const PB = $("privacy-body").innerHTML;

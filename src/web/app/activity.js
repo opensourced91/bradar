@@ -194,7 +194,7 @@
   // The label line under one of your inputs/outputs (pure): its coin's label (an input shows the
   // coin it spends), or "No label"; with its editor when open. `ref` = that coin.
   function ioLabelHTML(lab, isInput, ref, scope = "") {
-    if (editing("output", ref, scope)) return editorHTML("output", ref, lab && lab.from === "coin" ? lab.text : "", "coin");
+    if (editing("output", ref, scope)) return editorHTML("output", ref, lab && lab.from === "coin" ? lab.text : "", "coin", scope);
     if (S.hide) return lab ? `<span class="io-label">${masked("io-lbl")}</span>` : "";
     const src = !lab ? "" : lab.from === "address" ? "address label" : isInput ? "coin label" : "";
     const text = lab ? `${labelHTML(lab.text, "io-lbl", !!src)}${src ? `<span class="src">${src}</span>` : ""}`
@@ -222,7 +222,7 @@
 
   // The transaction's own label at the top of its detail (pure), or its editor.
   function txLabelHTML(d, label, scope = "") {
-    if (editing("tx", d.txid, scope)) return editorHTML("tx", d.txid, label ?? "", "transaction");
+    if (editing("tx", d.txid, scope)) return editorHTML("tx", d.txid, label ?? "", "transaction", scope);
     if (S.hide) return label ? `<div class="label-box">${masked("label-text")}</div>` : "";
     return `<div class="label-box">${label ? labelHTML(label, "label-text", false) : `<span class="muted">No label</span>`}${editButton("tx", d.txid, !!label, undefined, scope)}</div>`;
   }
@@ -407,11 +407,11 @@
   // One finding (or one coin's note: `places` false — it is about that coin).
   // `action`: HTML of a button offered under the sentence ("" = none). `scope`: prefix for any
   // fold inside the sentence, kept apart per place shown.
-  function findingHTML(f, d, places = true, action = "", scope = "") {
+  function findingHTML(f, d, places = true, action = "", key = "") {
     if (!f || !hasOwn(FINDINGS, f.kind) || !hasOwn(LEVEL_NAMES, f.level)) return "";
     const k = FINDINGS[f.kind];
     const at = places ? findingPlaces(f, d) : "";
-    const id = `${scope || d?.txid || "f"}-${f.kind}`;
+    const id = key || idSafe(`${d?.txid || "f"}-${findingIdentity(f)}`);
     return `<li class="pv-item"><div class="pv-line"><span class="pv-badge pv-${f.level}">${LEVEL_NAMES[f.level]}</span>` +
       `<span class="pv-text">${k.text(f, d, id)}${at ? ` <span class="pv-at">${esc(at)}</span>` : ""}</span></div>` +
       (action ? `<p class="pv-act">${action}</p>` : "") +
@@ -422,7 +422,9 @@
   // more notes". `scope` keeps the fold's id apart when one transaction is shown twice.
   function privacyHTML(d, scope = "txd") {
     const foldId = `${scope}-${d.txid}`;
-    const items = byLevel(Array.isArray(d.privacy) ? d.privacy : []).map((f, i) => findingHTML(f, d, true, "", `${foldId}-${i}`)).filter(Boolean);
+    const sorted = byLevel(Array.isArray(d.privacy) ? d.privacy : []);
+    const keys = uniqueKeys(sorted, f => idSafe(`${foldId}-${findingIdentity(f)}`));
+    const items = sorted.map((f, i) => findingHTML(f, d, true, "", keys[i])).filter(Boolean);
     const fold = foldMore(items, 3, "notes", `${scope}-${d.txid}-pv`);
     const body = items.length ? `<ul class="pv-list">${fold.items}</ul>${fold.more}`
       : `<p class="msg">No privacy notes for this transaction.</p>`;
@@ -486,7 +488,7 @@
       ? `<p class="tx-nets">${d.nets.map(n => `${esc(walletName(n.wallet))}: ${amt(n.net, { signed: true })}`).join(" · ")}</p>` : "";
     return `${txLabelHTML(d, L.tx, scope)}
       <div class="tx-id"><code>${esc(d.txid)}</code>
-        <button type="button" class="btn-sm" data-copy="${esc(d.txid)}">Copy transaction ID</button></div>
+        <button type="button" class="btn-sm" id="copy-${esc(scope)}-${esc(d.txid)}" data-copy="${esc(d.txid)}">Copy transaction ID</button></div>
       <p class="tx-facts">${facts.join(" · ")}</p>
       ${channelWord(d.channel) ? `<p class="tx-channel">${esc(channelWord(d.channel))} ${channelText(d.channel)} · channel point <code>${esc(d.channel.channel_point)}</code></p>` : ""}
       <div class="tx-io">
@@ -664,15 +666,6 @@
     if (window.history?.replaceState) window.history.replaceState(null, "", activityHref(S.tx.source));
     $("h-activity").focus({ preventScroll: true });
   }
-  // Which label editor the box holds (its kind and reference, carried by the Save button), or
-  // null. A re-render that switches to another label's editor must not carry its state over.
-  function editorKey(html) {
-    const save = /<button[^>]*\bdata-label-act="save"[^>]*>/.exec(html);
-    if (!save) return null;
-    const kind = /\bdata-kind="([^"]*)"/.exec(save[0]);
-    const ref = /\bdata-ref="([^"]*)"/.exec(save[0]);
-    return kind && ref ? `${kind[1]}:${ref[1]}` : null;
-  }
   const EDITOR_FIELDS = ["lbl-edit-input", "lbl-edit-origin", "lbl-edit-source"];
   // A re-render of the focus box must not move the reader: keep the focused element inside it
   // (by id, or by its data attributes), an open label editor's unsaved fields and the scroll
@@ -758,7 +751,13 @@
   function renderFocus() {
     const box = $("tx-focus");
     const f = S.tx.focus;
-    if (!f) { box.hidden = true; box.innerHTML = ""; dropMissingEditor(); return; }
+    if (!f) {
+      const held = !!S.edit && editorKey(box.innerHTML) === currentEditorKey();
+      box.hidden = true;
+      box.innerHTML = "";
+      if (held) S.edit = null;
+      return;
+    }
     box.hidden = false;
     let body;
     if (f.detail) {
@@ -773,7 +772,7 @@
     box.innerHTML = `<div class="focus-head"><span>Selected transaction</span>
       <button type="button" class="btn-sm" data-act="close-focus">Close</button></div>${body}`;
     restorePlace(box, place);
-    if (f.error) dropMissingEditor();
+    if (f.error && place?.editor && S.edit && place.editor === currentEditorKey()) S.edit = null;
   }
 
   // The list never jumps under the reader: with more pages loaded or a row open, a banner

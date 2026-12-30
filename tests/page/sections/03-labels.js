@@ -408,4 +408,73 @@
       $("lbl-preview").click(targetFor(tagsIn($("lbl-preview").innerHTML, (n, a) => n === "button" && a["data-import"] === "no")[0]));
       await settle();
       check(document.activeElement === $("lbl-choose") && $("lbl-preview").hidden, "import Cancel returns focus to Choose file");
+
+      // A save or import answer that arrives after the user moved on leaves the focus where it is.
+      BT = boot({ hash: "#receive" }); await settle(); await settle();
+      $("recv-lbl-add").click(); await settle();
+      $("recv-lbl-input").value = "Saved later";
+      const recvHeld = [];
+      routes.unshift(["/api/labels", () => new Promise(ok => recvHeld.push(ok))]);
+      $("recv-lbl-save").click(); await settle();
+      $("recv-copy").focus();
+      if (recvHeld.length) recvHeld[recvHeld.length - 1]([200, { label: "Saved later" }]);
+      await settle(); await settle();
+      check(document.activeElement === $("recv-copy"),
+            "a late Receive save answer does not move the focus the user moved");
+
+      BT = boot({ hash: "#settings" }); await settle();
+      BT.S.labels.preview = { token: "t".repeat(64), history_complete: true, new: 1, replace: 0, details: 0, unchanged: 0,
+        ignored: 0, shortened: 0, replacements: [], more_replacements: 0 };
+      const impHeld = [];
+      routes.unshift(["/api/labels/import/confirm", () => new Promise(ok => impHeld.push(ok))]);
+      BT.renderLabelsSection();
+      $("lbl-preview").click(targetFor(tagsIn($("lbl-preview").innerHTML, (n, a) => n === "button" && a["data-import"] === "yes")[0]));
+      await settle();
+      $("lbl-export").focus();
+      if (impHeld.length) impHeld[impHeld.length - 1]([200, { imported: 1 }]);
+      await settle(); await settle();
+      check(document.activeElement === $("lbl-export"),
+            "a late import answer does not move the focus the user moved");
+
+      // A late label save closes or writes into only the editor it started from.
+      await drBootActivity();
+      const outEdit = tagsIn($(`txd-${drDetail.txid}`).innerHTML,
+        (n, a) => n === "button" && a["data-label-act"] === "edit" && a["data-kind"] === "output")[0];
+      const lateSave = async reply => {
+        const held = [];
+        routes.unshift(["/api/labels", () => new Promise(ok => held.push(ok))]);
+        $("lbl-edit-input").value = "first label"; $("tx-list").dispatch("input", { target: $("lbl-edit-input") });
+        $("tx-list").click(targetFor(tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "save")[0]));
+        await settle();
+        return async () => {
+          if (outEdit) {
+            $("tx-list").click(targetFor(outEdit)); await settle();
+            $("lbl-edit-input").value = "second label"; $("tx-list").dispatch("input", { target: $("lbl-edit-input") });
+          }
+          if (held.length) held[held.length - 1](reply);
+          await settle(); await settle();
+        };
+      };
+      if (outEdit) {
+        let finish = await lateSave([200, { label: "first label" }]);
+        await finish();
+        check(BT.S.edit?.kind === "output" && $("lbl-edit-input").value === "second label",
+              "a save that ends late does not close the editor opened meanwhile");
+        await drBootActivity();
+        finish = await lateSave([500, "database is locked"]);
+        await finish();
+        check(BT.S.edit?.kind === "output" && $("lbl-edit-input").value === "second label" &&
+              $("lbl-edit-error").hidden && $("lbl-edit-error").textContent === "",
+              "a failed save that ends late does not write its error into the editor opened meanwhile");
+      }
+
+      // Hide amounts while typing hides the editor but keeps its draft; showing amounts brings it back.
+      await drBootActivity();
+      $("lbl-edit-input").value = "Keep through hide"; $("tx-list").dispatch("input", { target: $("lbl-edit-input") });
+      $("hide-toggle").click(); await settle();
+      check(BT.S.edit !== null && !$("tx-list").innerHTML.includes('id="lbl-edit-input"'),
+            "Hide amounts hides the open editor but keeps its draft");
+      $("hide-toggle").click(); await settle();
+      check($("lbl-edit-input").value === "Keep through hide",
+            "showing amounts again brings back the typed label");
     }

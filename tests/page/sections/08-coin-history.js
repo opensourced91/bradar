@@ -7,8 +7,8 @@
           "a malformed reference in the hash is refused (hex, leading zero, beyond u32)");
     eq(BT.coinRef(`${HX.coin.txid}:4294967295`), `${HX.coin.txid}:4294967295`, "the largest output index is fine");
     const pvC = pvFx.coins.find(c => `${c.txid}:${c.vout}` === HREF);
-    check(BT.coinDetailHTML(portfolio.utxos[1], pvC).includes(`<a class="link" href="#coins/history/${HREF}">Show history</a>`) &&
-          BT.coinNotesHTML(portfolio.utxos[1], pvC).includes(`<a class="link" href="#privacy/history/${HREF}">Show history</a>`),
+    check(BT.coinDetailHTML(portfolio.utxos[1], pvC).includes(`id="cd-hist-${HREF.replace(":", "-")}" href="#coins/history/${HREF}">Show history</a>`) &&
+          BT.coinNotesHTML(portfolio.utxos[1], pvC).includes(`id="pvn-hist-${HREF.replace(":", "-")}" href="#privacy/history/${HREF}">Show history</a>`),
           "Show history: in an opened coin on Coins and in a Privacy card's row");
     BT = boot({ hash: "#coins" });
     routes.unshift([/^\/api\/privacy\/history\?coin=/, url => decodeURIComponent(url.split("coin=")[1]) === HREF ? [200, HX] : [404, "not a coin of yours in your history"]]);
@@ -70,6 +70,13 @@
           stDetail().includes(`<a class="link" href="#activity?tx=${"b".repeat(64)}">View in Activity</a>`), "…coins in and out with their parts, fee and rate, View in Activity");
     $("history-body").click(targetFor(stBtn())); await settle();
     check(stBtn().attrs["aria-expanded"] === "false" && stDetail().startsWith(" hidden>"), "…and close again");
+    // A history read that answers later redraws through draw and keeps the focus.
+    BT.onState(liveState); await settle(); await settle();
+    $("z-fit").focus();
+    sources[0].emit("state", { ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 });
+    await settle(); await settle(); await settle();
+    check(document.activeElement === $("z-fit") && document.activeElement.isConnected,
+          "a coin-history redraw from data keeps the focus on its button");
     // Hide amounts: every amount and label masked; the layout stays.
     $("hide-toggle").click(); await settle();
     HB = $("history-body").innerHTML;
