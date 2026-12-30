@@ -392,7 +392,8 @@ Your labels, and Rescan from scratch.
 #### Labels: export and import
 
 The summary line counts your labels, e.g. *142 labels on this device · 96 transactions · 31
-coins · 15 addresses*.
+coins · 15 addresses*. If the counts can't be read, the line says why (*Couldn't count your
+labels: …*).
 
 **Export** writes all your labels in **BIP329** — the format Sparrow, Nunchuk and other wallets
 read — as a browser download. Choose the format, click **Export labels…** and confirm with your

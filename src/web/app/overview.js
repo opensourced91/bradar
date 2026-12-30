@@ -127,6 +127,7 @@
   }
 
   function recentHTML() {
+    if (S.recent.error) return `<p class="msg">Couldn't load recent activity: ${esc(S.recent.error)}</p>`;
     if (!S.recent.loaded) return `<p class="msg">Loading…</p>`;
     const rows = S.recent.pending.map(t => ({ ...t, pendingRow: true }))
       .concat(S.recent.items).slice(0, RECENT);

@@ -41,10 +41,11 @@
   // start over but keep the open rows and their (fresh) details — after a label save.
   async function loadTransactions(more = false, keep = false) {
     const tx = S.tx;
-    if (!more) { tx.gen++; S.stale.tx = false; }
+    if (!more) { tx.gen++; S.stale.tx = false; tx.error = ""; }
     const gen = tx.gen;
     $("tx-more").disabled = true;
     showError("tx-error", "");
+    const filters = txQuery($("act-wallet").value, $("act-type").value, null, tx.q, tx.source, tx.failed);
     try {
       const r = await api("/api/transactions" +
         txQuery($("act-wallet").value, $("act-type").value, more ? tx.next : null, tx.q, tx.source, tx.failed));
@@ -67,11 +68,22 @@
       tx.items = tx.items.concat(page.items);
       tx.next = page.next_cursor;
       tx.loaded = true;
+      tx.shown = filters;
+      tx.error = "";
       draw("activity");
       // A filter's button is drawn again: the focus goes back to it.
       if (tx.refocus) { $(tx.refocus)?.focus(); tx.refocus = null; }
     } catch (e) {
-      if (gen === tx.gen) { S.stale.tx = true; showError("tx-error", `Couldn't load activity: ${e.message}`); }
+      if (gen === tx.gen) {
+        tx.error = e.message;
+        // Another filter's rows would be wrong under this one: only the error stays.
+        if (tx.loaded && filters !== tx.shown) {
+          tx.loaded = false; tx.next = null; tx.matchCount = null;
+          renderActivity();
+        }
+        S.stale.tx = true;
+        showError("tx-error", `Couldn't load activity: ${e.message}`);
+      }
     } finally {
       $("tx-more").disabled = false;
     }
@@ -527,7 +539,7 @@
     };
     const lnShown = tx.source !== "onchain";
     if (!tx.loaded) {
-      list.innerHTML = `<p class="msg">Loading activity…</p>`;
+      list.innerHTML = tx.error ? "" : `<p class="msg">Loading activity…</p>`;
     } else {
       let html = "";
       if (lnShown && tx.lnMissing.length) html += lnMissingHTML(tx.lnMissing);

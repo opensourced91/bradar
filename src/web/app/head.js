@@ -64,9 +64,11 @@
     p: null,              // the portfolio (/api/portfolio/stored)
     history: null,        // chart points (/api/history)
     live: { view: null, down: false, opened: 0, reloadAll: false, es: null },
-    recent: { loaded: false, items: [], pending: [], available: true },
+    recent: { loaded: false, error: "", items: [], pending: [], available: true },
     tx: {
       items: [], next: null, loaded: false,
+      shown: "",           // the filter string of the rows in `items` (loadTransactions)
+      error: "",           // why the last fresh load failed (no old rows stay on screen)
       pending: [], pendingAvailable: true,
       pages: 0,            // pages shown: > 1 → new transactions wait in a banner
       gen: 0,              // bumped by every fresh load; an older response is dropped
@@ -138,7 +140,7 @@
     labelSources: { names: null, loading: false, failed: false },
     // The long lists' open folds (format.js foldMore / foldRuns, D58): ids, kept across renders.
     fold: new Set(),
-    labels: { counts: null, fmt: "age", file: null, fileName: "", age: false, preview: null, exportWarn: "" },
+    labels: { counts: null, countsError: "", fmt: "age", file: null, fileName: "", age: false, preview: null, exportWarn: "" },
     bake: "lncli",        // Settings → Node: the bake command shown (lncli / umbrel)
     // Settings: `change` = the Node forms opened by Change (c: Electrum, ln: Lightning); `ask`
     // = the open passphrase confirm (settings.js openAsk).

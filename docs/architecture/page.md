@@ -245,7 +245,9 @@ first expand and caches it, keeps expanded rows open across re-renders (BTC/sats
 stale responses after a filter change (a generation counter), and reloads the list when the
 event stream says the store changed, `pending_version` moved, or the engine entered or left Live
 — or shows the "New transactions · Show" banner instead if the reader loaded more pages or opened
-a row (D30). A change that marks the list stale keeps an expanded row's cached detail until a
+a row (D30). A failed load for a **new** filter clears the previous filter's rows and shows the
+error (`tx-error`); a failed background refresh of the **same** filter keeps its rows. A change
+that marks the list stale keeps an expanded row's cached detail until a
 newer list or detail replaces it, and the transaction opened from a link is read again in place
 (also after a label save): its old detail stays until the answer and on a failed read (while the
 engine isn't Live the pending list isn't served, so a 404 is one too); a live 404 shows the page's
@@ -253,7 +255,9 @@ not-found message, and a later change reads it again. The reread keeps the focus
 position and an open label editor — restoring its text, counter, Origin, unsaved Source value and
 error message only into the editor of the same label. The chart (`/api/history`) and Overview's
 recent rows are read one request at a time too, with one more after the answer when a change
-came meanwhile (D47). Every server string goes through `esc()` or `textContent`. No link to any external
+came meanwhile (D47); a failed recent read keeps its reason in the page state (`S.recent.error`)
+so a redraw shows *Couldn't load recent activity: …* with the reason, and a later answer
+replaces it. Every server string goes through `esc()` or `textContent`. No link to any external
 URL (D25). Pending txs (D31) are a **Pending** group on top of the Activity list, dated by
 `first_seen`, reusing the row and detail components, with a callout on Overview; when
 `pending_available` is false, the page looks at the engine's phase: offline or stopped (offline,
@@ -374,7 +378,8 @@ draft is checked as you type; a valid edited name is written to the label when t
 or on Save, while an untouched field leaves the label text exactly as written. A refused name or
 a tag that doesn't fit shows a message by the field, leaves the label unchanged and keeps Save
 open; the label's other words keep their order and spelling (`originOf`, `withOrigin`,
-`withSource`).
+`withSource`). Settings → Data's counts line shows the stored totals, or *Couldn't count your
+labels: …* with the reason when `GET /api/labels` fails, and does not stay on *Loading…*.
 
 **Search** (`q`): `labels::fold` = Unicode lowercase. Activity: `matching_txids` builds the
 candidate set from the matching labels (tx labels; output labels → their txid; address labels →

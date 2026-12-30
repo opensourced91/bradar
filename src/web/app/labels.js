@@ -208,7 +208,8 @@
       if (r.status === 401) return goHome();
       if (!r.ok) throw new Error((await r.text()) || `error ${r.status}`);
       S.labels.counts = await r.json();
-    } catch (_) { S.labels.counts = null; }
+      S.labels.countsError = "";
+    } catch (e) { S.labels.counts = null; S.labels.countsError = e.message; }
     renderLabelsSection();
   }
   const plural = (n, one, many) => `${fmtNum(n)} ${n === 1 ? one : many}`;
@@ -222,7 +223,8 @@
   const todayUTC = () => new Date().toISOString().slice(0, 10);
   function renderLabelsSection() {
     const L = S.labels;
-    $("lbl-stats").innerHTML = L.counts ? labelStats(L.counts) : "Loading…";
+    $("lbl-stats").innerHTML = L.counts ? labelStats(L.counts)
+      : L.countsError ? `Couldn't count your labels: ${esc(L.countsError)}` : "Loading…";
     const plain = L.fmt === "jsonl";
     $("lbl-fmt-age").checked = !plain;
     $("lbl-fmt-plain").checked = plain;

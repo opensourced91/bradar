@@ -239,4 +239,56 @@
     eq([rPosts[rPosts.length - 1].label, $("toast").textContent, $("recv-lbl-add").textContent], ["", "Label removed", "Add label"],
        "Remove label posts an empty label; back to Add label");
 
+    // ---- 17. failed loads say what failed, and filter failures clear or keep the right rows ----
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      routes.unshift(["/api/labels", [500, "database <b>error</b>"]]);
+      $("sub-data").click(); await settle();
+      check(!$("lbl-stats").textContent.includes("Loading") &&
+            $("lbl-stats").textContent === "Couldn't count your labels: database <b>error</b>" &&
+            $("lbl-stats").innerHTML.includes("&lt;b&gt;error&lt;/b&gt;"),
+            "failed label counts say what failed, escaped");
+      routes.unshift(["/api/labels", [200, { total: 3, transactions: 1, coins: 1, addresses: 1 }]]);
+      $("sub-data").click(); await settle();
+      check($("lbl-stats").textContent === "3 labels on this device · 1 transaction · 1 coin · 1 address",
+            "a later label count clears the error");
+
+      BT = boot({ hash: "#settings" }); await settle();
+      BT.onState(liveState); await settle();
+      routes.unshift(["/api/transactions?limit=5", [500, "database <b>error</b>"]]);
+      G.location.hash = "#overview"; fire("hashchange"); await settle();
+      check($("recent").textContent.includes("Couldn't load recent activity: database <b>error</b>"),
+            "a failed recent list says what failed");
+      $("unit-sats").click(); await settle();
+      check($("recent").textContent.includes("Couldn't load recent activity: database <b>error</b>") &&
+            !$("recent").textContent.includes("Loading") && $("recent").innerHTML.includes("&lt;b&gt;error&lt;/b&gt;"),
+            "the recent list keeps the error after a redraw");
+      routes.unshift(["/api/transactions?limit=5", [200, fx("tx_recent")]]);
+      BT.onState({ ...liveState, store_version: liveState.store_version + 1 }); await settle();
+      check(!$("recent").textContent.includes("Couldn't load") &&
+            ($("recent").innerHTML.match(/<li>/g) || []).length === 5,
+            "a later recent answer clears the error and shows the rows");
+
+      BT = boot({ hash: "#activity" }); await settle();
+      BT.onState(liveState); await settle();
+      const rowCount = () => ($("tx-list").innerHTML.match(/class="tx-row"/g) || []).length;
+      check(rowCount() > 0, "Activity loaded its rows first");
+      routes.unshift([/^\/api\/transactions(\?|$)/, [500, "database error"]]);
+      BT.onState({ ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 }); await settle();
+      check(rowCount() > 0 && !$("tx-error").hidden &&
+            $("tx-error").textContent === "Couldn't load activity: database error",
+            "a failed background refresh of the same filter keeps its rows");
+      routes.unshift([/^\/api\/transactions\?type=sent/, [500, "database error"]]);
+      $("act-type").value = "sent"; $("act-type").dispatch("change"); await settle();
+      check(rowCount() === 0 && !$("tx-error").hidden &&
+            $("tx-error").textContent === "Couldn't load activity: database error",
+            "a failed new filter clears the old filter's rows");
+      $("unit-sats").click(); await settle();
+      check(rowCount() === 0 && !$("tx-list").textContent.includes("Loading") && !$("tx-error").hidden,
+            "a redraw after a failed new filter keeps the error, not Loading…");
+      routes.unshift([/^\/api\/transactions\?type=received/, [200, fx("tx_all")]]);
+      $("act-type").value = "received"; $("act-type").dispatch("change"); await settle();
+      check(rowCount() > 0 && $("tx-error").hidden, "a filter that works brings the rows back and clears the error");
+    }
+
 

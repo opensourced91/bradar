@@ -87,7 +87,8 @@ doesn't see colours: ↙ received, ↗ sent, ⇄ to yourself or between your wal
   with a Lightning node, your Lightning payments, pending ones first. Confirmed transactions and
   Lightning payments carry their year in their dates, and a Lightning payment still on its way
   says **In flight** before its date. Click a transaction to open it in Activity, a Lightning
-  payment for Activity's Lightning payments; **View all activity** opens the full list.
+  payment for Activity's Lightning payments; **View all activity** opens the full list. If the
+  list can't be read, the error says why there (*Couldn't load recent activity: …*).
 
 **What you can do**
 
@@ -175,7 +176,9 @@ nobody has paid yet.
 
 - **Filter** with **Search labels**, **Wallet** (*All wallets* or one) and **Type** (*All*,
   *Received*, *Sent*, *Internal*). A search says how many match, e.g. *3 transactions match
-  “rent”*.
+  “rent”*. If a filter's load fails, the error says so under the list (*Couldn't load activity:
+  …*) and the previous filter's rows leave the screen; a failed refresh of the same filter keeps
+  its rows.
 - **All · On-chain · Lightning** (shown with a Lightning node) chooses what is listed. The
   address bar keeps it (`#activity?source=lightning`), so a bookmark or the Lightning tab's
   *Payments and invoices → Activity* opens the list that way. For Lightning payments, **Type** reads
