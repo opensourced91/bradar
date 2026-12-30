@@ -256,10 +256,11 @@ recent rows are read one request at a time too, with one more after the answer w
 came meanwhile (D47). Every server string goes through `esc()` or `textContent`. No link to any external
 URL (D25). Pending txs (D31) are a **Pending** group on top of the Activity list, dated by
 `first_seen`, reusing the row and detail components, with a callout on Overview; when
-`pending_available` is false, the page looks at the engine's phase: Offline or Failed → the
-single line *"Pending transactions unavailable while offline."*;
-Connecting or Catching up → *"Checking pending transactions…"* in Activity and no callout on
-Overview (they are being checked, not unavailable).
+`pending_available` is false, the page looks at the engine's phase: offline or stopped (offline,
+failed, or paused at the address ceiling) → the line *"Pending transactions unavailable while
+offline."* followed by the engine's last error as text (`esc()`ed, and the reason is left out
+while Live); Connecting or Catching up → *"Checking pending transactions…"* in Activity and no
+callout on Overview (they are being checked, not unavailable).
 
 ### The merged feed (D58)
 

@@ -990,3 +990,36 @@
       check(document.activeElement === plink && plink.isConnected && $("pending-callout").textContent.includes("5 pending transactions"),
             "a pending count change keeps the focus on the pending line");
     }
+
+    // ---- 12. the reason an offline or stopped engine gives is printed as text ----
+    {
+      const stopped = (phase, error, extra = {}) => ({ ...liveState, phase, tip: null, checked_tip: null, retry_at: 1, error, ...extra });
+      const cases = [
+        ["offline", stopped("offline", "could not reach the tor proxy at 127.0.0.1:9050: Connection refused")],
+        ["stopped", stopped("failed", "internal error: <b>boom</b>")],
+        ["paused", stopped("too_many_addresses", "your wallets need more watched addresses than this app supports (20,000)", { address_limit: 20000 })],
+      ];
+      const count = (s, what) => s.split(what).length - 1;
+      BT = boot({ hash: "#overview", recent: { ...fx("tx_recent"), pending: [], pending_available: false } });
+      await settle();
+      for (const [name, st] of cases) {
+        sources[0].emit("state", st); await settle();
+        const callout = $("pending-callout");
+        check(!callout.hidden && callout.textContent.includes("Pending transactions unavailable while offline.") &&
+              count(callout.textContent, st.error) === 1,
+              `${name}: Overview prints the reason once under the pending line`);
+        check(!callout.innerHTML.includes("<b>boom</b>"), `${name}: the reason is escaped on Overview`);
+      }
+      G.location.hash = "#settings"; fire("hashchange"); await settle();
+      $("sub-node").click(); await settle();
+      for (const [name, st] of cases) {
+        sources[0].emit("state", st); await settle();
+        check(!$("c-reason").hidden && $("c-reason").textContent === st.error,
+              `${name}: Settings → Node prints the reason`);
+      }
+      sources[0].emit("state", liveState); await settle();
+      check($("c-reason").hidden && $("c-reason").textContent === "", "Live: the reason disappears from Settings → Node");
+      G.location.hash = "#overview"; fire("hashchange"); await settle();
+      check(!cases.some(([, st]) => $("pending-callout").textContent.includes(st.error)),
+            "Live: the reason disappears from Overview");
+    }

@@ -30,7 +30,8 @@ reload it.
 
 At the top right, one line says what the app is doing. The words carry the meaning (the dot's
 colour only echoes them), and screen readers announce changes. Hover the pill to read the reason
-of an error.
+of an error; while offline or stopped, the same reason is printed as text under the pending line
+of Overview and under the Electrum server's summary in **Settings → Node**.
 
 | Pill | Meaning |
 |---|---|
@@ -251,8 +252,8 @@ next start shows the Setup page.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| **Offline — retrying in …** (terminal: `live: offline — retrying in N s`) | Tor isn't running, the node or Electrum server is down, or a flaky circuit. | Usually nothing: it retries by itself. **Hover the pill** for the reason (below). You don't need a rescan: with a Lightning node it deletes the stored Lightning history first. |
-| **Sync stopped — Restart**, hover shows `internal error: …` | A bug stopped background sync. | Click **Restart** (it runs a [rescan](settings.md#rescan-from-scratch): with a Lightning node, the stored Lightning history is deleted first), and please report it. |
+| **Offline — retrying in …** (terminal: `live: offline — retrying in N s`) | Tor isn't running, the node or Electrum server is down, or a flaky circuit. | Usually nothing: it retries by itself. The reason is printed on Overview (under the pending line) and in **Settings → Node**, and is in the pill's tooltip (below). You don't need a rescan: with a Lightning node it deletes the stored Lightning history first. |
+| **Sync stopped — Restart**, with `internal error: …` printed on Overview and in **Settings → Node** (also in the pill's tooltip) | A bug stopped background sync. | Click **Restart** (it runs a [rescan](settings.md#rescan-from-scratch): with a Lightning node, the stored Lightning history is deleted first), and please report it. |
 | **Sync paused — your wallets need more than 20,000 addresses** (terminal: `live: stopped — more addresses to watch than the app supports`) | Your wallets have more used addresses than the app can watch — about 19,000 or more ([built-in limits](#the-status-pill)) — or a very high gap limit. A server reporting activity your wallets never had can cause it too. | Remove a wallet in **Settings → Wallets** first, or lower the gap limit in **Settings → Node** (addresses the app has found stay watched, so lowering the limit frees only the unused addresses after them); after the save the app catches up again by itself. What is stored stays visible meanwhile. If your wallets can't have that many addresses, check the server is yours. |
 | `wallets 'A' and 'B' share an address` | Two wallets cover the same addresses. | Remove one in **Settings → Wallets**. |
 | *A rescan is already running, or the connection is restarting after a save — watch the status at the top.* | A rescan, or the reconnect after you saved settings, is under way. | Wait for **Live**, then ask again if needed. |

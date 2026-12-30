@@ -682,6 +682,10 @@
     const cs = S.live.view ? ELECTRUM_STATE[S.live.view.phase] || "" : "";
     $("c-state").textContent = cs;
     $("c-state").className = `sum-state ${stateTone(cs)}`;
+    // The reason, printed here too so it reads without a mouse (the pill's tooltip can't be focused).
+    const why = (S.live.view && disconnected(S.live.view.phase) && S.live.view.error) || "";
+    if ($("c-reason").textContent !== why) $("c-reason").textContent = why;
+    $("c-reason").hidden = !why;
     const ln = c?.lightning ?? null;
     $("ln-summary-box").hidden = !ln || S.cfg.change.ln;
     $("ln-form").hidden = !!ln && !S.cfg.change.ln;

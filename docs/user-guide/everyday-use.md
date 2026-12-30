@@ -106,9 +106,10 @@ doesn't see colours: ↙ received, ↗ sent, ⇄ to yourself or between your wal
 > addresses up to block N, or *from the history stored here · not fully checked with your node
 > yet* when it hasn't. While it is reading your histories, the line says *still reading your
 > history · this total can still change*. The pending box says *Pending transactions unavailable
-> while offline.*
+> while offline.* followed by the reason (also printed in **Settings → Node** and in the pill's
+> tooltip).
 >
-> ![The Overview while offline: the pill reads "Offline — retrying in a few seconds", the total shows the on-chain amount with "Lightning not included: its balance isn't known" and the stored-history line, the chart is "On-chain balance over time", and the pending box says "Pending transactions unavailable while offline."](../images/overview-offline.png)
+> ![The Overview while offline: the pill reads "Offline — retrying in a few seconds", the total shows the on-chain amount with "Lightning not included: its balance isn't known" and the stored-history line, the chart is "On-chain balance over time", and the pending box says "Pending transactions unavailable while offline." followed by the reason the connection failed.](../images/overview-offline.png)
 
 <a id="wallet-types"></a>
 
@@ -360,8 +361,9 @@ minus the fee.
   transaction can also simply be evicted from the mempool and leave the list.
 - **Pending transactions unavailable while offline.** The pending list lives only in memory
   (never in your history file), and is known only while the pill says **Live**. While offline
-  (or while sync is stopped) the list says so instead of pretending nothing is pending; while
-  the app is still connecting or catching up it says *Checking pending transactions…*.
+  (or while sync is stopped) the list says *Pending transactions unavailable while offline.*
+  followed by the reason the connection failed; while the app is still connecting or catching
+  up it says *Checking pending transactions…*.
 
 </details>
 
