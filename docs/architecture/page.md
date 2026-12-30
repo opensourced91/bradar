@@ -135,8 +135,9 @@ part:
   actions return the focus to it at once. A row that disappears while its editor is open drops
   the editor without moving the focus elsewhere. Every disclosure (`<details>`) is drawn by
   `detailsHTML` with a stable id and a summary id: its open state is kept in `S.fold` like the
-  long lists' folds, and a redraw restores the focus to its summary. Escape closes the rescan
-  and remove-wallet questions and returns the focus to the button
+  long lists' folds, and a redraw restores the focus to its summary. A coin's open button names
+  its coin in its screen-reader text: its amount, unless amounts are hidden, and its outpoint.
+  Escape closes the rescan and remove-wallet questions and returns the focus to the button
   that opened them.
 
 The page never decides what a wallet *is*: type labels, the multisig flag and the first receive

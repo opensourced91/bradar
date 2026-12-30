@@ -315,6 +315,9 @@
   // <tbody>. The whole row opens it (wire.js); its last cell is the real button for the
   // keyboard (Enter, Space), with aria-expanded.
   const CHEVRON = `<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M6 3.5 10.5 8 6 12.5"/></svg>`;
+  // What tells one coin's Open button from the next (pure): its outpoint and, unless amounts
+  // are hidden, its amount.
+  const coinName = u => `${S.hide ? "" : `${amtText(u.value)} ${unitLabel()}, `}${u.txid.slice(0, 8)}…:${u.vout}`;
   function coinBodyHTML(u, now) {
     const ref = `${u.txid}:${u.vout}`;
     if (editing("output", ref, "coins")) {
@@ -334,7 +337,7 @@
             <td class="age">${u.confirmations === 0 || !known(u.time) ? NO_AGE : esc(fmtAge(now - u.time))}</td>
             <td>${coinStatus(u)}</td>
             <td class="pv-cell">${pvCell(c)}</td>
-            <td class="chev"><button type="button" class="coin-open" id="co-${esc(ref.replace(":", "-"))}" data-coin-open="${esc(ref)}" aria-expanded="${open}" aria-controls="${esc(cdId(ref))}">${CHEVRON}<span class="sr">${open ? "Close" : "Open"} this coin</span></button></td>
+            <td class="chev"><button type="button" class="coin-open" id="co-${esc(ref.replace(":", "-"))}" data-coin-open="${esc(ref)}" aria-expanded="${open}" aria-controls="${esc(cdId(ref))}">${CHEVRON}<span class="sr">${open ? "Close" : "Open"} this coin, ${esc(coinName(u))}</span></button></td>
           </tr>${open ? `
           <tr class="coin-detail" id="${esc(cdId(ref))}"><td colspan="7">${coinDetailHTML(u, c)}</td></tr>` : ""}</tbody>`;
   }

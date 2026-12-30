@@ -696,7 +696,7 @@
             "a source name with HTML characters is escaped in the opened coin's Linked to line");
     }
 
-    // ---- redraws in Coins/Privacy/Lightning: drafts, focus and open details ----
+    // ---- redraws in Coins/Privacy/Lightning: drafts, focus, open details, coin names ----
     {
       const drOpenCoinEditor = async (p = portfolio) => {
         BT = boot({ hash: "#coins", p }); await settle();
@@ -807,4 +807,28 @@
         check(!!again && "open" in again.attrs && document.activeElement === $(sumId) && document.activeElement.isConnected,
               "the opened Closed channels detail stays open across a redraw and keeps the focus on its summary");
       }
+      // Each coin's Open button has its own accessible name: with its amount and outpoint;
+      // without the amount when amounts are hidden.
+      BT = boot({ hash: "#coins" }); await settle();
+      const drNames = () => [...$("coins-table").innerHTML.matchAll(/<button[^>]*data-coin-open="([^"]*)"[^>]*>([\s\S]*?)<\/button>/g)]
+        .map(m => [unesc(m[1]), unesc(m[2].replace(/<[^>]*>/g, ""))]);
+      const drShown = drNames();
+      const drByRef = new Map(portfolio.utxos.map(u => [`${u.txid}:${u.vout}`, u]));
+      check(drShown.length === portfolio.utxos.length && new Set(drShown.map(x => x[1])).size === drShown.length,
+            "each coin's Open button has its own name");
+      check(drShown.every(([ref, name]) => name.includes(`${ref.slice(0, 8)}…:${ref.split(":")[1]}`) &&
+              name.includes(asBtc(drByRef.get(ref).value))),
+            "the name says the coin's amount and outpoint");
+      $("hide-toggle").click(); await settle();
+      const drHidden = drNames();
+      check(drHidden.length === portfolio.utxos.length && new Set(drHidden.map(x => x[1])).size === drHidden.length &&
+            drHidden.every(([, name]) => !name.includes("BTC") && !name.includes("sats") &&
+              !portfolio.utxos.some(u => name.includes(asBtc(u.value)) || name.includes(asSats(u.value)))),
+            "hide amounts keeps the coin names distinct and leaves the amount out");
+      $("hide-toggle").click(); await settle();
+      $("coins-table").click(targetFor(tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && "data-coin-open" in a)[0]));
+      await settle();
+      const drOpenName = drNames()[0][1];
+      check(drOpenName.startsWith("Close this coin, ") && drOpenName.slice("Close".length) === drShown[0][1].slice("Open".length),
+            "an opened coin's button says Close this coin with the same name");
     }
