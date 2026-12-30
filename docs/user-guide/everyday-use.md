@@ -365,9 +365,10 @@ minus the fee.
   transaction can also simply be evicted from the mempool and leave the list.
 - **Pending transactions unavailable while offline.** The pending list lives only in memory
   (never in your history file), and is known only while the pill says **Live**. While offline
-  (or while sync is stopped) the list says *Pending transactions unavailable while offline.*
-  followed by the reason the connection failed; while the app is still connecting or catching
-  up it says *Checking pending transactions…*.
+  (or while sync is stopped) Activity's Pending group says *Pending transactions unavailable
+  while offline.*; Overview's pending box and **Settings → Node** also print the reason the
+  connection failed. While the app is still connecting or catching up the list says *Checking
+  pending transactions…*.
 
 </details>
 

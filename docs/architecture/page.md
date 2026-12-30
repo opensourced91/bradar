@@ -250,9 +250,9 @@ drops the list state that belonged to them (pages, open rows, details, the "New 
 banner), shows the error (`tx-error`), and marks the list stale so the next change reads it
 again; a failed background refresh of the **same** filter with rows loaded keeps its rows. A
 failed filter switch restores the focus to its button (and a failed show-failed-payments switch
-to the pressed source button). A change
-that marks the list stale keeps an expanded row's cached detail until a
-newer list or detail replaces it, and the transaction opened from a link is read again in place
+to the pressed source button). A change that marks the list stale keeps an expanded row's cached
+detail until a newer list or detail replaces it, and the transaction opened from a link is read
+again in place
 (also after a label save): its old detail stays until the answer and on a failed read (while the
 engine isn't Live the pending list isn't served, so a 404 is one too); a live 404 shows the page's
 not-found message, and a later change reads it again. The reread keeps the focus, the scroll
@@ -265,10 +265,11 @@ replaces it. Every server string goes through `esc()` or `textContent`. No link 
 URL (D25). Pending txs (D31) are a **Pending** group on top of the Activity list, dated by
 `first_seen`, reusing the row and detail components, with a callout on Overview; when
 `pending_available` is false, the page looks at the engine's phase: offline or stopped (offline,
-failed, or paused at the address ceiling) → the line *"Pending transactions unavailable while
-offline."* followed by the engine's last error as text (`esc()`ed, and the reason is left out
-while Live); Connecting or Catching up → *"Checking pending transactions…"* in Activity and no
-callout on Overview (they are being checked, not unavailable).
+failed, or paused at the address ceiling) → *"Pending transactions unavailable while offline."*
+in Activity, and the same line followed by the engine's last error as text (`esc()`ed, and the
+reason is left out while Live) in Overview's callout; Settings → Node prints that error under
+the Electrum summary; Connecting or Catching up → *"Checking pending transactions…"* in Activity
+and no callout on Overview (they are being checked, not unavailable).
 
 ### The merged feed (D58)
 
