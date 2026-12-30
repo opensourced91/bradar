@@ -47,9 +47,14 @@ doesn't see colours: ↙ received, ↗ sent, ⇄ to yourself or between your wal
 
 - **Total balance** — the **confirmed** total of all your wallets. With a
   [Lightning node connected](settings.md#connect-your-lightning-node), it adds what you hold in your
-  channels (what you can send), and a line under it splits the two — `On-chain … · Lightning …`.
-  When the node's balance isn't known (connecting, offline, a refused macaroon or rune, or a
-  credential without the balance call), the line says `Lightning not included: its balance isn't
+  channels, and a line under it splits the two — `On-chain … · Lightning …`. What you hold is your
+  side of every open channel, less payments still leaving it: the channel reserve is included (the
+  small part of a channel's capacity the protocol keeps each side from spending at once), and on
+  Core Lightning so is the opener's commitment fee. **Can send** on the
+  [Lightning tab](lightning.md#lightning) is what your node can send, so on Core Lightning it is
+  smaller by the reserve and that fee; LND counts the reserve in **Can send** too, so there the
+  two amounts agree. When the node's balance isn't known (connecting, offline, a refused macaroon
+  or rune, or a credential without the balance call), the line says `Lightning not included: its balance isn't
   known` and the total is your on-chain balance alone. A Lightning balance from an earlier answer
   carries the date of that answer (`as of …`) while the node is offline or refused. Money in a
   channel that is opening or closing is named on a line of its own under the total (`Not in the

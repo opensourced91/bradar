@@ -246,6 +246,11 @@ pub struct ClosedChannel {
 /// The channel totals, in sats.
 #[derive(Serialize, Clone, Debug, PartialEq, Default)]
 pub struct ChannelBalance {
+    /// What you hold in open channels, reserve included: the total balance counts this amount.
+    /// Outgoing HTLCs (money leaving) are left out. For LND it equals `local` (`local_balance`
+    /// includes the reserve); for Core Lightning it is `to_us_msat` less outgoing HTLCs, so the
+    /// opener's commitment fee stays in while `local` (`spendable_msat`) leaves it out (D62).
+    pub owned: u64,
     /// Outbound: what you can send.
     pub local: u64,
     /// Inbound: what you can receive.

@@ -33,7 +33,7 @@
   // The total's two parts (pure): Lightning's says when its balance isn't known, so it isn't in
   // the total, and how old it is once the node stops answering.
   function totalSplitHTML(p, v) {
-    const ln = lnLocal(v);
+    const ln = lnOwned(v);
     const old = known(ln) && ["offline", "refused"].includes(v?.state) && known(v?.last_contact)
       ? ` <span class="pending">as of ${esc(fmtDayTime(v.last_contact))}</span>` : "";
     const part = known(ln) ? `Lightning ${amt(ln)}${old}` : "Lightning not included: its balance isn't known";
@@ -53,7 +53,7 @@
   function renderOverview() {
     const p = S.p;
     // The unified balance (D45): on-chain plus what you hold in Lightning channels, when known.
-    const ln = lnLocal(S.ln.view);
+    const ln = lnOwned(S.ln.view);
     $("total").innerHTML = p
       ? `${amt(Number(p.total_confirmed) + (ln ?? 0), { unit: false })}<span class="unit-big">${unitLabel()}</span>`
       : `<span class="muted">Loading…</span>`;

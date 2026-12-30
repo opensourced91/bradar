@@ -7,8 +7,14 @@
   const lnCredential = kind => kind === "cln" ? "rune" : "macaroon";
   const lnCredentialTitle = kind => kind === "cln" ? "Rune" : "Macaroon";
   const lnMissingCalls = c => (c?.missing || []).filter(m => !(lnKind(c) === "cln" && String(m) === LN_CLN_UNAVAILABLE));
-  // What you hold in Lightning channels (pure): the node's local balance, or null when unknown.
-  const lnLocal = v => v && v.balance && known(v.balance.local) ? Number(v.balance.local) : null;
+  // What you hold in Lightning channels (pure), for the Overview total: the node's owned balance
+  // (the channel reserve and the opener's commitment fee included), or the local balance when a
+  // view has no owned amount; null when unknown.
+  const lnOwned = v => {
+    const b = v && v.balance;
+    const amount = b && (b.owned ?? b.local);
+    return known(amount) ? Number(amount) : null;
+  };
   const lnShortKey = k => { const t = String(k ?? ""); return t.length > 20 ? `${t.slice(0, 10)}…${t.slice(-6)}` : t; };
   const lnPeer = c => c.peer_alias ? esc(c.peer_alias) : `<code>${esc(lnShortKey(c.remote_pubkey))}</code>`;
   // The connection's state for the status line and the Overview card (pure): { tone, text, note }.

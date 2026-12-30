@@ -17,10 +17,10 @@
     // A connected node.
     BT = boot({ hash: "#overview", ln: lnFx }); await settle();
     sources[0].emit("state", liveState); await settle();
-    const onchain = portfolio.total_confirmed, lnLocal = lnFx.balance.local;
-    check($("total").innerHTML.includes(asBtc(onchain + lnLocal)), "the total is on-chain + Lightning");
+    const onchain = portfolio.total_confirmed, lnOwned = lnFx.balance.owned;
+    check($("total").innerHTML.includes(asBtc(onchain + lnOwned)), "the total is on-chain + Lightning");
     const split = $("hero-split").innerHTML;
-    check(!$("hero-split").hidden && split.includes(`On-chain <span class="amt">${asBtc(onchain)}`) && split.includes(`Lightning <span class="amt">${asBtc(lnLocal)}`),
+    check(!$("hero-split").hidden && split.includes(`On-chain <span class="amt">${asBtc(onchain)}`) && split.includes(`Lightning <span class="amt">${asBtc(lnOwned)}`),
       "the split under the total: on-chain and Lightning");
     const card = $("ln-card").innerHTML;
     check(!$("ln-overview").hidden && card.includes("fake-node") && card.includes("Connected · block 140") &&
@@ -50,7 +50,7 @@
     $("unit-btc").click(); await settle();
 
     // Hide amounts masks every Lightning amount, and the bars (they show the split).
-    const LN_AMOUNTS = [lnFx.balance.local, lnFx.balance.remote, lnFx.balance.pending_open_local, onchain + lnLocal,
+    const LN_AMOUNTS = [lnFx.balance.local, lnFx.balance.remote, lnFx.balance.pending_open_local, onchain + lnOwned,
       ...lnFx.channels.flatMap(c => [c.capacity, c.local, c.remote]),
       ...lnFx.pending.channels.flatMap(c => [c.capacity, c.local, c.limbo]), lnFx.pending.total_limbo,
       ...lnFx.closed.flatMap(c => [c.capacity, c.settled])].filter(v => v > 0);
@@ -359,10 +359,10 @@
         { name: "macaroon refused", ln: { ...lnNoBal, state: "refused", error: "x" }, want: "Lightning not included: its balance isn't known" },
         { name: "macaroon without the balance call", ln: { ...lnFx, balance: null }, want: "Lightning not included: its balance isn't known" },
         { name: "offline after an answer", ln: { ...lnFx, state: "offline", last_contact: knownTip, error: "x" },
-          want: `Lightning ${asBtc(lnLocal)} BTC as of ${whenText}`, dated: true },
+          want: `Lightning ${asBtc(lnOwned)} BTC as of ${whenText}`, dated: true },
         { name: "refused after an answer", ln: { ...lnFx, state: "refused", last_contact: knownTip, error: "x" },
-          want: `Lightning ${asBtc(lnLocal)} BTC as of ${whenText}`, dated: true },
-        { name: "connected", ln: lnFx, want: `Lightning ${asBtc(lnLocal)} BTC` },
+          want: `Lightning ${asBtc(lnOwned)} BTC as of ${whenText}`, dated: true },
+        { name: "connected", ln: lnFx, want: `Lightning ${asBtc(lnOwned)} BTC` },
       ];
       for (const { name, ln, want, dated = false } of states) {
         BT = boot({ hash: "#overview", ln }); await settle();
@@ -374,7 +374,7 @@
         eq(split.textContent.includes(" as of "), dated, `the Lightning balance's date — ${name}`);
         $("hide-toggle").click(); await settle();
         const masked = $("hero-split").textContent;
-        check(!masked.includes(asBtc(onchain)) && !masked.includes(asBtc(lnLocal)) && masked.includes("amount hidden") &&
+        check(!masked.includes(asBtc(onchain)) && !masked.includes(asBtc(lnOwned)) && masked.includes("amount hidden") &&
               (want.includes("not included") ? masked.includes("Lightning not included")
                 : masked.includes(" as of ") === dated),
           `the total's split, amounts hidden — ${name}`);
@@ -384,7 +384,7 @@
       BT = boot({ hash: "#overview", ln: lnFx }); await settle();
       sources[0].emit("state", liveState); await settle();
       const totalHTML = $("total").innerHTML;
-      check(totalHTML.includes(asBtc(onchain + lnLocal)) && !totalHTML.includes(asBtc(onchain + lnLocal + 740000 + 120000)),
+      check(totalHTML.includes(asBtc(onchain + lnOwned)) && !totalHTML.includes(asBtc(onchain + lnOwned + 740000 + 120000)),
         "the total is on-chain plus the Lightning balance; opening and closing money is not counted");
       const moving = $("hero-moving");
       check(!moving.hidden && moving.textContent === "Not in the Lightning amount: 740,000 sats opening · 120,000 sats on their way back",
@@ -406,6 +406,31 @@
       check(!$("wallet-cards").innerHTML.includes("of on-chain") && !$("wallet-cards").innerHTML.includes("%"),
         "Hide amounts: the shares are gone");
       $("hide-toggle").click(); await settle();
+
+      // Core Lightning: the total and its split line count what you hold (`owned`, the channel
+      // reserve included), while Can send stays the node's spendable amount (`local`).
+      const clnHeld = { ...lnFx, kind: "cln", balance: { ...lnFx.balance, owned: 386492, local: 363951 } };
+      BT = boot({ hash: "#overview", ln: clnHeld }); await settle();
+      sources[0].emit("state", liveState); await settle();
+      check($("total").innerHTML.includes(asBtc(onchain + 386492)) &&
+            !$("total").innerHTML.includes(asBtc(onchain + 363951)),
+        "Core Lightning: the total counts owned, not Can send");
+      const clnSplit = $("hero-split");
+      check(!clnSplit.hidden && clnSplit.textContent.includes(`Lightning ${asBtc(386492)} BTC`) &&
+            !clnSplit.textContent.includes(asBtc(363951)),
+        "Core Lightning: the split line shows the owned amount");
+      check($("ln-card").innerHTML.includes(asSats(363951)) && !$("ln-card").innerHTML.includes(asSats(386492)),
+        "Core Lightning: the Overview card's Can send stays the node's spendable amount");
+      G.location.hash = "#lightning"; fire("hashchange"); await settle();
+      check($("ln-body").innerHTML.includes(asSats(363951)) && $("ln-body").innerHTML.includes("Can send") &&
+            !$("ln-body").innerHTML.includes(asSats(386492)),
+        "Core Lightning: the Lightning tab's Can send stays the node's spendable amount");
+      // A view without `owned` still uses its local amount for the total.
+      const noOwned = { ...lnFx, balance: { ...lnFx.balance, owned: undefined } };
+      BT = boot({ hash: "#overview", ln: noOwned }); await settle();
+      sources[0].emit("state", liveState); await settle();
+      check($("total").innerHTML.includes(asBtc(onchain + lnOwned)),
+        "a view without owned falls back to the local amount");
 
       BT = boot({ hash: "#overview" }); await settle();
       sources[0].emit("state", liveState); await settle();

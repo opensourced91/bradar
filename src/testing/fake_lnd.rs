@@ -1151,6 +1151,7 @@ mod expected {
                 },
             ],
             balance: ChannelBalance {
+                owned: 1_880_000,
                 local: 1_880_000,
                 remote: 1_560_000,
                 unsettled_local: 0,

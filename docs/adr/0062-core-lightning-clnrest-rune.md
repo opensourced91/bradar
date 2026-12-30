@@ -674,3 +674,13 @@ fresh while an older open group waits until a short newer page reaches the end. 
 newer page reaches the end, the reread runs from the saved offset and asks only through the last
 unfinished head or pending part within one page plus one more entry (the rule in D46's
 2026-12-28 amendment).
+
+**2026-12-30 — the total counts what you hold, reserve included.** For §3, `ChannelBalance` gains
+`owned`: over open channels the sum of `to_us_msat` less outgoing HTLCs (`to_us_msat` still holds
+offered HTLCs until they are fulfilled), falling back to `spendable_msat` when a channel has no
+`to_us_msat`, never refusing the balance. The channel reserve and the opener's commitment fee
+stay in `owned`, while `local` stays `spendable_msat` and "Can send"; LND's `owned` is
+`local_balance`, which includes the reserve and leaves the opener's commitment fee out. The
+Overview total counts `owned`; Can send does not change, so on Core Lightning the two differ by
+the reserve and the fee. No new request and no schema change. The fake Core Lightning node's
+open channels report realistic `spendable_msat` below `to_us_msat`.
