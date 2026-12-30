@@ -46,7 +46,8 @@ one, see [Connect your Lightning node](settings.md#connect-your-lightning-node).
   back on-chain, and for a force-close how many blocks until you can sweep it (or that you can
   sweep it now). A cooperative close whose transaction confirmed still reads *Closing* until the
   node forgets the channel, with nothing on its way back; a forced close reads *Force-closing*,
-  even when both sides had agreed on a cooperative close. After a force close's main output is
+  even when both sides had agreed on a cooperative close (a rune without `listchainmoves` can't
+  tell which transaction confirmed: see the note below). After a force close's main output is
   swept, nothing is shown as waiting to unlock. Core Lightning's locked amount is approximate —
   fees and pending HTLCs aren't counted — and the page says so. A pending state Core Lightning
   adds later is shown as *Unknown (STATE)* until the app knows it.
@@ -71,9 +72,9 @@ sats switch says — Lightning works in sats (and fractions of a sat). Only
 > allow …, so this isn't shown.* The payments and invoices lists give their own reasons under
 > *Payments and invoices → Activity*. On Core Lightning a rune that allows `listpeerchannels` but
 > not `listchainmoves` still shows the balance, open channels and closing channels, but a closing
-> channel has no closing transaction, a force close has no locked amount or sweep wait,
-> *Closed channels* says which reads are missing instead of its list, and Activity can't tag
-> those closes.
+> channel has no closing transaction, a force close has no locked amount or sweep wait, a close
+> both sides had agreed on reads *Closing* even if the peer then forced it, *Closed channels*
+> says which reads are missing instead of its list, and Activity can't tag those closes.
 
 ### What Core Lightning doesn't provide, and why
 

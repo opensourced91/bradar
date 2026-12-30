@@ -692,7 +692,7 @@ a closing or force-closing channel stays listed without its closing transaction 
 The closed list stays unavailable through the existing `ClosedChannels` permission
 (`listclosedchannels + listchainmoves`). No new request and no schema change.
 
-**2026-12-30 — an agreed cooperative close is closing only when its transaction confirmed.**
+**2026-12-30 — an agreed cooperative close is force-closing when another transaction confirmed.**
 For §3, a channel in `FUNDING_SPEND_SEEN` or `ONCHAIN` whose `state_changes` reached
 `CLOSINGD_COMPLETE` is an agreed cooperative close: it maps to `closing` with `limbo` 0, no
 blocks to maturity and `approximate` false, not `force_closing`, when the `channel_close` move
