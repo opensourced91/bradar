@@ -357,15 +357,17 @@ From v0.22 a hold invoice whose stored request no longer decodes and whose preim
 gets the same empty hash with `is_amp: false`. `CreateRPCInvoice` leaves `RHash` nil when the
 decoded request has no hash
 ([`utils.go`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/lnrpc/invoicesrpc/utils.go#L95-L106)),
-the JSON encoder emits empty fields
-([`EmitUnpopulated`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/lnrpc/rpc_utils.go#L28))
+the REST JSON encoder emits empty fields
+([`RESTJsonMarshalOpts`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/lnrpc/rpc_utils.go#L42-L47))
 and `ListInvoices` filters no invoice out
 ([`ListInvoices`](https://github.com/lightningnetwork/lnd/blob/v0.22.0-beta/rpcserver.go#L6120-L6179)).
 An empty `r_hash` is therefore kept as an empty hash, not decided by `is_amp`; every other wrong
 length and bad base64 is still refused. Rows are keyed by `(node_pubkey, idx)` and a payment's
 hash is always 64 hex, so an empty hash never matches a payment (no false payment to yourself)
-and two receipts stay two rows. A later payment to a reusable AMP invoice is not counted: the
-stored row keeps the amount of its first payment and the guide states the limit.
+and two receipts stay two rows. Later payments to a reusable AMP invoice are not counted: the
+stored row keeps the amount received when the app first read the invoice as settled (two
+payments before that read, or a rescan from scratch, store the sum), and the guide states the
+limit.
 
 **Retried LND payments (2026-12-30).** LND removes a failed payment when it is retried. The KV
 store deletes the old index entry and stores the retry under a new sequence number (v0.22.0
