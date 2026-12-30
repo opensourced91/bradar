@@ -684,3 +684,11 @@ the commitment fee stay in `owned`, while `local` stays `spendable_msat` and "Ca
 Overview total counts `owned`; Can send does not change. No new request and no schema change. The
 fake Core Lightning node's open channels report realistic `spendable_msat` below `to_us_msat`
 (reserve, offered HTLCs and a commitment fee).
+
+**2026-12-30 — a subset rune without `listchainmoves` is never called.** For §2 and §3, the client
+records whether the rune allows `listchainmoves` (`rune::allows_chain_moves`). When it does not,
+`pending_channels` and `closed_channels` skip the chain-move read instead of sending a request the
+node would refuse: a closing or force-closing channel stays listed without its closing
+transaction or locked money (and closed channels without their close heights or sweeps), and
+the closed list stays unavailable through the existing `ClosedChannels` permission
+(`listclosedchannels + listchainmoves`). No new request and no schema change.

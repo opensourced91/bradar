@@ -66,7 +66,10 @@ sats switch says — Lightning works in sats (and fractions of a sat). Only
 > [Connect your Lightning node](settings.md#connect-your-lightning-node)): a section whose read
 > isn't allowed says *Your macaroon doesn't allow …, so this isn't shown.* or *Your rune doesn't
 > allow …, so this isn't shown.* The payments and invoices lists give their own reasons under
-> *Payments and invoices → Activity*.
+> *Payments and invoices → Activity*. On Core Lightning a rune that allows `listpeerchannels` but
+> not `listchainmoves` still shows the balance, open channels and closing channels, but a closing
+> channel has no closing transaction, a force close has no locked amount or sweep wait, the
+> Closed channels section isn't shown, and Activity can't tag those closes.
 
 ### What Core Lightning doesn't provide, and why
 

@@ -1085,6 +1085,87 @@ async fn missing_force_close_fields_show_no_locked_money() {
     }
 }
 
+/// A rune that allows `getinfo` and `listpeerchannels` only still shows the balance, the open
+/// channels and the closing channels, with and without a closing channel present. It never asks
+/// for `listchainmoves`, which the node would refuse; the closing channels stay listed without
+/// their closing transaction or locked amount.
+#[tokio::test]
+async fn a_rune_without_chain_moves_still_shows_channels_and_closing_channels() {
+    // Without any closing channel the snapshot reads its two allowed methods and stops there.
+    let quiet = FakeCln::start_with(Mode::Normal, &["getinfo", "listpeerchannels"]).await;
+    quiet.ledger().peer_channels.retain(|c| {
+        !matches!(
+            c["state"].as_str(),
+            Some(
+                "CHANNELD_SHUTTING_DOWN"
+                    | "CLOSINGD_SIGEXCHANGE"
+                    | "CLOSINGD_COMPLETE"
+                    | "AWAITING_UNILATERAL"
+                    | "FUNDING_SPEND_SEEN"
+                    | "ONCHAIN"
+            )
+        )
+    });
+    let (node, allowed) = Cln::new(&config(&quiet, None), &quiet.proxy()).unwrap();
+    let fetched = crate::lightning::fetch_all(&node, allowed)
+        .await
+        .expect("the narrow rune without a closing channel must not fail the round");
+    let pending = fetched.pending.expect("listpeerchannels is allowed");
+    assert!(
+        pending
+            .channels
+            .iter()
+            .all(|c| !matches!(c.kind, "closing" | "force_closing"))
+    );
+    assert!(fetched.channels.is_some() && fetched.balance.is_some());
+    assert!(
+        !quiet
+            .requests()
+            .iter()
+            .any(|r| r.path.ends_with("listchainmoves"))
+    );
+
+    // With a cooperative close and a force close, both remain listed, without the chain-move
+    // facts and without asking for the refused method.
+    let fake = FakeCln::start_with(Mode::Normal, &["getinfo", "listpeerchannels"]).await;
+    let (node, allowed) = Cln::new(&config(&fake, None), &fake.proxy()).unwrap();
+    let fetched = crate::lightning::fetch_all(&node, allowed)
+        .await
+        .expect("an accepted subset rune must not fail the round");
+    let pending = fetched.pending.expect("listpeerchannels is allowed");
+    assert!(fetched.channels.is_some() && fetched.balance.is_some());
+    let closing = pending
+        .channels
+        .iter()
+        .find(|c| c.kind == "closing")
+        .expect("the cooperative close stays listed");
+    assert_eq!(closing.closing_txid, None);
+    let forced = pending
+        .channels
+        .iter()
+        .find(|c| c.kind == "force_closing")
+        .expect("the force close stays listed");
+    assert_eq!(
+        (forced.limbo, forced.blocks_til_maturity, forced.approximate),
+        (0, None, false)
+    );
+    assert_eq!(forced.closing_txid, None);
+    assert!(
+        fetched.unavailable.iter().any(|u| {
+            u.feature == "closed" && u.reason.contains("listclosedchannels + listchainmoves")
+        }),
+        "the missing method is named for the closed list: {:?}",
+        fetched.unavailable
+    );
+    assert!(
+        !fake
+            .requests()
+            .iter()
+            .any(|r| r.path.ends_with("listchainmoves")),
+        "a method the rune doesn't allow is never asked"
+    );
+}
+
 #[test]
 fn new_checks_the_rune_and_refuses_a_macaroon() {
     use crate::lightning::Call;

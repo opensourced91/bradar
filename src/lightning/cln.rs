@@ -24,6 +24,10 @@
 //!   `listpeerchannels` answer; `info`, the first call of a round, clears it. The lock is never
 //!   held across the request, and a mapping error in one feature leaves the raw answer for the
 //!   others.
+//! - **Only allowed calls.** Whether the rune allows `listchainmoves` is remembered at setup;
+//!   the chain-move read is skipped when it doesn't, so a closing channel stays listed without
+//!   its closing transaction or locked money (and a closed channel without close heights or
+//!   sweeps), and no request is sent that the node would refuse.
 //! - **One connection, reused within a fetch.** Over Tor every new stream costs seconds; the
 //!   requests of one fetch share one keep-alive connection ([`super::transport`]).
 //! - **Bounded everywhere.** The shared transport bounds the proxy connect, each whole request
@@ -270,11 +274,16 @@ impl Endpoint {
 }
 
 /// Core Lightning over Tor. Built from a checked config ([`Cln::new`]); holds the rune (scrubbed
-/// when dropped), the shared transport, the last `getinfo` block height and the forward
-/// chain-move cursor with the close and sweep facts the snapshot uses.
+/// when dropped), whether the rune allows `listchainmoves`, the shared transport, the last
+/// `getinfo` block height and the forward chain-move cursor with the close and sweep facts the
+/// snapshot uses.
 pub struct Cln {
     transport: Transport,
     rune: Zeroizing<String>,
+    /// Whether the rune allows `listchainmoves`. Without it the client skips that call, so a
+    /// closing channel is listed with no closing transaction or locked money and a closed
+    /// channel has no close height or sweeps.
+    chain_moves_allowed: bool,
     /// The block height from the last `info` answer; `None` before the first one.
     block_height: Mutex<Option<u32>>,
     chain: Mutex<ChainMoves>,
@@ -351,6 +360,7 @@ impl Cln {
         let cln = Cln {
             transport,
             rune: Zeroizing::new(stored.to_string()),
+            chain_moves_allowed: rune::allows_chain_moves(stored),
             block_height: Mutex::new(None),
             chain: Mutex::new(ChainMoves::default()),
             decoded_invoices: Mutex::new(InvoiceCache::new(MAX_INVOICE_CACHE)),
@@ -590,9 +600,10 @@ impl LightningNode for Cln {
             }
             pending.push((c, kind));
         }
-        if pending
-            .iter()
-            .any(|(_, kind)| matches!(*kind, "closing" | "force_closing"))
+        if self.chain_moves_allowed
+            && pending
+                .iter()
+                .any(|(_, kind)| matches!(*kind, "closing" | "force_closing"))
         {
             self.refresh_chain_moves().await?;
         }
@@ -691,7 +702,9 @@ impl LightningNode for Cln {
         if raw.closedchannels.is_empty() {
             return Ok(Vec::new());
         }
-        self.refresh_chain_moves().await?;
+        if self.chain_moves_allowed {
+            self.refresh_chain_moves().await?;
+        }
         let chain = locked(&self.chain);
         let mut closed = Vec::with_capacity(raw.closedchannels.len());
         for c in raw.closedchannels {

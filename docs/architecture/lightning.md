@@ -112,6 +112,11 @@ the rune. The allowed methods map to the app's calls: `getinfo` → `Info`; `lis
 `ClosedChannels`; `listsendpays` → `Payments`; `listinvoices` with `decode` → `Invoices`; the
 on-chain wallet (`Accounts`) is never allowed because Core Lightning has no watch-only wallet
 import (D62 §7). A subset that allows `getinfo` is accepted, and the missing calls say so.
+Whether the rune allows `listchainmoves` is remembered separately (`rune::allows_chain_moves`):
+when it doesn't, the client skips that call, so a closing channel stays listed without its
+closing transaction or locked money (and closed channels without close heights or sweeps), no
+refused request is sent, and `ClosedChannels` is unavailable with its `listclosedchannels +
+listchainmoves` reason.
 
 ### Transport and TLS
 
@@ -192,7 +197,10 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   `limit = PAGE_MAX`), at most `CHAIN_MOVE_PAGES` pages per snapshot call, keeping only the
   `channel_close` move per channel account and the sweep-tag moves (`to_wallet`, `htlc_timeout`,
   `htlc_fulfill`, `penalty`) keyed by their spent utxo; unrelated `wallet` / `external` events
-  and unknown tags are dropped at once, never stored or logged. The cursor (`seen`, the highest
+  and unknown tags are dropped at once, never stored or logged. The read is made only when the
+  rune allows `listchainmoves`: without it the client skips the request, so a closing channel
+  stays listed with no closing transaction or locked money (and closed channels have no close
+  facts) and no refused call is sent. The cursor (`seen`, the highest
   created index processed) stays in the client for the poll task's life, so each later call asks
   only for newer moves; the link needs nothing from block heights or page order, and unneeded
   spends are pruned only once the stream is caught up, so a link spanning pages or calls survives.

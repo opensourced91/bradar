@@ -113,6 +113,23 @@ fn a_subset_with_getinfo_is_accepted_and_maps_to_its_calls() {
     assert_eq!(grants(&allowed), vec![Call::Info, Call::Payments]);
 }
 
+/// Whether a rune allows `listchainmoves` decides if the client asks for it while a channel
+/// closes; a missing, narrowed or malformed rune never permits the call.
+#[test]
+fn knows_whether_the_rune_allows_chain_moves() {
+    assert!(allows_chain_moves(&seven_method_rune()));
+    let narrow = encode_test_rune("=0&method=getinfo|method=listpeerchannels");
+    assert!(!allows_chain_moves(&narrow));
+    let with_chain_moves =
+        encode_test_rune("=0&method=getinfo|method=listpeerchannels|method=listchainmoves");
+    assert!(allows_chain_moves(&with_chain_moves));
+    let narrowed = encode_test_rune(
+        "=0&method=getinfo|method=listpeerchannels|method=listchainmoves&method/listchainmoves",
+    );
+    assert!(!allows_chain_moves(&narrowed), "an AND rule can remove it");
+    assert!(!allows_chain_moves("not a rune"));
+}
+
 /// Other syntactically valid restrictions may remain: being ANDed they only narrow. A prefix,
 /// contains or not-equal method rule is one of them, never the allowlist itself.
 #[test]

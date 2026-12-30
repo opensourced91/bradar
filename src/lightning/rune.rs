@@ -162,38 +162,7 @@ fn is_method_allowlist(restr: &Restr) -> bool {
 /// expiry, a rate limit, a peer lock) are not interpreted and, being ANDed, only narrow what the
 /// rune can call.
 pub fn check(encoded: &str) -> Result<Allowed, Refusal> {
-    if encoded.len() > MAX_RUNE_BASE64 {
-        return Err(Refusal::TooLarge);
-    }
-    let bytes = Zeroizing::new(
-        URL_SAFE_ANY_PADDING
-            .decode(encoded)
-            .map_err(|_| malformed("not URL-safe base64"))?,
-    );
-    if bytes.len() > MAX_RUNE_BYTES {
-        return Err(Refusal::TooLarge);
-    }
-    let Some((_, rest)) = bytes.split_at_checked(HASH_BYTES) else {
-        return Err(malformed("shorter than the 32-byte hash"));
-    };
-    let text = std::str::from_utf8(rest).map_err(|_| malformed("not text"))?;
-    if text.contains('\0') {
-        return Err(malformed("not text"));
-    }
-    let restrs = parse_restrs(text)?;
-    unique_id(&restrs)?;
-    let methods = restrs.get(1..).unwrap_or(&[]);
-    if !methods.iter().any(is_method_allowlist) {
-        return Err(Refusal::NotRestricted);
-    }
-    let granted: Vec<&str> = METHODS
-        .into_iter()
-        .filter(|m| {
-            methods
-                .iter()
-                .all(|r| r.0.iter().any(|alt| alt_permits(alt, m)))
-        })
-        .collect();
+    let granted = granted_methods(encoded)?;
     let allows = |m: &str| granted.contains(&m);
     if !allows(GETINFO) {
         return Err(Refusal::NoGetInfo);
@@ -218,6 +187,50 @@ pub fn check(encoded: &str) -> Result<Allowed, Refusal> {
     // The node's on-chain wallet has no Core Lightning equivalent (D62 §7).
     grant(Call::Accounts, false);
     Ok(Allowed::new(NodeKind::Cln, bits))
+}
+
+/// Whether this rune allows `listchainmoves`. The closing channels' transaction and locked-money
+/// facts need it; without it the client skips the call and leaves those facts unknown, never
+/// sending a request the node would refuse.
+pub fn allows_chain_moves(encoded: &str) -> bool {
+    granted_methods(encoded).is_ok_and(|granted| granted.contains(&LISTCHAINMOVES))
+}
+
+/// The methods of [`METHODS`] a rune with a method allowlist can call: its restriction text is
+/// parsed and checked as [`check`] does, with all restrictions ANDed against the seven reads.
+fn granted_methods(encoded: &str) -> Result<Vec<&'static str>, Refusal> {
+    if encoded.len() > MAX_RUNE_BASE64 {
+        return Err(Refusal::TooLarge);
+    }
+    let bytes = Zeroizing::new(
+        URL_SAFE_ANY_PADDING
+            .decode(encoded)
+            .map_err(|_| malformed("not URL-safe base64"))?,
+    );
+    if bytes.len() > MAX_RUNE_BYTES {
+        return Err(Refusal::TooLarge);
+    }
+    let Some((_, rest)) = bytes.split_at_checked(HASH_BYTES) else {
+        return Err(malformed("shorter than the 32-byte hash"));
+    };
+    let text = std::str::from_utf8(rest).map_err(|_| malformed("not text"))?;
+    if text.contains('\0') {
+        return Err(malformed("not text"));
+    }
+    let restrs = parse_restrs(text)?;
+    unique_id(&restrs)?;
+    let methods = restrs.get(1..).unwrap_or(&[]);
+    if !methods.iter().any(is_method_allowlist) {
+        return Err(Refusal::NotRestricted);
+    }
+    Ok(METHODS
+        .into_iter()
+        .filter(|m| {
+            methods
+                .iter()
+                .all(|r| r.0.iter().any(|alt| alt_permits(alt, m)))
+        })
+        .collect())
 }
 
 /// Check and normalize the rune stored in `ln` (D62 §2): a Core Lightning node has exactly one
