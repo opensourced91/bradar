@@ -462,6 +462,7 @@ re-reads every address's history and fetches every transaction again, fixing wha
 and filling in any details missing. With a Lightning node configured, **its stored payments,
 invoices and channel transactions are deleted first**, then fetched again from the node. Those
 Lightning entries can disappear at once and remain missing while the node cannot answer.
+Entries your node no longer has don't come back.
 **Rescan from scratch…** asks first; confirm with **Rescan**, or **Cancel** or **Escape** to
 close the question, and watch the status pill. Your
 **on-chain transactions and labels stay**; nothing on-chain is deleted. Over Tor it can take a

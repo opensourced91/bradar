@@ -669,6 +669,7 @@
   const stateTone = s => s === "Live" || s === "Connected" ? "t-live" : s === "Connecting" || s === "Catching up" ? "" : "t-warn";
   function renderNodeSummaries() {
     const c = S.cfg.server;
+    $("pill-restart").title = `Runs a rescan from scratch. ${rescanNote(lightningConfigured())}`;
     const cSet = !!c?.electrum_onion;
     $("c-summary-box").hidden = !cSet || S.cfg.change.c;
     $("c-form").hidden = cSet && !S.cfg.change.c;
@@ -752,8 +753,24 @@
   }
 
   // ---------- Rescan from scratch (Data; also the pill's Restart) ----------
+  // What a rescan from scratch does, in words: shared by the rescan question and the pill's
+  // Restart button. Lightning is named only when a node is configured (pure).
+  const rescanNote = configured =>
+    "Your on-chain transactions and labels stay." +
+    (configured
+      ? " Your Lightning node's stored payments, invoices and channel transactions are deleted first and fetched again; what the node no longer has is lost."
+      : "");
+  // Whether a Lightning node is configured (pure): the loaded config, else the view read at open,
+  // so the pill's Restart says the right thing before Settings has been opened.
+  const lightningConfigured = () => {
+    if (S.cfg.server) return !!S.cfg.server.lightning;
+    const v = S.ln.view;
+    return !!v && known(v.state) && v.state !== "not_configured";
+  };
   function askRescan() {
     $("rescan-error").textContent = "";
+    $("rescan-question").textContent =
+      `Re-check every address with your node now? Over Tor this can take a few minutes. ${rescanNote(lightningConfigured())}`;
     $("rescan-confirm").hidden = false;
     $("rescan-yes").focus();
   }

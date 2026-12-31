@@ -38,7 +38,7 @@ of an error.
 | <img src="../images/pill-catching-up.png" width="349" alt="Catching up · walking 300 addresses…"> | **Catching up…**, then **Catching up · walking 3,000 addresses…** (comparing fingerprints), then **Catching up · 120 / 340 addresses** (reading what changed). Pulses. |
 | <img src="../images/pill-offline.png" width="326" alt="Offline — retrying in a few seconds"> | **Offline — retrying in 30 s · last seen block 870,120, 12 min ago** — the connection failed; the app retries by itself (*retrying now* once the countdown is over). See [Troubleshooting](#troubleshooting). |
 | **Connecting to your node…** | Opening the Tor connection. Pulses. |
-| **Sync stopped —** **Restart** | An internal error stopped background sync. **Restart** runs a rescan. Please report it. |
+| **Sync stopped —** **Restart** | An internal error stopped background sync. **Restart** runs a [rescan](settings.md#rescan-from-scratch); with a Lightning node configured, it deletes the stored Lightning history first. Please report it. |
 | **Sync paused — your wallets need more than 20,000 addresses** | Your wallets need more addresses watched than the app supports (see the limits below). Nothing is retried; what is stored stays visible. **Settings → Wallets** says what helps. |
 | **Reconnecting to the app…** | The page lost its connection to the app itself (not to your node). |
 
@@ -251,14 +251,14 @@ next start shows the Setup page.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| **Offline — retrying in …** (terminal: `live: offline — retrying in N s`) | Tor isn't running, the node or Electrum server is down, or a flaky circuit. | Usually nothing: it retries by itself. **Hover the pill** for the reason (below). **Rescan from scratch** retries at once. |
-| **Sync stopped — Restart**, hover shows `internal error: …` | A bug stopped background sync. | Click **Restart**, and please report it. |
+| **Offline — retrying in …** (terminal: `live: offline — retrying in N s`) | Tor isn't running, the node or Electrum server is down, or a flaky circuit. | Usually nothing: it retries by itself. **Hover the pill** for the reason (below). You don't need a rescan: with a Lightning node it deletes the stored Lightning history first. |
+| **Sync stopped — Restart**, hover shows `internal error: …` | A bug stopped background sync. | Click **Restart** (it runs a [rescan](settings.md#rescan-from-scratch): with a Lightning node, the stored Lightning history is deleted first), and please report it. |
 | **Sync paused — your wallets need more than 20,000 addresses** (terminal: `live: stopped — more addresses to watch than the app supports`) | Your wallets have more used addresses than the app can watch — about 19,000 or more ([built-in limits](#the-status-pill)) — or a very high gap limit. A server reporting activity your wallets never had can cause it too. | Remove a wallet in **Settings → Wallets** first, or lower the gap limit in **Settings → Node** (addresses the app has found stay watched, so lowering the limit frees only the unused addresses after them); after the save the app catches up again by itself. What is stored stays visible meanwhile. If your wallets can't have that many addresses, check the server is yours. |
 | `wallets 'A' and 'B' share an address` | Two wallets cover the same addresses. | Remove one in **Settings → Wallets**. |
 | *A rescan is already running, or the connection is restarting after a save — watch the status at the top.* | A rescan, or the reconnect after you saved settings, is under way. | Wait for **Live**, then ask again if needed. |
 | **Reconnecting to the app…** | The app was stopped or restarted, or more than four tabs are open. | It retries every few seconds; close extra tabs. |
 | The chart says *No history yet* | The first catch-up is still running. | Watch the pill; the chart fills in by itself. |
-| Balances look out of date | **Live**: your node hasn't seen the payment yet. **Offline**: see above. | If **Live** and still wrong: **Settings → Data → Rescan from scratch**. |
+| Balances look out of date | **Live**: your node hasn't seen the payment yet. **Offline**: see above. | If **Live** and still wrong: **Settings → Data → Rescan from scratch** (with a Lightning node, this deletes the stored payments, invoices and channel transactions first). |
 | Sent back to the Unlock page | The app was restarted or locked — by you in another tab, a new unlock elsewhere, or auto-lock (terminal: `locked after inactivity`). | Unlock again. |
 | *Couldn't read local history: …* | The local database couldn't be read. | Lock, restart, unlock. If it persists, rebuild the history (last row). |
 | `history: ownership check failed (retried at next unlock): …` | The unlock-time housekeeping ([removing a wallet](settings.md#settings--wallets)) failed; nothing was deleted. | It retries at every unlock. If it keeps failing, rebuild the history (last row). |
