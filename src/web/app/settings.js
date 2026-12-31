@@ -764,7 +764,7 @@
     (configured
       ? " Your Lightning node's stored payments, invoices and channel transactions are deleted first and fetched again; what the node no longer has is lost."
       : "");
-  // Whether a Lightning node is configured (pure): the loaded config, else the view read at open,
+  // Whether a Lightning node is configured: the loaded config, else the view read at open,
   // so the pill's Restart says the right thing before Settings has been opened.
   const lightningConfigured = () => {
     if (S.cfg.server) return !!S.cfg.server.lightning;
