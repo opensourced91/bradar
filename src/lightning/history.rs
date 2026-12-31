@@ -7,12 +7,14 @@
 //!     bind the node (info's pubkey): another node's rows → purged
 //!     for payments, then invoices — if the credential allows the call:
 //!       ⓪ numbering: when rows are stored, at the task's first round, after an outage and
-//!          once an hour (NUMBERING_ROUNDS): one newest entry at or below the stored top
-//!          (oldest on a forward-only backend), or up to PAGE_MIN when that doesn't settle
-//!          it, compared with the stored numbering → proof of a renumbered or rebuilt node
-//!          stops this list, says why and deletes nothing (nothing later in the list runs);
-//!          an empty or unplaced list is held (step ① may still run) and checked again each
-//!          round while finished rows are stored
+//!          once an hour (NUMBERING_ROUNDS): on LND one newest entry at or below the highest
+//!          settled invoice or succeeded payment with a non-empty hash (or the stored top when
+//!          none), offset anchor + 1 reversed; on a forward-only backend the oldest, offset 0;
+//!          or up to PAGE_MIN when that doesn't settle it, compared with the stored numbering
+//!          → proof stops this list, says why and deletes nothing (nothing later in the list
+//!          runs); an empty or unplaced list is held and checked again each round while
+//!          finished rows are stored; an LND invoice list anchored at a settled row also
+//!          holds step ①
 //!       ① newer:   offset = highest stored index, forwards      ─┐ ≤ CATCH_UP_PAGES
 //!       ② older:   offset = lowest stored index, backwards      ─┘   pages a round
 //!                  (only if the backend's HistoryMode reads backwards; until a short page =
@@ -34,12 +36,16 @@
 //! cancel or delete open invoices; and on a rebuilt node the stored rows may be the only copy.
 //! `store::same_numbering` / `store::same_cln_payments` hold the proof: a finished stored
 //! entry's hash under another index, or nothing listed where it was stored and something
-//! contradicting a finished stored row. On proof the list stops (nothing is deleted or fetched
-//! again by itself) and the reason says so, including what a rescan from scratch deletes; the
-//! user chooses a rescan. An empty list, deleted old entries, gaps and reused top indexes
-//! prove nothing; while an empty or unplaced list is seen and finished rows are stored, steps
-//! ②–④ are held for that list, so open invoices stay open until the first new entry or matching
-//! page lets the check decide.
+//! contradicting a finished stored row. On LND the check anchors at the highest settled invoice
+//! or succeeded payment with a non-empty hash (`store::highest_done`): a non-empty invoice page
+//! that doesn't list that settled invoice, or a different hash at or below the anchor, proves
+//! the change (LND deletes only canceled invoices). On proof the list stops (nothing is deleted
+//! or fetched again by itself) and the reason says so, including what a rescan from scratch
+//! deletes; the user chooses a rescan. An empty list, deleted old entries, gaps and reused top
+//! indexes prove nothing; while an empty or unplaced list is seen and finished rows are stored,
+//! steps ②–④ are held for that list (and step ① also waits for an LND invoice list anchored at
+//! a settled row), so open invoices stay open until the first new entry or matching page lets
+//! the check decide.
 //!
 //! **Retried LND payments.** While the highest stored payment is failed, step ① starts one
 //! index earlier so a retry that reused that index is read and replaces the row. In step ④, an
@@ -765,6 +771,22 @@ async fn numbering_page<N: LightningNode>(
     }
 }
 
+/// On a backwards backend (LND), a settled invoice stored at `highest` must still be listed at
+/// its index: LND never deletes a settled invoice, so a non-empty page without it proves the
+/// numbering changed. An empty page proves nothing (the caller holds an anchored invoice list).
+fn settled_invoice_missing(
+    kind: Kind,
+    backwards: bool,
+    highest: Option<u64>,
+    listed: &[(u64, String)],
+    empty: bool,
+) -> bool {
+    !empty
+        && backwards
+        && kind == Kind::Invoices
+        && highest.is_some_and(|h| !listed.iter().any(|(idx, _)| *idx == h))
+}
+
 /// Refuse to go on when the node numbers its list differently from what is stored (a database
 /// moved to native SQL, or a node rebuilt from its seed): every later step reads by index, so
 /// it would miss new entries, store others twice and cancel or delete open invoices. Nothing
@@ -772,17 +794,22 @@ async fn numbering_page<N: LightningNode>(
 /// may be the only one.
 ///
 /// The comparison runs at the task's first round for the kind, once every [`NUMBERING_ROUNDS`]
-/// rounds, and again after an outage ([`SyncState::node_was_away`]). It asks for the newest
-/// entry at or below the highest stored index on a backend that pages backwards (offset
-/// highest + 1, reversed: LND accepts a reversed offset past its last index), or the oldest on
-/// a forward-only backend. That one entry settles the check only on [`store::Numbering::Same`]
-/// (a non-empty match, or nothing listed at or below the stored top); otherwise it asks for up
-/// to [`PAGE_MIN`] entries and that larger page decides: [`store::Numbering::Changed`] stops
-/// the list, [`store::Numbering::Unplaced`] holds it for the round and checks again next round
-/// (step ① may still run; steps ②–④ do not), and `Same` or `Unclear` accepts it. An empty list
-/// is never proof of a change: while finished rows are stored, it is held the same way and
-/// checked again next round. Once proof stops the list, it stays stopped without further
-/// requests until an outage or a fresh task (a rescan, a Lock) resets the state.
+/// rounds, and again after an outage ([`SyncState::node_was_away`]). On a backend that pages
+/// backwards it asks for the newest entry at or below the highest stored settled/succeeded row
+/// with a non-empty hash ([`store::highest_done`]), offset anchor + 1 reversed (or the stored
+/// top when there is none: LND accepts a reversed offset past its last index); on a forward-only
+/// backend it asks for the oldest at offset 0. An LND invoice page that lists entries without
+/// the settled anchor at the highest index proves the change (`settled_invoice_missing`); an
+/// empty page while anchored holds the list and step ① waits too. That one entry settles the
+/// check only on [`store::Numbering::Same`] (a non-empty match, or nothing listed at or below
+/// the stored top); otherwise it asks for up to [`PAGE_MIN`] entries and that larger page
+/// decides: [`store::Numbering::Changed`] stops the list, [`store::Numbering::Unplaced`] holds
+/// it for the round and checks again next round (steps ②–④ wait; step ① runs for payments and
+/// unanchored invoices, but waits too for an LND invoice list anchored at a settled row), and
+/// `Same` or `Unclear` accepts it. An empty list is never proof of a change: while finished
+/// rows are stored, it is held the same way and checked again next round. Once proof stops the
+/// list, it stays stopped without further requests until an outage or a fresh task (a rescan,
+/// a Lock) resets the state.
 async fn check_numbering<N: LightningNode>(
     node: &N,
     kind: Kind,
@@ -800,11 +827,22 @@ async fn check_numbering<N: LightningNode>(
     }
     let mode = node.history_mode();
     let grouped = kind == Kind::Payments && mode.grouped_payments;
-    let offset = if mode.backwards {
+    let highest = if mode.backwards {
         let key = pubkey.to_string();
-        db.run(move |c| store::progress(c, &key, kind).map(|p| p.max_index))
-            .await?
-            .saturating_add(1)
+        db.run(move |c| store::highest_done(c, &key, kind)).await?
+    } else {
+        None
+    };
+    let offset = if mode.backwards {
+        match highest {
+            Some(h) => h.saturating_add(1),
+            None => {
+                let key = pubkey.to_string();
+                db.run(move |c| store::progress(c, &key, kind).map(|p| p.max_index))
+                    .await?
+                    .saturating_add(1)
+            }
+        }
     } else {
         0
     };
@@ -820,6 +858,10 @@ async fn check_numbering<N: LightningNode>(
             NUMBERING_ROUNDS.saturating_sub(1)
         };
         return Ok(());
+    }
+    if settled_invoice_missing(kind, mode.backwards, highest, &listed, empty) {
+        state.numbering_stopped[slot] = true;
+        return Err(numbering_changed(kind));
     }
     state.numbering_hold[slot] = false;
     let result = {
@@ -837,8 +879,17 @@ async fn check_numbering<N: LightningNode>(
         state.numbering_in[slot] = NUMBERING_ROUNDS.saturating_sub(1);
         return Ok(());
     }
-    let (listed, _) =
+    let (listed, empty) =
         numbering_page(node, kind, offset, mode, grouped, PAGE_MIN, &mut size).await?;
+    if empty && mode.backwards && kind == Kind::Invoices && highest.is_some() {
+        state.numbering_hold[slot] = true;
+        state.numbering_in[slot] = 0;
+        return Ok(());
+    }
+    if settled_invoice_missing(kind, mode.backwards, highest, &listed, empty) {
+        state.numbering_stopped[slot] = true;
+        return Err(numbering_changed(kind));
+    }
     let result = {
         let key = pubkey.to_string();
         db.run(move |c| {
@@ -1034,6 +1085,19 @@ async fn sync_kind<N: LightningNode>(
         let key = key.clone();
         if db.run(move |c| store::top_payment_failed(c, &key)).await? {
             max -= 1;
+        }
+    }
+
+    // An anchored LND invoice list waits too: a new entry read while held must not become
+    // the top the next check matches on. Other held lists let step ① run so an honest node
+    // whose finished rows are gone can get out of the hold.
+    if state.numbering_hold[slot] && mode.backwards && kind == Kind::Invoices {
+        let key = key.clone();
+        if db
+            .run(move |c| store::highest_done(c, &key, kind).map(|h| h.is_some()))
+            .await?
+        {
+            return Ok(more);
         }
     }
 

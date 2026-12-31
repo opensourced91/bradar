@@ -405,23 +405,28 @@ can delete or cancel the only copy.
 
 The app compares the node's numbering with the stored one at each list's first round with rows,
 after an outage, and once every `NUMBERING_ROUNDS` (60) rounds — an hour at the ordinary 60-second
-refresh. It asks for the newest entry at or below the highest stored index (offset highest + 1,
-reversed; LND accepts a reversed offset past its last index), or the oldest on Core Lightning's
-forward-only lists. That one entry settles the check only when it matches where it was stored,
-or nothing listed is at or below the stored top; otherwise the app asks for up to `PAGE_MIN` (25)
-entries and that larger page decides. The proof lives in
-`lightning/store.rs::same_numbering` (and `same_cln_payments` for Core Lightning's grouped
-payment parts) and returns `Same`, `Changed`, `Unplaced` or `Unclear`: a finished stored entry's
-hash at another index, or nothing listed where it was stored and something contradicting a
-finished stored row, is `Changed`; an `Unplaced` page neither matches nor contradicts but places
-a listed entry outside a stored row (on a backwards backend, or where a different stored row is)
-while a `succeeded` / `settled` row is stored. An empty invoice hash is listed but never a
-match; a stored empty hash matches only itself and neither stops nor holds the list. An empty
-list proves nothing; while finished rows of that list are stored, an empty list or an `Unplaced`
-larger page holds the list for the round: step ① (entries above the stored top) still runs,
-steps ②–④ do not (so `cancel_absent` / `deleted_absent` never run and open invoices stay open),
-and the check runs again at every round until the first new entry or matching page lets it
-decide. Deleted old entries (except
+refresh. On LND it anchors at the highest stored settled invoice or succeeded payment with a
+non-empty hash (`lightning/store.rs::highest_done`), or the stored top when there is none, and
+asks from anchor + 1 reversed for the newest entry at or below it (LND accepts a reversed offset
+past its last index); Core Lightning keeps its forward-only offset 0 (oldest) path. That one
+entry settles the check only when it matches where it was stored, or nothing listed is at or
+below the stored top; otherwise the app asks for up to `PAGE_MIN` (25) entries and that larger
+page decides. The proof lives in `lightning/store.rs::same_numbering` (and `same_cln_payments`
+for Core Lightning's grouped payment parts) and returns `Same`, `Changed`, `Unplaced` or
+`Unclear`: a finished stored entry's hash at another index, or nothing listed where it was stored
+and something contradicting a finished stored row, is `Changed`; on a backwards backend a
+different hash at the anchor or below it contradicts, and for LND invoices a non-empty page that
+doesn't list the settled anchor proves the change (LND deletes only canceled invoices). An
+`Unplaced` page neither matches nor contradicts but places a listed entry outside a stored row
+(on a backwards backend, or where a different stored row is) while a `succeeded` / `settled` row
+is stored. An empty invoice hash is listed but never a match; a stored empty hash matches only
+itself and neither stops nor holds the list. An empty list proves nothing; while finished rows of
+that list are stored, an empty list or an `Unplaced` larger page holds the list for the round:
+steps ②–④ do not run (so `cancel_absent` / `deleted_absent` never run and open invoices stay
+open). Step ① runs for payments and unanchored invoices so an honest node whose finished rows
+are gone can leave the hold, but it waits too for an LND invoice list anchored at a settled row,
+since an entry stored during the hold must not become the next check's top. The check runs
+again at every round until the first new entry or matching page lets it decide. Deleted old entries (except
 all payments on SQLite LND, above), holes, the KV numbering going on, a reused SQLite top beside
 matching entries (or one reused invoice), and Core Lightning deletions/autoclean are accepted.
 Limits: Core Lightning's grouped-payment check is skipped once the row cap evicted an entry or a
@@ -438,10 +443,11 @@ rescan deletes (the stored payments, invoices and channel transactions; entries 
 list would then be gone), and deletes nothing. It makes no further requests until an outage or a
 fresh task; the user chooses **Rescan from scratch** (D59: only proof stops a list, and honest
 gaps and deletions are never errors). Cost: one or two small requests per stored list per start
-and per hour, about 48 requests a day in steady state; the 25-entry fallback page runs only when
-the one entry doesn't settle it. While a list is held (empty or `Unplaced` with finished rows
-stored), its check runs every round: an empty list adds one small request a round; an `Unplaced`
-list adds the one-entry and 25-entry pages (a forward-only capped list is `Unclear`, not held).
+and per hour, about 48 requests a day in steady state; anchoring at the finished row often saves
+the 25-entry fallback page after a canceled or failed top, and that page runs only when the one
+entry doesn't settle it. While a list is held (empty or `Unplaced` with finished rows stored),
+its check runs every round: an empty list adds one small request a round; an `Unplaced` list
+adds the one-entry and 25-entry pages (a forward-only capped list is `Unclear`, not held).
 Rejected: purging and refetching automatically (a rebuilt node
 would lose the only copy silently), and keeping the old rows beside a new numbering (a separate
 schema-change decision; the proof stays in one place for it).

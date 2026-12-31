@@ -159,13 +159,15 @@ reason under *Payments and invoices → Activity* on the Lightning tab. Once the
 the stop leaves the stored rows as they are: nothing stored is deleted or marked canceled.
 Before it has noticed — for example when a node restarts between two refreshes without the app
 seeing an outage — an ordinary reread can still mark an open invoice canceled (LND) or deleted
-on the node (Core Lightning). An empty list, or entries not where they were stored, isn't
-proof; while finished rows of that list are stored, the app holds that list's older and
-unfinished rereads for the round, looks again at the next minute's refresh and leaves open
-invoices as they are.
-The reason says what **Settings → Data → Rescan from scratch** does before you start it: it
-deletes the stored Lightning history (payments, invoices and channel transactions) and copies
-your node's lists again, so entries the node doesn't list are then gone. Your on-chain
+on the node (Core Lightning). The app compares the newest finished entry it stored (a settled invoice or a succeeded
+payment). On LND a missing or changed settled invoice at that position proves the numbering
+changed; an empty list, or entries not where they were stored, isn't proof. While finished rows
+of that list are stored, the app holds that list's later rereads (and, for an invoice list with
+a settled invoice stored, its new entries too) for the round, looks again at the next minute's
+refresh and leaves open invoices as they are. The reason says what **Settings → Data → Rescan
+from scratch** does before you start it: it deletes the stored Lightning history (payments,
+invoices and channel transactions) and copies your node's lists again, so entries the node
+doesn't list are then gone. Your on-chain
 transactions and labels stay. Until you choose a rescan, the stored payments and invoices stay
 visible. Deleting some old entries or having gaps in the numbering isn't reported as
 renumbered; on LND using SQLite, deleting all payments restarts the numbering from 1, so that

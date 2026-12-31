@@ -1241,6 +1241,29 @@ pub enum Numbering {
     Unclear,
 }
 
+/// The highest stored index of a finished row with a non-empty hash: `succeeded` for
+/// payments, `settled` for invoices. LND never deletes a settled invoice, so that row is the
+/// anchor the numbering check starts from; `None` when no such row is stored.
+pub fn highest_done(
+    conn: &Connection,
+    pubkey: &str,
+    kind: Kind,
+) -> Result<Option<u64>, Box<dyn Error>> {
+    let done = match kind {
+        Kind::Payments => "succeeded",
+        Kind::Invoices => "settled",
+    };
+    Ok(conn.query_row(
+        &format!(
+            "SELECT MAX(idx) FROM {} WHERE node_pubkey = ?1 AND status = ?2 \
+               AND payment_hash != ''",
+            table(kind)
+        ),
+        params![pubkey, done],
+        |r| r.get(0),
+    )?)
+}
+
 /// Does the node still number `kind` as it did when the rows were stored? `listed` are entries
 /// `(index, hash)` it lists now. `backwards` says whether old entries can be read backwards
 /// (an LND backend: every entry up to the highest stored index was read; a forward-only Core
@@ -1249,8 +1272,8 @@ pub enum Numbering {
 /// - [`Numbering::Changed`] on proof: a listed index at or below the highest stored one holds
 ///   a hash that is stored, finished (`succeeded` for payments, `settled` for invoices), under
 ///   another index; or no listed entry is where it was stored, and at least one contradicts a
-///   finished stored row (a different non-empty hash at its index, or an index missing from a
-///   fully backfilled list);
+///   finished stored row (on a backwards backend: another hash at the highest finished row, or
+///   another non-empty hash below it; or an index missing from a fully backfilled list);
 /// - [`Numbering::Same`] when a non-empty entry matches where it was stored, or nothing is
 ///   listed at or below the highest stored index;
 /// - [`Numbering::Unplaced`] when the page neither matches nor contradicts, a listed entry is
@@ -1276,6 +1299,7 @@ pub fn same_numbering(
         Kind::Invoices => "settled",
     };
     let top = progress(conn, pubkey, kind)?.max_index;
+    let highest = highest_done(conn, pubkey, kind)?;
     // Every entry up to `top` was read, so one that isn't stored contradicts it.
     let older = meta(conn, &older_key(kind))?;
     let whole = if backwards {
@@ -1316,10 +1340,16 @@ pub fn same_numbering(
         if elsewhere {
             return Ok(Numbering::Changed);
         }
-        // LND can delete a failed payment or an unpaid invoice and give its index to a new one;
-        // Core Lightning (forward only) never reuses an index.
+        // A different non-empty hash below the highest finished row contradicts the stored
+        // numbering, whatever that row's status; LND can delete a failed payment or an unpaid
+        // invoice and give its index to a new one, so only the finished anchor itself and
+        // rows below it count. Core Lightning (forward only) never reuses an index.
         contradicting |= match &here {
-            Some((stored, status)) => !backwards || (status == done && !stored.is_empty()),
+            Some((stored, _)) => {
+                !backwards
+                    || highest == Some(*idx)
+                    || (highest.is_some_and(|h| *idx < h) && !stored.is_empty())
+            }
             None => whole,
         };
     }
