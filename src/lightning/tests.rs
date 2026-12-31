@@ -2677,3 +2677,197 @@ async fn a_rebuilt_cln_invoice_list_seen_empty_first_stays_open() {
     assert_eq!(stored_invoice_rows(&db), before);
     assert_eq!(invoice_status(&db, 9), "open");
 }
+
+/// A spontaneous AMP receipt (LND lists it with an empty hash) sits at the stored top: it is
+/// listed, but never a match, so the larger page is requested and notices the rebuild.
+#[tokio::test]
+async fn an_empty_hash_at_the_stored_top_requests_the_larger_page() {
+    let (_path, db) = test_db("empty_hash_top");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = (1..=3)
+        .map(|i| invoice(i, InvoiceStatus::Settled))
+        .collect();
+    let (_hub, history) = history_fixture(&db);
+    memory_round(&node, &history).await;
+    let mut now: Vec<Invoice> = (1..=5).map(new_inv).collect();
+    now[2].hash = String::new();
+    *locked(&node.invoices) = now;
+    let r = memory_round(&node, &history).await;
+    let again = memory_round(&node, &history).await;
+    assert_eq!(r.unavailable.len(), 1, "not noticed: {:?}", r.unavailable);
+    assert_eq!(
+        again.unavailable.len(),
+        1,
+        "stopped: {:?}",
+        again.unavailable
+    );
+}
+
+fn mixed_invoices(canceled: &[u64], open: &[u64], top: u64) -> Vec<Invoice> {
+    (1..=top)
+        .map(|i| {
+            invoice(
+                i,
+                if canceled.contains(&i) {
+                    InvoiceStatus::Canceled
+                } else if open.contains(&i) {
+                    InvoiceStatus::Open
+                } else {
+                    InvoiceStatus::Settled
+                },
+            )
+        })
+        .collect()
+}
+
+/// The rebuilt node's first invoice has the index of a stored canceled one: the list is held
+/// for the round and the stored open invoice stays open.
+#[tokio::test]
+async fn a_rebuilt_first_invoice_on_a_canceled_row_holds_the_list() {
+    let (_path, db) = test_db("first_on_canceled");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = mixed_invoices(&[1], &[9], 10);
+    let (_hub, history) = history_fixture(&db);
+    memory_round(&node, &history).await;
+    *locked(&node.invoices) = vec![new_inv(1)];
+    let r = memory_round(&node, &history).await;
+    assert!(r.unavailable.is_empty(), "{:?}", r.unavailable);
+    assert_eq!(invoice_status(&db, 9), "open");
+}
+
+async fn replaced_invoice_list(name: &str, stored: Vec<Invoice>, open_top: bool) {
+    let (_path, db) = test_db(name);
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = stored;
+    let (_hub, history) = history_fixture(&db);
+    memory_round(&node, &history).await;
+    let before = stored_invoice_rows(&db);
+    let mut noticed = 0;
+    for n in 1..=8 {
+        locked(&node.invoices).clear();
+        *locked(&node.invoices) = (1..=n).map(new_inv).collect();
+        noticed += memory_round(&node, &history).await.unavailable.len();
+    }
+    assert!(noticed > 0, "never noticed (open_top={open_top})");
+    assert_eq!(stored_invoice_rows(&db), before);
+}
+
+#[tokio::test]
+async fn a_rebuilt_first_invoice_on_an_open_row_is_not_overwritten() {
+    replaced_invoice_list("first_on_open", mixed_invoices(&[], &[1], 10), true).await;
+}
+
+#[tokio::test]
+async fn a_rebuilt_first_invoice_with_a_canceled_top_is_not_overwritten() {
+    replaced_invoice_list(
+        "first_on_canceled_top",
+        mixed_invoices(&[1, 10], &[], 10),
+        false,
+    )
+    .await;
+}
+
+/// The same task: an unclear page is held and checked again each round, so the new entries
+/// arriving before the next hourly check are still noticed.
+#[tokio::test]
+async fn an_unclear_node_is_checked_again_within_the_hour() {
+    let (_path, db) = test_db("unclear_hour");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.payments) = vec![
+        payment(1, PaymentStatus::Failed),
+        payment(2, PaymentStatus::Succeeded),
+        payment(3, PaymentStatus::Succeeded),
+    ];
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut st = SyncState::default();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut st)
+        .await
+        .unwrap();
+    st.node_was_away();
+    *locked(&node.payments) = vec![new_pay(1)];
+    let mut noticed = 0;
+    for n in 0..200u64 {
+        if n % 10 == 5 && n < 50 {
+            locked(&node.payments).push(new_pay(n / 10 + 2));
+        }
+        noticed += history::sync(&node, Allowed::all(), &history, &pubkey, &mut st)
+            .await
+            .unwrap()
+            .unavailable
+            .len();
+    }
+    assert!(noticed > 0, "never noticed in 200 rounds");
+}
+
+/// Honest: every listed invoice is an AMP receipt with an empty hash; an open one still follows.
+#[tokio::test]
+async fn an_honest_all_amp_invoice_list_keeps_updating() {
+    let (_path, db) = test_db("honest_all_amp");
+    let node = Arc::new(MemoryNode::new());
+    let mut list: Vec<Invoice> = mixed_invoices(&[], &[1], 40);
+    for v in list.iter_mut().skip(1) {
+        v.hash = String::new();
+    }
+    *locked(&node.invoices) = list.clone();
+    let (_hub, history) = history_fixture(&db);
+    memory_round(&node, &history).await;
+    list[0].status = InvoiceStatus::Settled;
+    *locked(&node.invoices) = list;
+    let r = memory_round(&node, &history).await;
+    assert!(r.unavailable.is_empty(), "{:?}", r.unavailable);
+    assert_eq!(invoice_status(&db, 1), "settled");
+}
+
+/// Honest: a forward-only node whose oldest invoices the row cap evicted keeps updating.
+#[tokio::test]
+async fn an_honest_capped_forward_only_invoice_list_keeps_updating() {
+    let (_path, db) = test_db("honest_capped_forward");
+    let node = Arc::new(MemoryNode::new());
+    node.grouped.store(true, Ordering::SeqCst);
+    let mut list = mixed_invoices(&[], &[38], 40);
+    *locked(&node.invoices) = list.clone();
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut st = SyncState::small(5, 10);
+    for _ in 0..12 {
+        history::sync(&node, Allowed::all(), &history, &pubkey, &mut st)
+            .await
+            .unwrap();
+    }
+    assert_eq!(stored_invoice_rows(&db).len(), 10);
+    assert_eq!(invoice_status(&db, 38), "open");
+    list[37].status = InvoiceStatus::Settled;
+    *locked(&node.invoices) = list;
+    st.node_was_away();
+    for _ in 0..3 {
+        let r = history::sync(&node, Allowed::all(), &history, &pubkey, &mut st)
+            .await
+            .unwrap();
+        assert!(r.unavailable.is_empty(), "{:?}", r.unavailable);
+    }
+    assert_eq!(invoice_status(&db, 38), "settled");
+}
+
+/// A rebuilt LND node over a capped stored history keeps the stored open invoice open.
+#[tokio::test]
+async fn a_rebuilt_lnd_node_over_a_capped_history_keeps_the_open_invoice() {
+    let (_path, db) = test_db("rebuilt_capped");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = mixed_invoices(&[], &[38], 40);
+    let (_hub, history) = history_fixture(&db);
+    let pubkey = demo_node().info.pubkey;
+    let mut st = SyncState::small(5, 10);
+    for _ in 0..12 {
+        history::sync(&node, Allowed::all(), &history, &pubkey, &mut st)
+            .await
+            .unwrap();
+    }
+    assert_eq!(invoice_status(&db, 38), "open");
+    *locked(&node.invoices) = vec![new_inv(1), new_inv(2)];
+    st.node_was_away();
+    history::sync(&node, Allowed::all(), &history, &pubkey, &mut st)
+        .await
+        .unwrap();
+    assert_eq!(invoice_status(&db, 38), "open");
+}

@@ -1225,14 +1225,19 @@ pub fn fail_retried(
 /// What one checked page of a node's list says about its numbering against the stored rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Numbering {
-    /// The page matches where stored, or nothing on it is at or below the highest stored
-    /// index (new entries above it, or a list with no matching hashes); unchanged.
+    /// The page matches where stored (a non-empty hash at the same index), or nothing is
+    /// listed at or below the highest stored index; unchanged.
     Same,
     /// The page proves the numbering changed: a finished stored entry's hash is under another
     /// index, or no listed entry is where it was stored and something contradicts a finished
     /// stored row.
     Changed,
-    /// The page neither matches nor contradicts; a larger page may still decide it.
+    /// The page neither matches nor contradicts, places a listed entry where no stored row
+    /// matches, and a finished stored row exists: hold this list for the round and check
+    /// again next round.
+    Unplaced,
+    /// The page neither matches nor contradicts, and nothing is out of place (for example
+    /// stored empty hashes match, or forward-only evicted indexes); unchanged.
     Unclear,
 }
 
@@ -1246,13 +1251,17 @@ pub enum Numbering {
 ///   another index; or no listed entry is where it was stored, and at least one contradicts a
 ///   finished stored row (a different non-empty hash at its index, or an index missing from a
 ///   fully backfilled list);
-/// - [`Numbering::Same`] when an entry matches where it was stored, or nothing listed is at or
-///   below the highest stored index;
-/// - [`Numbering::Unclear`] when there is a listed entry at or below the top that neither
-///   matches nor contradicts; a larger page decides.
+/// - [`Numbering::Same`] when a non-empty entry matches where it was stored, or nothing is
+///   listed at or below the highest stored index;
+/// - [`Numbering::Unplaced`] when the page neither matches nor contradicts, a listed entry is
+///   not where it was stored (or, on a backwards backend, is missing there), and a
+///   `succeeded` / `settled` row is stored;
+/// - [`Numbering::Unclear`] otherwise (the page neither matches nor contradicts, but nothing
+///   is out of place).
 ///
 /// Entries above the highest stored index are new, an empty list proves nothing, an empty
-/// invoice hash is ignored (LND writes none for a spontaneous AMP receipt), and reused top
+/// invoice hash is listed but never a match (LND writes none for a spontaneous AMP receipt);
+/// a stored empty hash matches only itself and neither stops nor holds the list. Reused top
 /// indexes beside matching entries (LND's SQLite index reuse after deletion) are accepted.
 pub fn same_numbering(
     conn: &Connection,
@@ -1274,8 +1283,9 @@ pub fn same_numbering(
     } else {
         older.is_none() // a forward-only backend starts at the beginning, until the row cap
     };
-    let (mut matching, mut contradicting, mut considered) = (false, false, false);
-    for (idx, hash) in listed.iter().filter(|(i, h)| *i <= top && !h.is_empty()) {
+    let (mut matching, mut contradicting, mut unplaced, mut considered) =
+        (false, false, false, false);
+    for (idx, hash) in listed.iter().filter(|(i, _)| *i <= top) {
         considered = true;
         let here: Option<(String, String)> = conn
             .query_row(
@@ -1287,7 +1297,12 @@ pub fn same_numbering(
             )
             .optional()?;
         if here.as_ref().is_some_and(|(h, _)| h == hash) {
-            matching = true;
+            matching |= !hash.is_empty();
+            continue;
+        }
+        // Forward only: the row cap evicts the oldest, so a missing index means nothing.
+        unplaced |= backwards || here.is_some();
+        if hash.is_empty() {
             continue;
         }
         let elsewhere: bool = conn.query_row(
@@ -1311,8 +1326,16 @@ pub fn same_numbering(
     if matching || !considered {
         return Ok(Numbering::Same);
     }
-    Ok(if contradicting {
-        Numbering::Changed
+    if contradicting {
+        return Ok(Numbering::Changed);
+    }
+    let finished: bool = conn.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM {t} WHERE node_pubkey = ?1 AND status = ?2)"),
+        params![pubkey, done],
+        |r| r.get(0),
+    )?;
+    Ok(if unplaced && finished {
+        Numbering::Unplaced
     } else {
         Numbering::Unclear
     })

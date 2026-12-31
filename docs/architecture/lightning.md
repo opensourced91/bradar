@@ -346,21 +346,25 @@ flowchart TD
   step ③); on a forward-only backend it asks from offset 0 forward (the oldest). That one entry
   settles the check only when it matches where it was stored, or nothing listed is at or below
   the stored top; otherwise it asks for up to `PAGE_MIN` (25) entries and that larger page
-  decides. `store::same_numbering` / `store::same_cln_payments` return `Same`, `Changed` or
-  `Unclear` and prove a changed numbering only on a finished stored entry's hash at another
-  index, or when nothing listed is where it was stored and something contradicts a finished
-  stored row. On proof the list reports an `unavailable` reason (which says what a rescan
-  deletes: the stored payments, invoices and channel transactions; entries the node doesn't list
-  would then be gone) and none of ①–④ runs for it in that round: nothing stored is deleted,
-  marked canceled or `deleted_unknown`, or fetched again by itself; the other list goes on. The
-  stopped list keeps reporting the reason and makes no further requests until an outage or a
-  fresh task (a rescan or Lock) resets the check. A deleted top or deleted old entries, holes,
-  the KV numbering continuing, a SQLite reused top beside matching entries (or one reused
-  invoice), and Core Lightning deletions and autoclean are all accepted. An empty list is never
-  reported as a change; while finished rows of that list are stored and nothing is listed at or
-  below the stored top, the check runs again every round (one extra small request a round) and
-  `cancel_absent` / `deleted_absent` are skipped, so an open invoice stays open until the first
-  new entry lets the check decide. Limits: Core Lightning's grouped-payment check is skipped
+  decides. `store::same_numbering` / `store::same_cln_payments` return `Same`, `Changed`,
+  `Unplaced` or `Unclear`: `Changed` is proof (a finished stored entry's hash at another index,
+  or nothing listed where it was stored and something contradicting a finished stored row);
+  `Unplaced` means the page neither matches nor contradicts, a listed entry is not where it was
+  stored (or, on a backwards backend, is missing there), and a `succeeded` / `settled` row is
+  stored. An empty invoice hash is listed but never a match; a stored empty hash matches only
+  itself and neither stops nor holds the list. On proof the list reports an `unavailable`
+  reason (which says what a rescan deletes: the stored payments, invoices and channel
+  transactions; entries the node doesn't list would then be gone) and none of ①–④ runs for it
+  in that round: nothing stored is deleted, marked canceled or `deleted_unknown`, or fetched
+  again by itself; the other list goes on. The stopped list keeps reporting the reason and
+  makes no further requests until an outage or a fresh task (a rescan or Lock) resets the check.
+  A deleted top or deleted old entries, holes, the KV numbering continuing, a SQLite reused top
+  beside matching entries (or one reused invoice), and Core Lightning deletions and autoclean
+  are all accepted. An empty list is never reported as a change; while finished rows of that
+  list are stored, an empty list or an `Unplaced` larger page holds the list: step ① (entries
+  above the stored top) still runs, steps ②–④ do not (so `cancel_absent` / `deleted_absent`
+  never run and open invoices stay open), and the check runs again every round until the first
+  new entry or matching page lets it decide. Limits: Core Lightning's grouped-payment check is skipped
   once the row cap evicted an entry or a skipped unamountable entry set
   `ln_cln_payments_inexact`, and Core Lightning's invoice check cannot prove a change against
   entries the row cap evicted (the oldest indexes are not stored to contradict); a node
@@ -372,9 +376,12 @@ flowchart TD
   settle it (for Core Lightning invoices typically ≤ 175 KB, bounded by
   `MAX_INVOICE_TEXT_BYTES` and the 2 MiB answer cap). In steady state that is 48 requests a
   day, roughly 0.05–0.3 MiB a day, against at least 2,880 ordinary polling requests a day.
-  While a list stays empty with finished rows stored, its check adds one small request a round;
-  on Core Lightning, a check that reads invoices the decoder doesn't remember (oldest entries
-  after the cache cap) decodes each one, a `decode` request each, like any reread.
+  While a list is held (empty, or `Unplaced`, with finished rows stored), its check runs every
+  round: an empty list adds one small request a round; an `Unplaced` list adds the one-entry
+  and 25-entry pages (two requests, typically ≤ 175 KB for Core Lightning invoices, never
+  reached for a forward-only capped list because that page is `Unclear`). On Core Lightning, a
+  check that reads invoices the decoder doesn't remember (oldest entries after the cache cap)
+  decodes each one, a `decode` request each, like any reread.
 - ③ applies to invoices only, while the highest stored row is canceled: one reversed page of at
   most `CANCELED_TOP_PAGE` (25) entries, whose exclusive offset is that index + 1, so the page
   includes the top. Deleted indexes do not occupy the page, so a deleted canceled run longer than
