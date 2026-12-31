@@ -358,6 +358,19 @@
       $("tx-list").click(targetFor(failedBtn)); await settle();
       check(document.activeElement === $("act-src-lightning") && BT.S.tx.refocus === null && !$("tx-error").hidden,
             "a failed failed-payments switch focuses the pressed source button");
+
+      // Lightning pressed, then All before the answer; All's read fails: its rows stay, and a
+      // later refresh leaves the focus where the reader put it.
+      BT = boot({ hash: "#activity", ln: fx("lightning") }); await settle(); BT.onState(liveState); await settle();
+      const late = []; routes.unshift([TX, () => new Promise(ok => late.push(ok))]);
+      $("act-source").click(sourceBtn("lightning")); await settle();
+      BT.setTxSource("all"); await settle();
+      while (late.length) { late.shift()([500, "database error"]); await settle(); }
+      check(rowCount() > 0 && BT.S.tx.refocus === null, "a failed load that keeps its rows leaves no focus waiting");
+      routes.unshift([TX, [200, fx("tx_all")]]);
+      document.activeElement = $("act-type");
+      BT.onState({ ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 }); await settle();
+      check(document.activeElement === $("act-type"), "a later refresh doesn't take the focus");
     }
 
 

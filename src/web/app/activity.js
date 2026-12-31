@@ -47,12 +47,13 @@
     $("tx-new").hidden = true;
   }
 
-  // Put the focus back on the filter button that started a load, after either answer. A failed
-  // "show failed payments" switch has no button left: focus goes to the pressed source instead.
-  function focusFilterButton(failedSwitch = false) {
+  // Put the focus back on the filter button that started a load, after either answer. When the
+  // rows were dropped, a failed "show failed payments" switch has no button left: focus goes to
+  // the pressed source instead.
+  function focusFilterButton(rowsDropped = false) {
     const id = S.tx.refocus;
     if (!id) return;
-    const target = failedSwitch && id === "tx-failed-btn" ? `act-src-${S.tx.source}` : id;
+    const target = rowsDropped && id === "tx-failed-btn" ? `act-src-${S.tx.source}` : id;
     $(target)?.focus();
     S.tx.refocus = null;
   }
@@ -102,10 +103,10 @@
           tx.loaded = false;
           dropFilteredRows(tx);
           renderActivity();
-          focusFilterButton(true);
         }
         S.stale.tx = true;
         showError("tx-error", `Couldn't load activity: ${e.message}`);
+        focusFilterButton(stale);
       }
     } finally {
       $("tx-more").disabled = false;
