@@ -313,13 +313,18 @@ Core Lightning, choose the other **Node software** and enter that kind's credent
 kind's credential and any pinned certificate are not carried across. **Changing to a different
 node (a different pubkey) deletes the old node's stored payments, invoices and channel
 transactions before the app rebuilds history from the new node; the new node cannot reconstruct
-the old node's history.** If that history matters, [back up the whole data folder with the app
+the old node's history.** When you change the address or switch between LND and Core Lightning,
+the save confirmation warns that if this is a different node, its stored payments, invoices and
+channel transactions are deleted. If that
+history matters, [back up the whole data folder with the app
 stopped](maintenance.md#backup-and-restore) **before saving the change**. Changing only the
 credential or certificate of the **same node (same pubkey)** keeps its history. **Remove
 Lightning node…**, in the danger area at the bottom of the section, asks *Remove your Lightning
 node from this app?* with the passphrase field and **Remove**: it deletes the address, the
 credential (macaroon or rune) and certificate from the vault, and the payments, invoices and
-channel transactions copied from that node from `history.db`; nothing changes on your node.
+channel transactions copied from that node from `history.db`; nothing changes on your node. The
+hint above the button and the question name the credential and say that those stored rows are
+deleted too.
 Wallets you added with [Watch the node's on-chain wallet](#watch-the-nodes-on-chain-wallet) (an
 LND feature) stay, with their descriptors, history and labels, and keep the **Lightning node**
 tag: [Receive](everyday-use.md#receive) still doesn't offer them, so take their addresses from
@@ -462,6 +467,7 @@ re-reads every address's history and fetches every transaction again, fixing wha
 and filling in any details missing. With a Lightning node configured, **its stored payments,
 invoices and channel transactions are deleted first**, then fetched again from the node. Those
 Lightning entries can disappear at once and remain missing while the node cannot answer.
+Entries your node no longer has don't come back.
 **Rescan from scratch…** asks first; confirm with **Rescan**, or **Cancel** or **Escape** to
 close the question, and watch the status pill. Your
 **on-chain transactions and labels stay**; nothing on-chain is deleted. Over Tor it can take a

@@ -466,3 +466,33 @@
       .map(id => $(id).textContent).join("\n");
     check(!/epic|roadmap|coming soon|arrive with|\bphase\b|\bD\d+\b/i.test(rendered), "no roadmap words or decision numbers rendered");
 
+    // Rescan, Restart and Setup say what is deleted; Lightning is named only with a node.
+    const ONION_T = "fakenodefakenodefakenodefakenodefakenodefakenodefakenode.onion";
+    const nodeCfg = kind => ({ ...config, lightning: { kind, onion: ONION_T, port: kind === "cln" ? 3010 : 8080,
+      calls: [], missing: [], cert_pinned: false } });
+    const readRescan = async cfg => {
+      BT = boot({ hash: "#overview" });
+      await settle();
+      if (cfg) routes.unshift(["/api/config", [200, cfg]]);
+      G.location.hash = "#settings"; fire("hashchange"); await settle();
+      $("sub-data").click(); await settle();
+      $("rescan-ask").click(); await settle();
+      return [$("rescan-question").textContent, $("pill-restart").title];
+    };
+    const PLAIN = "Your on-chain transactions and labels stay.";
+    const LIGHTNING_LOSS = "Your Lightning node's stored payments, invoices and channel transactions are deleted first and fetched again; what the node no longer has is lost.";
+    const [qNone, tNone] = await readRescan(null);
+    check(qNone === `Re-check every address with your node now? Over Tor this can take a few minutes. ${PLAIN}` &&
+          !qNone.includes("Lightning") && tNone.includes(PLAIN) && !tNone.includes("Lightning"),
+          "rescan question and Restart title, no node: the on-chain data stays, Lightning is never mentioned");
+    for (const kind of ["lnd", "cln"]) {
+      const [q, t] = await readRescan(nodeCfg(kind));
+      check(q === `Re-check every address with your node now? Over Tor this can take a few minutes. ${PLAIN} ${LIGHTNING_LOSS}` &&
+            t.includes(PLAIN) && t.includes(LIGHTNING_LOSS),
+            `rescan question and Restart title, ${kind}: the stored Lightning history is deleted and fetched again, what the node no longer has is lost`);
+    }
+    check(INDEX.replace(/\s+/g, " ").includes("Your on-chain data stays on screen; progress shows in the status at the top.") &&
+          !INDEX.includes("nothing is deleted"), "the rescan hint says only the on-chain data stays on screen");
+    const setupPage = readFile(`${root}/src/web/setup.html`).replace(/\s+/g, " ");
+    check(setupPage.includes("if you forget it, you re-enter your descriptors, and your labels come back only from a labels export or older copies of vault.age and history.db, if you still know the passphrase that opens them."),
+          "the Setup page says labels come back only from a labels export or older copies of the old files, which need a passphrase you still know");

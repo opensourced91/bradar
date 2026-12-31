@@ -5,6 +5,9 @@
     }
     // lndconnect: host, port and cert kept; the macaroon never read.
     const ONION_LN = "fakenodefakenodefakenodefakenodefakenodefakenodefakenode.onion";
+    const ONION_LN2 = "x" + ONION_LN.slice(1);
+    const STORED_ROWS = "the stored payments, invoices and channel transactions";
+    const DIFFERENT_NODE = "If this is a different node, the stored payments, invoices and channel transactions copied from the old one are deleted.";
     const certB64url = "MIIBkTCCATeg-_AwIBAgIUZm9v";
     const link = `lndconnect://${ONION_LN.toUpperCase()}:8080?cert=${certB64url}&macaroon=AgEDbG5kAdminMacaroonSecret`;
     const parsed = BT.parseLndconnect(link);
@@ -59,8 +62,9 @@
     $("ln-mac-file").dispatch("change"); await settle();
     eq($("ln-mac-name").textContent, "bradar.macaroon", "the chosen file's name shows");
     $("ln-save").click(); await settle();
-    check($("ln-ask-text").textContent.startsWith(`Save your Lightning node: ${ONION_LN.slice(0, 10)}…${ONION_LN.slice(-12)}:8080, a new macaroon, a pinned certificate.`),
-      "the confirm says what will be saved");
+    check($("ln-ask-text").textContent.startsWith(`Save your Lightning node: ${ONION_LN.slice(0, 10)}…${ONION_LN.slice(-12)}:8080, a new macaroon, a pinned certificate.`) &&
+          !$("ln-ask-text").textContent.includes("different node"),
+      "the confirm says what will be saved, with no warning about an old node");
     $("ln-pass").value = "pw"; $("ln-ok").click(); await settle();
     const lpost = JSON.parse(fetchLog.find(f => f.url === "/config").body);
     eq(lpost.lightning, { onion: ONION_LN, port: 8080, macaroon: "0201ab", cert: parsed.cert.trim() }, "Save posts address, port, the macaroon hex and the certificate");
@@ -100,8 +104,9 @@
     $("ln-rune").value = "  test-rune-value  ";
     $("ln-cert").value = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
     $("ln-save").click(); await settle();
-    check($("ln-ask-text").textContent.startsWith(`Save your Lightning node: ${ONION_LN.slice(0, 10)}…${ONION_LN.slice(-12)}:3010, a new rune, a pinned certificate.`),
-      "the Core Lightning confirm says what will be saved");
+    check($("ln-ask-text").textContent.startsWith(`Save your Lightning node: ${ONION_LN.slice(0, 10)}…${ONION_LN.slice(-12)}:3010, a new rune, a pinned certificate.`) &&
+          !$("ln-ask-text").textContent.includes("different node"),
+      "the Core Lightning confirm says what will be saved, with no warning about an old node");
     $("ln-pass").value = "pw"; $("ln-ok").click(); await settle();
     const cpost = JSON.parse(fetchLog.find(f => f.url === "/config").body);
     eq(cpost.lightning, { onion: ONION_LN, port: 3010, kind: "cln", rune: "test-rune-value",
@@ -124,6 +129,7 @@
           !$("ln-current").textContent.includes("unavailable on Core Lightning") && !$("ln-current").textContent.includes("macaroon") &&
           $("ln-current-note").hidden, "a complete rune: rune summary, 5 of 5 calls, no missing-permission warning");
     check($("ln-remove-hint").textContent.includes("rune and certificate") && !$("ln-remove-hint").textContent.includes("macaroon") &&
+          $("ln-remove-hint").textContent.includes(`deletes ${STORED_ROWS} copied from it`) &&
           $("ln-acc-intro-lnd").hidden && $("ln-acc-read").hidden,
       "the remove hint and the on-chain wallet button follow the node kind");
     const clnMissingCfg = { ...lnClnCfg, lightning: { ...lnClnCfg.lightning,
@@ -136,8 +142,9 @@
       "a rune missing a method: the warning names it, with advice for a rune");
     BT.S.cfg.server = lnClnCfg; BT.showSection("node"); await settle();
     $("ln-remove").click(); await settle();
-    check($("lnrm-ask-text").textContent.startsWith("Remove your Lightning node from this app? Its address, rune and certificate are deleted"),
-      "Remove on a Core Lightning node names its rune");
+    check($("lnrm-ask-text").textContent.startsWith("Remove your Lightning node from this app? Its address, rune and certificate are deleted") &&
+          $("lnrm-ask-text").textContent.includes(`${STORED_ROWS} are deleted from history.db`),
+      "Remove on a Core Lightning node names its rune and the stored rows");
     $("lnrm-ask-no").click(); await settle();
     $("ln-change").click(); await settle();
     check(!$("ln-form").hidden && $("ln-summary-box").hidden && $("ln-kind-cln").getAttribute("aria-pressed") === "true" &&
@@ -149,10 +156,17 @@
       "switching a stored Core Lightning node to LND clears the clnrest port so LND's 8080 default applies");
     $("ln-kind-cln").click(); await settle();
     eq($("ln-port").value, "3010", "switching back to the stored kind restores the stored Core Lightning port");
-    $("ln-port").value = "3011"; await saveWith("ln-save", "ln", "pw");
+    $("ln-port").value = "3011"; $("ln-save").click(); await settle();
+    check(!$("ln-ask-text").textContent.includes("different node"), "changing only a Core Lightning port: no warning about another node's history");
+    $("ln-pass").value = "pw"; $("ln-ok").click(); await settle();
     const cport = JSON.parse(fetchLog.filter(f => f.url === "/config").pop().body).lightning;
     eq(cport, { onion: ONION_LN, port: 3011, kind: "cln" }, "changing a CLN port only: kind cln, no rune sent (the stored one is kept)");
     $("ln-change").click(); await settle();
+    $("ln-onion").value = ONION_LN2; $("ln-save").click(); await settle();
+    check($("ln-ask-text").textContent.includes(DIFFERENT_NODE),
+      "changing a Core Lightning node's address: the confirm warns the old node's stored rows go");
+    $("ln-ask-no").click(); await settle();
+    $("ln-onion").value = ONION_LN;
     $("ln-kind-lnd").click(); await settle();
     check(!$("ln-lnd-link-box").hidden && $("ln-cln-step2").hidden && !$("ln-lnd-step2").hidden && $("ln-cert-label").textContent === "Your node's tls.cert",
       "switching the open form to LND brings back the macaroon steps");
@@ -181,6 +195,9 @@
     $("sub-node").click(); await settle();
     check($("ln-current").textContent.includes(":8080 · LND · macaroon set · 7 of 7 calls allowed · certificate pinned") && !$("ln-remove-box").hidden &&
           !$("ln-summary-box").hidden && $("ln-form").hidden, "a stored node: a summary line (where, how many calls, pinned) with Change — and Remove");
+    check($("ln-remove-hint").textContent.includes("macaroon and certificate") && !$("ln-remove-hint").textContent.includes("rune") &&
+          $("ln-remove-hint").textContent.includes(`deletes ${STORED_ROWS} copied from it`),
+      "the LND remove hint names the macaroon and the stored rows it deletes");
     check(!$("ln-acc-box").hidden, "…and Wallets offers 'Watch the node's on-chain wallet'");
     const pageN = readFile(`${root}/src/web/index.html`);
     const nodeHTML = pageN.slice(pageN.indexOf('id="set-node"'), pageN.indexOf('id="set-privacy"'));
@@ -192,6 +209,11 @@
     check($("ln-form").hidden && String($("ln-port").value) === "8080" && document.activeElement === $("ln-change"), "Cancel closes them, the stored values back");
     $("ln-change").click(); await settle();
     eq([$("ln-onion").value, String($("ln-port").value), $("ln-cert").value, $("ln-mac-hex").value], [ONION_LN, "8080", "", ""], "only the address is filled in");
+    $("ln-onion").value = ONION_LN2; $("ln-save").click(); await settle();
+    check($("ln-ask-text").textContent.includes(DIFFERENT_NODE),
+      "changing the LND address: the confirm warns the old node's stored rows go");
+    $("ln-ask-no").click(); await settle();
+    $("ln-onion").value = ONION_LN;
     $("ln-kind-cln").click(); await settle();
     check($("ln-port").value === "" && $("ln-port").placeholder === "3010",
       "switching a stored LND node to Core Lightning clears the LND port so clnrest's 3010 default applies");
@@ -201,14 +223,19 @@
       "2 of 7 calls allowed (not PendingChannels, ClosedChannels, ChannelBalance, ListPayments, ListInvoices) · any certificate for this onion", "a subset and no pin, in words");
     fetchLog.length = 0;
     routes.unshift(["/config", [200, ""]]);
-    $("ln-port").value = "8081"; await saveWith("ln-save", "ln", "pw");
+    $("ln-port").value = "8081"; $("ln-save").click(); await settle();
+    check(!$("ln-ask-text").textContent.includes("different node"), "changing only the LND port: no warning about another node's history");
+    $("ln-pass").value = "pw"; $("ln-ok").click(); await settle();
     eq(JSON.parse(fetchLog.find(f => f.url === "/config").body).lightning, { onion: ONION_LN, port: 8081 }, "changing the port only: no macaroon, no certificate sent");
     check($("ln-form").hidden && !$("ln-summary-box").hidden, "saved: back to the summary line");
     // Remove asks first (inline, with the passphrase), then posts remove.
     fetchLog.length = 0;
     $("ln-remove").click(); await settle();
     check(!$("lnrm-ask").hidden && fetchLog.every(f => f.url !== "/config") && $("lnrm-ok").textContent === "Remove" &&
-          $("lnrm-ask-text").textContent.startsWith("Remove your Lightning node from this app?"), "Remove asks first");
+          $("lnrm-ask-text").textContent.startsWith("Remove your Lightning node from this app?") &&
+          $("lnrm-ask-text").textContent.includes("macaroon and certificate") &&
+          $("lnrm-ask-text").textContent.includes(`${STORED_ROWS} are deleted from history.db`),
+          "Remove asks first, naming the macaroon and the stored rows");
     $("lnrm-pass").value = "pw"; $("lnrm-ok").click(); await settle();
     eq(JSON.parse(fetchLog.find(f => f.url === "/config").body).lightning, { remove: true }, "…then posts remove");
     // A refusal from the server (the admin macaroon) is shown as text.
@@ -220,4 +247,22 @@
     routes.unshift(["/config", [200, ""]]);
     await saveWith("c-save", "c", "pw");
     check(!("lightning" in JSON.parse(fetchLog.find(f => f.url === "/config").body)), "Save connection sends no lightning field");
+    // Restart before Settings has been opened: the Lightning view read at open says a node is there.
+    BT = boot({ hash: "#overview", ln: { ...LN_NONE, state: "connected" } });
+    await settle();
+    BT.onState({ ...liveState, phase: "failed", error: "internal error: x" });
+    check(BT.S.cfg.server === null && !$("pill-restart").hidden && $("pill-restart").title.includes(LIGHTNING_LOSS),
+      "Restart, Settings never opened: its title names the stored Lightning history");
+    // Same onion, the other node software: another node, so the old rows go.
+    for (const [from, to, port] of [["lnd", "cln", 8080], ["cln", "lnd", 3010]]) {
+      BT = boot({ hash: "#overview" });
+      routes.unshift(["/api/config", [200, { ...config, lightning: { kind: from, onion: ONION_LN, port, calls: [], missing: [], cert_pinned: false } }]]);
+      G.location.hash = "#settings"; fire("hashchange"); await settle();
+      $("sub-node").click(); await settle();
+      $("ln-change").click(); await settle();
+      $(`ln-kind-${to}`).click(); await settle();
+      if (to === "cln") $("ln-rune").value = "r"; else $("ln-mac-hex").value = "0201ab";
+      $("ln-save").click(); await settle();
+      check($("ln-ask-text").textContent.includes(DIFFERENT_NODE), `${from} to ${to} at the same onion: the confirm warns the old node's stored rows go`);
+    }
 

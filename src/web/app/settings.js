@@ -396,10 +396,14 @@
       const ln = values.lightning;
       const kind = ln.kind || server?.lightning?.kind || "lnd";
       if (ln.remove) {
-        return `Remove your Lightning node from this app? Its address, ${lnCredential(lnKind(server?.lightning))} and certificate are deleted from the vault; nothing changes on your node.`;
+        return `Remove your Lightning node from this app? Its address, ${lnCredential(lnKind(server?.lightning))} and certificate are deleted from the vault, and the stored payments, invoices and channel transactions are deleted from history.db; nothing changes on your node.`;
       }
       const cred = kind === "cln" ? (ln.rune ? ", a new rune" : "") : (ln.macaroon ? ", a new macaroon" : "");
-      return `Save your Lightning node: ${shortOnion(ln.onion)}:${ln.port}${cred}${ln.cert ? ", a pinned certificate" : ""}.`;
+      const base = `Save your Lightning node: ${shortOnion(ln.onion)}:${ln.port}${cred}${ln.cert ? ", a pinned certificate" : ""}.`;
+      const moved = server?.lightning && (server.lightning.onion !== ln.onion || lnKind(server.lightning) !== kind)
+        ? " If this is a different node, the stored payments, invoices and channel transactions copied from the old one are deleted."
+        : "";
+      return `${base}${moved}`;
     }
     if (section === "privacy") {
       return `Save privacy settings: possible dust below ${fmtNum(values.dust_threshold_sats)} sats; checking how your payments were spent next ${values.check_next_spends ? "on" : "off"}.`;
@@ -669,6 +673,7 @@
   const stateTone = s => s === "Live" || s === "Connected" ? "t-live" : s === "Connecting" || s === "Catching up" ? "" : "t-warn";
   function renderNodeSummaries() {
     const c = S.cfg.server;
+    $("pill-restart").title = `Runs a rescan from scratch. ${rescanNote(lightningConfigured())}`;
     const cSet = !!c?.electrum_onion;
     $("c-summary-box").hidden = !cSet || S.cfg.change.c;
     $("c-form").hidden = cSet && !S.cfg.change.c;
@@ -752,8 +757,24 @@
   }
 
   // ---------- Rescan from scratch (Data; also the pill's Restart) ----------
+  // What a rescan from scratch does, in words: shared by the rescan question and the pill's
+  // Restart button. Lightning is named only when a node is configured (pure).
+  const rescanNote = configured =>
+    "Your on-chain transactions and labels stay." +
+    (configured
+      ? " Your Lightning node's stored payments, invoices and channel transactions are deleted first and fetched again; what the node no longer has is lost."
+      : "");
+  // Whether a Lightning node is configured: the loaded config, else the view read at open,
+  // so the pill's Restart says the right thing before Settings has been opened.
+  const lightningConfigured = () => {
+    if (S.cfg.server) return !!S.cfg.server.lightning;
+    const v = S.ln.view;
+    return !!v && known(v.state) && v.state !== "not_configured";
+  };
   function askRescan() {
     $("rescan-error").textContent = "";
+    $("rescan-question").textContent =
+      `Re-check every address with your node now? Over Tor this can take a few minutes. ${rescanNote(lightningConfigured())}`;
     $("rescan-confirm").hidden = false;
     $("rescan-yes").focus();
   }

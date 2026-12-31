@@ -364,8 +364,8 @@
     note.hidden = !note.textContent;
     $("ln-mac-name").textContent = S.ln.macaroonName;
     $("ln-remove-hint").textContent = lnKind(c) === "cln"
-      ? "Forgets its address, rune and certificate. Nothing changes on your node, and wallets you watch stay in Wallets."
-      : "Forgets its address, macaroon and certificate. Nothing changes on your node, and the node's on-chain wallets you watch stay in Wallets.";
+      ? "Forgets its address, rune and certificate, and deletes the stored payments, invoices and channel transactions copied from it. Nothing changes on your node, and wallets you watch stay in Wallets."
+      : "Forgets its address, macaroon and certificate, and deletes the stored payments, invoices and channel transactions copied from it. Nothing changes on your node, and the node's on-chain wallets you watch stay in Wallets.";
     renderBake();
     renderLightningKind();
     renderNodeSummaries();

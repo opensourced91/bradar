@@ -478,7 +478,7 @@
 
       <div class="danger" id="ln-remove-box" hidden>
         <h3>Remove the Lightning node</h3>
-        <p class="hint" id="ln-remove-hint">Forgets its address, macaroon and certificate. Nothing changes on your node, and the node's on-chain wallets you watch stay in Wallets.</p>
+        <p class="hint" id="ln-remove-hint">Forgets its address, macaroon and certificate, and deletes the stored payments, invoices and channel transactions copied from it. Nothing changes on your node, and the node's on-chain wallets you watch stay in Wallets.</p>
         <button type="button" class="btn-danger" id="ln-remove">Remove Lightning node…</button>
         <div class="confirm" id="lnrm-ask" role="alertdialog" aria-labelledby="lnrm-ask-text" hidden>
           <p id="lnrm-ask-text"></p>
@@ -622,13 +622,13 @@
       <div class="preview" id="lbl-preview" role="alertdialog" aria-labelledby="lbl-preview-h" hidden></div>
 
       <h3>Rescan from scratch</h3>
-      <p class="hint">Re-checks every address with your node and fetches every transaction again. Use it if something looks wrong, or when a spend shows no fingerprint. Your data stays on screen; progress shows in the status at the top.</p>
+      <p class="hint">Re-checks every address with your node and fetches every transaction again. Use it if something looks wrong, or when a spend shows no fingerprint. Your on-chain data stays on screen; progress shows in the status at the top.</p>
       <div class="actions">
         <button type="button" id="rescan-ask">Rescan from scratch…</button>
         <span class="error" id="rescan-error" role="alert"></span>
       </div>
       <div class="confirm" id="rescan-confirm" role="alertdialog" aria-label="Confirm rescan" hidden>
-        <p>Re-check every address with your node now? Over Tor this can take a few minutes; nothing is deleted.</p>
+        <p id="rescan-question">Re-check every address with your node now? Over Tor this can take a few minutes. Your on-chain transactions and labels stay.</p>
         <div class="actions">
           <button type="button" class="btn-primary" id="rescan-yes">Rescan</button>
           <button type="button" id="rescan-no">Cancel</button>
