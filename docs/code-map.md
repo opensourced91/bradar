@@ -194,6 +194,7 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 
 - `index.html`, `setup.html`, `unlock.html` — slim shells, markup only.
 - `setup.js`, `unlock.js`, `auth.css` — the setup and unlock pages.
+- `icon.svg` — the browser tab's icon (D60), linked by all three pages.
 - `app.css` — the dashboard's styles.
 - `app/parts.txt` — the order of the parts of `/app.js`:
   `head.js` (opens the IIFE: `api`, state), `format.js` (`amt`, masks, `foldMore` / `foldRuns` /
