@@ -142,7 +142,9 @@ part:
   A control not drawn yet (its row reloads after a save) is awaited until a redraw brings it:
   `focusSoon` waits for it and gives up if the user moves the focus; Cancel, Escape and the
   other closing actions return the focus to the opener at once. A row that disappears while
-  its editor is open drops the editor without moving the focus elsewhere. Every disclosure
+  its editor is open drops the editor without moving the focus elsewhere. A failed read of the
+  selected transaction drops a `Set origin: KYC` request, as does closing it or opening another
+  while it loads; asking again opens the editor once the read works. Every disclosure
   (`<details>`) is drawn by `detailsHTML` with a stable id and a summary id: its open state is
   kept in `S.fold` like the long lists' folds, its key built from what the item is (a finding's
   kind and fields; an advice item's kind and stable subject — for a group its oldest coin,

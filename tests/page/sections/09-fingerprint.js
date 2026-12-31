@@ -211,6 +211,34 @@
       check(BT.S.edit === null && !$("tx-focus").innerHTML.includes('id="lbl-edit-input"'),
             "a later plain visit does not open the editor that failed to load");
 
+      // The failed read is still in the box: asking again opens the editor once the read works.
+      routes.unshift([`/api/transactions/${payTx}`, [500, "database is locked"]]);
+      G.location.hash = "#coins"; fire("hashchange"); await settle();
+      G.location.hash = `#activity?tx=${payTx}`; fire("hashchange"); await settle(); await settle();
+      routes.shift();
+      G.location.hash = "#coins"; fire("hashchange"); await settle(); await settle();
+      const actionRetry = tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && "data-set-origin" in a)[0];
+      $("coins-table").click(targetFor(actionRetry)); fire("hashchange"); await settle(); await settle();
+      check(BT.S.edit?.ref === payTx && $("tx-focus").innerHTML.includes('id="lbl-edit-input"') &&
+            $("lbl-edit-input").value === "#kyc",
+            "Set origin: KYC asked again after a failed read opens its editor");
+
+      // A control without an id, one of two alike, whose words change: its place finds it again.
+      {
+        G.location.hash = "#privacy"; fire("hashchange"); await settle();
+        const twin = words => { const el = new El(undefined, "button"); el.dataset.coinGo = "a:0"; el.textContent = words; return el; };
+        let nodes = [twin("1 BTC"), twin("1 BTC")];
+        const box = $("privacy-body"), html = Object.getOwnPropertyDescriptor(El.prototype, "innerHTML");
+        document.body.querySelectorAll = sel => sel === 'button[data-coin-go="a:0"]' ? nodes : [];
+        Object.defineProperty(box, "innerHTML", { configurable: true, get() { return html.get.call(this); },
+          set(v) { html.set.call(this, v); nodes = [twin("100 sats"), twin("100 sats")]; document.activeElement = document.body; } });
+        nodes[1].focus();
+        $("unit-btc").click(); await settle();
+        check(nodes[1].textContent === "100 sats" && document.activeElement === nodes[1],
+              "a control without an id keeps the focus when its words change, by its place among those alike");
+        delete box.innerHTML; delete document.body.querySelectorAll;
+      }
+
       // Set origin: KYC closed while loading drops the request.
       BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
       routes.unshift(["/api/privacy", [200, rep]]);

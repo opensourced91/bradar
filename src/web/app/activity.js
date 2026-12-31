@@ -645,6 +645,7 @@
       if (S.tx.focus !== cur) return;
       const gone = e.status === 404 && liveNow();
       if (gone || !cur.detail) {
+        if (S.edit?.scope === "focus") S.edit = null;
         S.tx.focus = { txid, detail: null, error: e.message };
         renderFocus();
       }
@@ -775,7 +776,7 @@
     box.innerHTML = `<div class="focus-head"><span>Selected transaction</span>
       <button type="button" class="btn-sm" data-act="close-focus">Close</button></div>${body}`;
     restorePlace(box, place);
-    if (f.error && S.edit && (S.edit.scope === "focus" || place?.editor === currentEditorKey())) S.edit = null;
+    if (f.error && S.edit && place?.editor === currentEditorKey()) S.edit = null;
   }
 
   // The list never jumps under the reader: with more pages loaded or a row open, a banner
