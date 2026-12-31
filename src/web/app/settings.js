@@ -400,7 +400,7 @@
       }
       const cred = kind === "cln" ? (ln.rune ? ", a new rune" : "") : (ln.macaroon ? ", a new macaroon" : "");
       const base = `Save your Lightning node: ${shortOnion(ln.onion)}:${ln.port}${cred}${ln.cert ? ", a pinned certificate" : ""}.`;
-      const moved = server?.lightning && server.lightning.onion !== ln.onion
+      const moved = server?.lightning && (server.lightning.onion !== ln.onion || lnKind(server.lightning) !== kind)
         ? " If this is a different node, the stored payments, invoices and channel transactions copied from the old one are deleted."
         : "";
       return `${base}${moved}`;

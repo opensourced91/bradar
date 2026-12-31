@@ -247,4 +247,16 @@
     routes.unshift(["/config", [200, ""]]);
     await saveWith("c-save", "c", "pw");
     check(!("lightning" in JSON.parse(fetchLog.find(f => f.url === "/config").body)), "Save connection sends no lightning field");
+    // Same onion, the other node software: another node, so the old rows go.
+    for (const [from, to, port] of [["lnd", "cln", 8080], ["cln", "lnd", 3010]]) {
+      BT = boot({ hash: "#overview" });
+      routes.unshift(["/api/config", [200, { ...config, lightning: { kind: from, onion: ONION_LN, port, calls: [], missing: [], cert_pinned: false } }]]);
+      G.location.hash = "#settings"; fire("hashchange"); await settle();
+      $("sub-node").click(); await settle();
+      $("ln-change").click(); await settle();
+      $(`ln-kind-${to}`).click(); await settle();
+      if (to === "cln") $("ln-rune").value = "r"; else $("ln-mac-hex").value = "0201ab";
+      $("ln-save").click(); await settle();
+      check($("ln-ask-text").textContent.includes(DIFFERENT_NODE), `${from} to ${to} at the same onion: the confirm warns the old node's stored rows go`);
+    }
 

@@ -313,8 +313,9 @@ Core Lightning, choose the other **Node software** and enter that kind's credent
 kind's credential and any pinned certificate are not carried across. **Changing to a different
 node (a different pubkey) deletes the old node's stored payments, invoices and channel
 transactions before the app rebuilds history from the new node; the new node cannot reconstruct
-the old node's history.** When you change the address, the save confirmation warns that if this
-is a different node, its stored payments, invoices and channel transactions are deleted. If that
+the old node's history.** When you change the address or switch between LND and Core Lightning,
+the save confirmation warns that if this is a different node, its stored payments, invoices and
+channel transactions are deleted. If that
 history matters, [back up the whole data folder with the app
 stopped](maintenance.md#backup-and-restore) **before saving the change**. Changing only the
 credential or certificate of the **same node (same pubkey)** keeps its history. **Remove
