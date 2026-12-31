@@ -131,8 +131,8 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
 - `macaroon.rs` — `check` → `Allowed` / `Refusal`; `CALLS`, `BAKE_COMMAND`, `MAX_MACAROON_BYTES`
   (`MAX_MACAROON_HEX`).
 - `rune.rs` — the Core Lightning arm of the seam (D62 §2): `check` → `Allowed` / `Refusal`,
-  `normalize_credential`, `allowed`, `call_name`, `METHODS`, `CREATE_COMMAND`,
-  `MAX_RUNE_BASE64`, `MAX_RUNE_BYTES`.
+  `allows_chain_moves`, `normalize_credential`, `allowed`, `call_name`, `METHODS`,
+  `CREATE_COMMAND`, `MAX_RUNE_BASE64`, `MAX_RUNE_BYTES`.
 - `tls.rs` — `client_config`, `NodeVerifier`, `cert_from_pem`.
 - `history.rs` — `Payment`, `PaymentPage`, `Invoice`, `HistoryMode`, `HistorySummary`,
   `HistoryDb`, `SyncState` (`node_was_away`), `sync`, `check_numbering`, `check_page`,

@@ -112,6 +112,10 @@ the rune. The allowed methods map to the app's calls: `getinfo` → `Info`; `lis
 `ClosedChannels`; `listsendpays` → `Payments`; `listinvoices` with `decode` → `Invoices`; the
 on-chain wallet (`Accounts`) is never allowed because Core Lightning has no watch-only wallet
 import (D62 §7). A subset that allows `getinfo` is accepted, and the missing calls say so.
+Whether the rune allows `listchainmoves` is remembered separately (`rune::allows_chain_moves`):
+when it doesn't, the client skips that call, so a closing channel stays listed without its
+closing transaction or locked money, no refused request is sent, and `ClosedChannels` is
+unavailable with its `listclosedchannels + listchainmoves` reason.
 
 ### Transport and TLS
 
@@ -168,7 +172,14 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   are counted by kind and dropped. `channels` reads `listpeerchannels`' `CHANNELD_NORMAL` and
   `CHANNELD_AWAITING_SPLICE` channels (`active = peer_connected`); `pending_channels` maps the opening, cooperative-closing,
   force-closing and unknown states (`unknown` keeps the node's state name, outside the open
-  channels and balance sums); `balance` sums open `spendable_msat` / `receivable_msat` as
+  channels and balance sums). A `FUNDING_SPEND_SEEN` or `ONCHAIN` channel whose `state_changes`
+  reached `CLOSINGD_COMPLETE` is an agreed cooperative close: it maps to `closing` with
+  `limbo` 0, no maturity and `approximate` false when the `channel_close` move is unknown (no
+  move yet, or a rune without `listchainmoves`) or its spending transaction equals
+  `scratch_txid`; if the move names another spending transaction, a peer commitment confirmed
+  and it stays `force_closing` with no locked money. One that stopped at `CLOSINGD_SIGEXCHANGE`
+  and was then forced, or whose history is missing, stays `force_closing` (D62's amendment).
+  `balance` sums open `spendable_msat` / `receivable_msat` as
   `local` / `remote`, on each open channel `owned` as `to_us_msat` less outgoing HTLCs (the
   offered HTLCs stay in `to_us_msat` until fulfilled; a channel without `to_us_msat` falls back to
   `spendable_msat`, never refusing the balance), the HTLCs by direction
@@ -192,10 +203,13 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   `limit = PAGE_MAX`), at most `CHAIN_MOVE_PAGES` pages per snapshot call, keeping only the
   `channel_close` move per channel account and the sweep-tag moves (`to_wallet`, `htlc_timeout`,
   `htlc_fulfill`, `penalty`) keyed by their spent utxo; unrelated `wallet` / `external` events
-  and unknown tags are dropped at once, never stored or logged. The cursor (`seen`, the highest
-  created index processed) stays in the client for the poll task's life, so each later call asks
-  only for newer moves; the link needs nothing from block heights or page order, and unneeded
-  spends are pruned only once the stream is caught up, so a link spanning pages or calls survives.
+  and unknown tags are dropped at once, never stored or logged. The read is made only when the
+  rune allows `listchainmoves`: without it the client skips the request, so a closing channel
+  stays listed with no closing transaction or locked money and no refused call is sent. The
+  cursor (`seen`, the highest created index processed) stays in the client for the poll task's
+  life, so each later call asks only for newer moves; the link needs nothing from block heights
+  or page order, and unneeded spends are pruned only once the stream is caught up, so a link
+  spanning pages or calls survives.
   Every closed channel is listed from `listclosedchannels`; when its `channel_close` move is
   missing, its close height and closing txid are unknown and it sorts last. The move gives its
   close height and closing txid, and sweeps: a direct sweep of a close output, plus one more step
@@ -210,8 +224,11 @@ import (D62 §7). A subset that allows `getinfo` is accepted, and the missing ca
   amount is the channel's `to_us_msat` (sats, with `PendingChannel::approximate` set — fees and
   pending HTLCs aren't counted) and its unlock height is the `channel_close` move's `blockheight`
   plus `our_to_self_delay`; `blocks_til_maturity` is the blocks left from the last
-  `getinfo.blockheight` (0 when the height has passed). Any other case or a missing field shows
-  no locked money: `limbo` is 0 and `blocks_til_maturity` is `None`, never a guess.
+  `getinfo.blockheight` (0 when the height has passed). Once a non-HTLC chain move (`to_wallet`
+  or `penalty`) spends our closing transaction, the main output is swept, so no locked money is
+  shown: `limbo` is 0, `blocks_til_maturity` is `None` and `approximate` is false. An HTLC-only
+  spend or no recorded sweep leaves the locked money and wait shown. Any other case or a missing
+  field shows no locked money: `limbo` is 0 and `blocks_til_maturity` is `None`, never a guess.
 - **History.** `Cln::history_mode` is forward-only, never cancels on absence, marks a deleted
   open invoice `deleted_unknown` and groups payments (`backwards: false`,
   `absence_is_canceled: false`, `absence_marks_deleted: true`, `grouped_payments: true`).

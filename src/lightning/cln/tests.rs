@@ -1085,6 +1085,363 @@ async fn missing_force_close_fields_show_no_locked_money() {
     }
 }
 
+/// A rune that allows `getinfo` and `listpeerchannels` only still shows the balance, the open
+/// channels and the closing channels, with and without a closing channel present. It never asks
+/// for `listchainmoves`, which the node would refuse; the closing channels stay listed without
+/// their closing transaction or locked amount.
+#[tokio::test]
+async fn a_rune_without_chain_moves_still_shows_channels_and_closing_channels() {
+    // Without any closing channel the snapshot reads its two allowed methods and stops there.
+    let quiet = FakeCln::start_with(Mode::Normal, &["getinfo", "listpeerchannels"]).await;
+    quiet.ledger().peer_channels.retain(|c| {
+        !matches!(
+            c["state"].as_str(),
+            Some(
+                "CHANNELD_SHUTTING_DOWN"
+                    | "CLOSINGD_SIGEXCHANGE"
+                    | "CLOSINGD_COMPLETE"
+                    | "AWAITING_UNILATERAL"
+                    | "FUNDING_SPEND_SEEN"
+                    | "ONCHAIN"
+            )
+        )
+    });
+    let (node, allowed) = Cln::new(&config(&quiet, None), &quiet.proxy()).unwrap();
+    let fetched = crate::lightning::fetch_all(&node, allowed)
+        .await
+        .expect("the narrow rune without a closing channel must not fail the round");
+    let pending = fetched.pending.expect("listpeerchannels is allowed");
+    assert!(
+        pending
+            .channels
+            .iter()
+            .all(|c| !matches!(c.kind, "closing" | "force_closing"))
+    );
+    assert!(fetched.channels.is_some() && fetched.balance.is_some());
+    assert!(
+        !quiet
+            .requests()
+            .iter()
+            .any(|r| r.path.ends_with("listchainmoves"))
+    );
+
+    // With a cooperative close and a force close, both remain listed, without the chain-move
+    // facts and without asking for the refused method.
+    let fake = FakeCln::start_with(Mode::Normal, &["getinfo", "listpeerchannels"]).await;
+    let (node, allowed) = Cln::new(&config(&fake, None), &fake.proxy()).unwrap();
+    let fetched = crate::lightning::fetch_all(&node, allowed)
+        .await
+        .expect("an accepted subset rune must not fail the round");
+    let pending = fetched.pending.expect("listpeerchannels is allowed");
+    assert!(fetched.channels.is_some() && fetched.balance.is_some());
+    let closing = pending
+        .channels
+        .iter()
+        .find(|c| c.kind == "closing")
+        .expect("the cooperative close stays listed");
+    assert_eq!(closing.closing_txid, None);
+    let forced = pending
+        .channels
+        .iter()
+        .find(|c| c.kind == "force_closing")
+        .expect("the force close stays listed");
+    assert_eq!(
+        (forced.limbo, forced.blocks_til_maturity, forced.approximate),
+        (0, None, false)
+    );
+    assert_eq!(forced.closing_txid, None);
+    assert!(
+        fetched.unavailable.iter().any(|u| {
+            u.feature == "closed" && u.reason.contains("listclosedchannels + listchainmoves")
+        }),
+        "the missing method is named for the closed list: {:?}",
+        fetched.unavailable
+    );
+    assert!(
+        !fake
+            .requests()
+            .iter()
+            .any(|r| r.path.ends_with("listchainmoves")),
+        "a method the rune doesn't allow is never asked"
+    );
+}
+
+/// The `state_changes` of Core Lightning's `listpeerchannels` schema example (a mutual close in
+/// `ONCHAIN`, its status tracking the mutual close transaction), verbatim.
+fn mutual_close_changes() -> Value {
+    let step = |timestamp: &str, old: &str, new: &str, message: &str| {
+        json!({
+            "timestamp": timestamp,
+            "old_state": old,
+            "new_state": new,
+            "cause": "user",
+            "message": message,
+        })
+    };
+    json!([
+        step(
+            "2024-10-10T00:01:00.000Z",
+            "DUALOPEND_OPEN_COMMITTED",
+            "DUALOPEND_AWAITING_LOCKIN",
+            "Sigs exchanged, waiting for lock-in",
+        ),
+        step(
+            "2024-10-10T00:02:00.000Z",
+            "DUALOPEND_AWAITING_LOCKIN",
+            "CHANNELD_SHUTTING_DOWN",
+            "User or plugin invoked close command",
+        ),
+        step(
+            "2024-10-10T00:03:00.000Z",
+            "CHANNELD_SHUTTING_DOWN",
+            "CLOSINGD_SIGEXCHANGE",
+            "Start closingd",
+        ),
+        step(
+            "2024-10-10T00:04:00.000Z",
+            "CLOSINGD_SIGEXCHANGE",
+            "CLOSINGD_COMPLETE",
+            "Closing complete",
+        ),
+        step(
+            "2024-10-10T00:05:00.000Z",
+            "CLOSINGD_COMPLETE",
+            "FUNDING_SPEND_SEEN",
+            "Onchain funding spend",
+        ),
+        step(
+            "2024-10-10T00:06:00.000Z",
+            "FUNDING_SPEND_SEEN",
+            "ONCHAIN",
+            "Onchain init reply",
+        ),
+    ])
+}
+
+/// A cooperative close that confirmed reads "closing" with nothing waiting, not "force_closing"
+/// for the 100 blocks Core Lightning keeps it before forgetting the channel.
+#[tokio::test]
+async fn a_confirmed_cooperative_close_is_a_closing_channel_with_nothing_waiting() {
+    for (state, steps) in [("FUNDING_SPEND_SEEN", 5), ("ONCHAIN", 6)] {
+        let fake = FakeCln::start(Mode::Normal).await;
+        edit_peer(&fake, "ONCHAIN", |c| {
+            let mut changes = mutual_close_changes();
+            changes
+                .as_array_mut()
+                .expect("state_changes array")
+                .truncate(steps);
+            c["state"] = json!(state);
+            c["state_changes"] = changes;
+        });
+        let pending = cln(&fake, None).pending_channels().await.unwrap();
+        let c = pending
+            .channels
+            .iter()
+            .find(|c| c.closing_txid == Some("e6".repeat(32)))
+            .expect("the closed channel");
+        assert_eq!(c.kind, "closing", "{state}");
+        assert_eq!(
+            (c.limbo, c.blocks_til_maturity, c.approximate),
+            (0, None, false),
+            "{state}"
+        );
+        assert_eq!(
+            pending.total_limbo, 120_000,
+            "{state}: only the unconfirmed close"
+        );
+    }
+}
+
+/// A close that failed during signing and was then forced never reached `CLOSINGD_COMPLETE`;
+/// passing `CLOSINGD_SIGEXCHANGE` is not enough to call it a cooperative close (guard: this
+/// passes before and after the fix).
+#[tokio::test]
+async fn a_cooperative_close_that_failed_and_was_forced_stays_a_force_close() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    edit_peer(&fake, "ONCHAIN", |c| {
+        c["state_changes"] = json!([
+            {
+                "timestamp": "2024-10-10T00:03:00.000Z",
+                "old_state": "CHANNELD_SHUTTING_DOWN",
+                "new_state": "CLOSINGD_SIGEXCHANGE",
+                "cause": "user",
+                "message": "Start closingd",
+            },
+            {
+                "timestamp": "2024-10-10T00:04:00.000Z",
+                "old_state": "CLOSINGD_SIGEXCHANGE",
+                "new_state": "AWAITING_UNILATERAL",
+                "cause": "user",
+                "message": "Forcibly closed by `close` command timeout",
+            },
+            {
+                "timestamp": "2024-10-10T00:05:00.000Z",
+                "old_state": "AWAITING_UNILATERAL",
+                "new_state": "FUNDING_SPEND_SEEN",
+                "cause": "user",
+                "message": "Onchain funding spend",
+            },
+            {
+                "timestamp": "2024-10-10T00:06:00.000Z",
+                "old_state": "FUNDING_SPEND_SEEN",
+                "new_state": "ONCHAIN",
+                "cause": "user",
+                "message": "Onchain init reply",
+            },
+        ]);
+    });
+    let pending = cln(&fake, None).pending_channels().await.unwrap();
+    let forced = pending
+        .channels
+        .iter()
+        .find(|c| c.channel_point == format!("{}:0", "e5".repeat(32)))
+        .expect("the forced close");
+    assert_eq!(forced.kind, "force_closing");
+}
+
+/// A peer's commitment can confirm after both sides reached `CLOSINGD_COMPLETE` (our last
+/// signature never reached the peer, or the peer was restored): it is a force close, not closing.
+#[tokio::test]
+async fn the_peers_commitment_after_a_completed_close_is_a_force_close() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    edit_peer(&fake, "ONCHAIN", |c| {
+        c["state_changes"] = mutual_close_changes();
+        // our last transaction is the agreed close; the peer's commitment confirmed instead
+        c["scratch_txid"] = json!("cc".repeat(32));
+    });
+    let pending = cln(&fake, None).pending_channels().await.unwrap();
+    let c = pending
+        .channels
+        .iter()
+        .find(|c| c.closing_txid == Some("e6".repeat(32)))
+        .expect("the closed channel");
+    assert_eq!(c.kind, "force_closing");
+    assert_eq!(
+        (c.limbo, c.blocks_til_maturity, c.approximate),
+        (0, None, false)
+    );
+    assert_eq!(pending.total_limbo, 120_000, "only the unconfirmed close");
+}
+
+/// With no `channel_close` move known (no move yet, or a rune without `listchainmoves`),
+/// `CLOSINGD_COMPLETE` alone still reads as a completed cooperative close (guard: this passes
+/// before and after the fix).
+#[tokio::test]
+async fn a_completed_cooperative_close_without_a_known_spending_transaction_stays_closing() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let id = force_close_channel(&fake);
+    fake.ledger().chain_moves.retain(|m| {
+        !(m["account_id"].as_str() == Some(id.as_str()) && m["primary_tag"] == "channel_close")
+    });
+    edit_peer(&fake, "ONCHAIN", |c| {
+        c["state_changes"] = mutual_close_changes();
+    });
+    let pending = cln(&fake, None).pending_channels().await.unwrap();
+    let c = pending
+        .channels
+        .iter()
+        .find(|c| c.channel_point == format!("{}:0", "e5".repeat(32)))
+        .expect("the closed channel");
+    assert_eq!(c.kind, "closing");
+    assert_eq!(c.closing_txid, None);
+    assert_eq!(
+        (c.limbo, c.blocks_til_maturity, c.approximate),
+        (0, None, false)
+    );
+}
+
+/// Once a non-HTLC chain move spends our force-close commitment, the main output is swept and
+/// nothing is waiting to unlock.
+#[tokio::test]
+async fn a_swept_force_close_has_no_locked_money() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let id = force_close_channel(&fake);
+    fake.ledger().chain_moves.push(fake_cln::chain_move_json(
+        20,
+        &id,
+        "to_wallet",
+        0,
+        119_000_000,
+        1_700_000_000,
+        &format!("{}:0", "e6".repeat(32)),
+        Some(&"ab".repeat(32)),
+        119_000_000,
+        191,
+    ));
+    let mut info = fake_cln::info_json();
+    info["blockheight"] = json!(200);
+    fake.set_answer("/v1/getinfo", info);
+    let pending = cln(&fake, None).pending_channels().await.unwrap();
+    let forced = pending
+        .channels
+        .iter()
+        .find(|c| c.kind == "force_closing")
+        .expect("the force close stays followed by the node");
+    assert_eq!(
+        (forced.limbo, forced.blocks_til_maturity, forced.approximate),
+        (0, None, false)
+    );
+    assert_eq!(forced.closing_txid, Some("e6".repeat(32)));
+    assert_eq!(pending.total_limbo, 120_000, "only the closing channel");
+}
+
+/// An HTLC spend of our commitment or an unknown tag does not prove the main output was swept, so
+/// the locked money stays shown (guard: passes before and after the fix).
+#[tokio::test]
+async fn an_htlc_or_unknown_spend_does_not_clear_our_locked_money() {
+    let fake = FakeCln::start(Mode::Normal).await;
+    let id = force_close_channel(&fake);
+    {
+        let mut ledger = fake.ledger();
+        ledger.chain_moves.push(fake_cln::chain_move_json(
+            20,
+            &id,
+            "htlc_timeout",
+            0,
+            20_000_000,
+            1_700_000_000,
+            &format!("{}:1", "e6".repeat(32)),
+            Some(&"ab".repeat(32)),
+            20_000_000,
+            191,
+        ));
+        ledger.chain_moves.push(fake_cln::chain_move_json(
+            21,
+            &id,
+            "mystery_move",
+            0,
+            100_000_000,
+            1_700_000_001,
+            &format!("{}:0", "e6".repeat(32)),
+            Some(&"ac".repeat(32)),
+            100_000_000,
+            192,
+        ));
+        // The sweep's spending transaction is unknown: not proof of a sweep.
+        ledger.chain_moves.push(fake_cln::chain_move_json(
+            22,
+            &id,
+            "to_wallet",
+            0,
+            100_000_000,
+            1_700_000_002,
+            &format!("{}:0", "e6".repeat(32)),
+            None,
+            100_000_000,
+            193,
+        ));
+    }
+    let pending = cln(&fake, None).pending_channels().await.unwrap();
+    let forced = pending
+        .channels
+        .iter()
+        .find(|c| c.kind == "force_closing")
+        .expect("the force close");
+    assert_eq!(forced.limbo, 120_000);
+    assert_eq!(forced.blocks_til_maturity, Some(50));
+    assert!(forced.approximate);
+}
+
 #[test]
 fn new_checks_the_rune_and_refuses_a_macaroon() {
     use crate::lightning::Call;
