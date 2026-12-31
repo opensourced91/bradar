@@ -113,10 +113,10 @@
     return peer ? esc(peer.peer_alias) : `<code title="${esc(key)}">${esc(lnShortKey(key))}</code>`;
   }
   // What a row says under its kind (pure): the memo (received, to yourself), the node it went
-  // to (sent), "keysend"; then the time. `when` formats the date (Recent passes fmtDay, so its
-  // dates carry a year).
+  // to (sent), "Keysend" and the sender's text when there is one; then the time. `when`
+  // formats the date (Recent passes fmtDay, so its dates carry a year).
   function lnSubText(r, v, when = fmtDayTime) {
-    const what = r.keysend ? "Keysend"
+    const what = r.keysend ? ["Keysend", r.memo ? lnMemo(r.memo) : ""].filter(Boolean).join(" · ")
       : r.memo ? lnMemo(r.memo)
       : r.kind === "sent" && r.destination ? `to ${lnNodeName(r.destination, v)}`
       : "";

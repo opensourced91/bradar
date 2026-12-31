@@ -1570,8 +1570,8 @@ pub fn node(conn: &Connection) -> Result<Option<String>, Box<dyn Error>> {
 /// What your stored invoices tell about route hints (D50).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct InvoiceHints {
-    /// Invoices you issued that carried at least one route hint (keysend / AMP left out: no
-    /// invoice was shown).
+    /// Invoices you issued that carried at least one route hint (keysend / AMP receipts left
+    /// out: not an invoice you issued).
     pub with_hints: u32,
     /// When the newest of them was made (unix seconds).
     pub latest: Option<i64>,
@@ -1746,10 +1746,10 @@ pub struct Movement {
     pub fee_msat: Option<u64>,
     /// When it was made (payments) or settled (received), unix seconds.
     pub time: i64,
-    /// Received: the invoice's text; to yourself: your own invoice's, when there is one.
-    /// Untrusted text: the page escapes it.
+    /// Received: the invoice's text (a Core Lightning keysend receipt's sender text); to
+    /// yourself: your own invoice's, when there is one. Untrusted text: the page escapes it.
     pub memo: Option<String>,
-    /// Received through keysend / AMP (no invoice, no memo).
+    /// Received through keysend / AMP (no invoice was shown to anyone).
     pub keysend: bool,
     /// Sent: the node it went to (the succeeded attempt's last hop), when known.
     pub destination: Option<String>,
@@ -2004,8 +2004,9 @@ pub fn latest(conn: &Connection, pubkey: &str, n: u32) -> Result<Vec<Movement>, 
 }
 
 /// Your open invoices that haven't expired at `now`, newest first (at most [`MAX_WAITING`]);
-/// keysend / AMP ones are not invoices anyone was shown. Expiry filters this presentation only:
-/// synchronization keeps rereading expired open invoices until they reach a terminal status.
+/// keysend / AMP receipts are left out: they are not invoices you asked someone to pay. Expiry
+/// filters this presentation only: synchronization keeps rereading expired open invoices until
+/// they reach a terminal status.
 pub fn waiting(conn: &Connection, pubkey: &str, now: i64) -> Result<Vec<Waiting>, Box<dyn Error>> {
     let mut stmt = conn.prepare_cached(
         "SELECT amount_msat, memo, created, expires FROM ln_invoices
