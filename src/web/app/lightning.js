@@ -64,7 +64,7 @@
       : "";
     const node = v.node ? `<span class="wname">${esc(v.node.alias || "Your node")}</span>` : `<span class="wname">Your node</span>`;
     const count = v.channels ? `<div class="wmeta">${fmtNum(n)} channel${n === 1 ? "" : "s"}</div>` : "";
-    return `<a href="#lightning" class="wcard ln-card t-${m.tone}">
+    return `<a href="#lightning" class="wcard ln-card t-${m.tone}" id="ln-overview-card">
         <div class="wcard-head">${node}<span class="ln-state">${esc(m.text)}</span></div>
         ${totals}${count}</a>`;
   }
@@ -247,8 +247,9 @@
     }
     const closed = v.closed;
     if (closed && closed.length) {
-      parts.push(`<section class="card"><details class="ln-closed"><summary><h2>Closed channels <span class="muted">(${fmtNum(closed.length)})</span></h2></summary>
-        <ul class="ln-list">${closed.map(lnClosedHTML).join("")}</ul></details></section>`);
+      parts.push(`<section class="card">${detailsHTML("ln-closed", "ln-closed",
+        `<h2>Closed channels <span class="muted">(${fmtNum(closed.length)})</span></h2>`,
+        `<ul class="ln-list">${closed.map(lnClosedHTML).join("")}</ul>`)}</section>`);
     } else if (UNAVAILABLE(v, "closed")) {
       parts.push(`<section class="card"><h2>Closed channels</h2>${unavailableHTML(v, "closed")}</section>`);
     }

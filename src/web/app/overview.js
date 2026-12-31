@@ -25,7 +25,7 @@
     if (outgoing) parts.push(`<span class="out">Outgoing ${amt(outgoing, { signed: true })}</span>`);
     const n = pending.length;
     return { tone: "pending", html:
-      `<a href="#activity" class="callout-link"><b>${n} pending transaction${n === 1 ? "" : "s"}</b>` +
+      `<a href="#activity" class="callout-link" id="pending-callout-link"><b>${n} pending transaction${n === 1 ? "" : "s"}</b>` +
       `${parts.length ? " · " + parts.join(" · ") : ""}` +
       `<span class="callout-note">Unconfirmed until mined — view in Activity</span></a>` };
   }
@@ -88,7 +88,7 @@
     if (!p.wallets.length) return `<p class="msg">No wallets configured.</p>`;
     const total = Number(p.total_confirmed) || 0;
     const scope = lnConnected() ? "on-chain" : "total";
-    return p.wallets.map(w => {
+    return p.wallets.map((w, i) => {
       const coins = p.utxos.filter(u => u.wallet === w.wallet).length;
       const share = total > 0 ? (Number(w.confirmed) / total) * 100 : 0;
       const pct = share === 0 ? "0" : share === 100 ? "100"
@@ -104,8 +104,9 @@
         ? ` · <span class="pending">pending ${amt(w.unconfirmed, { signed: true, unit: false })}</span>` : "";
       const name = walletLabel(w.name, w.wallet);
       const href = WALLET_ID.test(String(w.id)) ? coinsHref(w.id) : "#coins";
+      const cardId = `wcard-${idSafe(WALLET_ID.test(String(w.id)) ? w.id : `w${i}`)}`;
       return `
-        <a class="wcard" href="${href}">
+        <a class="wcard" id="${esc(cardId)}" href="${href}">
           <div class="wcard-head wcard-name"><span class="wname">${esc(name)}</span><span class="kind">${esc(w.kind)}</span></div>
           <div class="wbal"><span>${amt(w.confirmed)}</span>${shareText}</div>
           <div class="wmeta">${coins} coin${coins === 1 ? "" : "s"}${pending}</div>
@@ -128,12 +129,12 @@
     const rows = S.recent.pending.map(t => ({ ...t, pendingRow: true }))
       .concat(S.recent.items).slice(0, RECENT);
     if (!rows.length) return `<p class="msg">No activity yet — it appears as the app catches up with your node.</p>`;
-    return `<ul class="txs compact">${rows.map(t => {
+    return `<ul class="txs compact">${rows.map((t, i) => {
       // A Lightning payment (D58: the merged feed): its row opens Activity's Lightning rows.
       if (t.source === "lightning") {
         const d = lnDir(t);
         const flight = t.status === "in_flight" ? `<span class="pending">In flight</span> · ` : "";
-        return `<li><a class="tx-row" href="#activity?source=lightning">
+        return `<li><a class="tx-row" id="recent-ln-${esc(idSafe(t.cursor || String(i)))}" href="#activity?source=lightning">
           <span class="tx-ico ${d === "failed" ? "self" : d}">${ICONS[d === "failed" ? "out" : d]}</span>
           <span class="tx-main"><span class="tx-type">${lnKindText(t)}</span><span class="tx-sub">${flight}${lnSubText(t, S.ln.view, fmtDay)}</span></span>
           <span class="tx-wallets">Lightning</span>
@@ -143,7 +144,7 @@
       const when = t.pendingRow ? `Pending · first seen ${esc(fmtDayTime(t.first_seen))}`
                                 : esc(t.time ? fmtDay(t.time) : `block ${fmtNum(t.height)}`);
       const head = rowTitle(t);
-      return `<li><a class="tx-row" href="#activity?tx=${esc(t.txid)}">
+      return `<li><a class="tx-row" id="recent-tx-${esc(t.txid)}" href="#activity?tx=${esc(t.txid)}">
         <span class="tx-ico ${dir}">${ICONS[dir]}</span>
         <span class="tx-main">${head.title}<span class="tx-sub">${head.typePrefix}${when}</span></span>
         <span class="tx-wallets">${t.wallets.map(id => esc(walletName(id))).join(", ")}</span>

@@ -136,19 +136,21 @@
       eq(shownRows(cardA()), [2, 3, 4, 5, 6], "a group card: its 5 most important coins (by level, then value), in the card's order");
       check((cardA().match(/class="io-gap"/g) || []).length === 1 && textOf(cardA()).includes("2 more coins · 0.00 003 000 BTC"),
             "…the others (and the lines between them) fold in place into a gap: how many, their total");
+      const gkA = (`C${refs[0]}`).replace(/[^A-Za-z0-9_-]/g, c => `.${c.codePointAt(0).toString(16)}.`);
+      const chainId = `gcf-${gkA}-g0`;
       const cardNow = () => ($("privacy-body").innerHTML.split('<h3 id="gc-A"')[1] || "").split("</section>")[0];
-      const cardGaps = () => tagsIn(cardNow(), (n, a) => n === "button" && a["data-fold"] === "gcf-A-g0");
-      const cardEnd = () => tagsIn(cardNow(), (n, a) => n === "button" && a.id === "gcf-A-g0-end-btn")[0];
+      const cardGaps = () => tagsIn(cardNow(), (n, a) => n === "button" && a["data-fold"] === chainId);
+      const cardEnd = () => tagsIn(cardNow(), (n, a) => n === "button" && a.id === `${chainId}-end-btn`)[0];
       $("privacy-body").click(targetFor(cardGaps()[0])); await settle();
       const openCard = cardNow();
       check(cardGaps().length === 2 && !!cardEnd() && cardEnd().attrs["aria-expanded"] === "true" &&
             cardEnd().attrs["aria-controls"] === cardGaps()[0].attrs["aria-controls"] &&
-            openCard.indexOf('id="gcf-A-g0-end-btn"') > openCard.indexOf('id="gcf-A-g0-1"') &&
-            textOf(openCard.slice(openCard.indexOf('id="gcf-A-g0-end-btn"'))).includes("Hide 2 coins"),
+            openCard.indexOf(`id="${chainId}-end-btn"`) > openCard.indexOf(`id="${chainId}-1"`) &&
+            textOf(openCard.slice(openCard.indexOf(`id="${chainId}-end-btn"`))).includes("Hide 2 coins"),
             "a group card's chain: an open gap also gets a Hide row after its last coin");
       $("privacy-body").click(targetFor(cardEnd())); await settle();
       check(cardGaps().length === 1 && cardGaps()[0].attrs["aria-expanded"] === "false" &&
-            document.activeElement === $("gcf-A-g0-btn"), "…the bottom one closes it, focus on the top row");
+            document.activeElement === $(`${chainId}-btn`), "…the bottom one closes it, focus on the top row");
       const looseCard = () => (PT.split('<h3 id="gc-none">Not linked</h3>')[1] || "").split("</section>")[0];
       eq(shownRows(looseCard()), [8, 12, 13, 11, 10], "Not linked: coins with notes first (most serious first), then the largest — 5");
       check(looseCard().includes(">Show 2 more coins</button>"), "…then Show 2 more coins");
@@ -238,11 +240,11 @@
       check(textOf(P900).includes("Show 197 more pairs"), "…the rest behind one click");
       check(textOf(P900).includes("900 pairs in all; the 200 most serious and closest are listed."), "…and a line says how many there are");
       check((pairItems(P900)[0] || "").includes(`group ${letterOf(900)}`), "…the KYC pair among them, first");
-      BT.S.fold.add("adv-1-pairs");
+      BT.S.fold.add("adv-close_in_time-pairs");
       const P900open = pairsOf(900, 899);
       eq(pairLinesLength(P900open), 200, "…opened: still 200 lines in the page");
       eq(inView(P900open), 200, "…all 200 laid out, no more");
       check(textOf(P900open).includes("Show fewer pairs") && textOf(P900open).includes("900 pairs in all; the 200 most serious and closest are listed."),
             "…the button folds them again and the total stays said");
-      BT.S.fold.delete("adv-1-pairs");
+      BT.S.fold.delete("adv-close_in_time-pairs");
     }

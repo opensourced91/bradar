@@ -145,8 +145,13 @@
   }
   // Close the label editor; a replacement owed for an unchecked used address runs once it closes.
   function closeReceiveLabel() {
+    const active = document.activeElement;
+    const fromEditor = !!active && ["recv-lbl-input", "recv-lbl-origin", "recv-lbl-source", "recv-lbl-save", "recv-lbl-remove", "recv-lbl-cancel"].includes(active.id);
     S.recv.editing = false;
     renderReceive();
+    if ((focusIdle() || fromEditor) && shownView() === "receive" && !S.hide && !$("recv-lbl").hidden && !$("recv-lbl-add").hidden) {
+      $("recv-lbl-add").focus({ preventScroll: true });
+    }
     if (S.recv.pendingCheck || (livePhase() === "live" && !S.recv.checked && !S.recv.paid)) {
       S.recv.pendingCheck = false;
       recheckReceive(S.recv.checked);

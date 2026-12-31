@@ -387,7 +387,7 @@
           "card: the whole name (no title, no ellipsis), then the type on its own line");
     check(/\.wcard-name \{[^}]*flex-direction: column/.test(CSS) && /\.wcard-name \.wname \{[^}]*white-space: normal/.test(CSS),
           "…laid out one under the other, the name wrapping instead of cut");
-    check(segCard.startsWith(' href="#coins?wallet=3r0wrtd9">') && segCard.includes('<span class="wlink">Coins'),
+    check(segCard.startsWith(' id="wcard-3r0wrtd9" href="#coins?wallet=3r0wrtd9">') && segCard.includes('<span class="wlink">Coins'),
           "a card is a link to Coins filtered to its wallet");
     check(/<div class="wmeta">5 coins · <span class="pending">pending /.test(segCard), "card: 'N coins · pending …' on one line");
     check(segCard.indexOf('class="wmeta"') < segCard.indexOf('class="share"') && segCard.includes('viewBox="0 0 100 2"'),

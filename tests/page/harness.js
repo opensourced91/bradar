@@ -5,6 +5,11 @@
   // The served /app.js: its parts joined, in the order parts.txt lists them (D56).
   const APP = readFile(`${root}/src/web/app/parts.txt`).split("\n").filter(n => n)
     .map(n => readFile(`${root}/src/web/app/${n}`)).join("");
+  // The page shell's own ids are always on the page; the rendered parts come and go with innerHTML.
+  const PAGE = readFile(`${root}/src/web/index.html`);
+  const INDEX_IDS = new Set([...PAGE.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]));
+  const INDEX_ORDER = new Map([...PAGE.matchAll(/\bid="([^"]+)"/g)].map((m, i) => [m[1], i]));
+  const idsIn = html => [...String(html).matchAll(/\bid="([^"]*)"/g)].map(m => unesc(m[1]));
   const fx = name => JSON.parse(readFile(`${root}/tests/page/fixtures/${name}.json`));
   const fxText = name => readFile(`${root}/tests/page/fixtures/${name}`);
   const G = globalThis;
@@ -42,6 +47,39 @@
   const escHtml = s => String(s).replace(/[&<>"']/g,
     c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   let registry;
+  let presentIds = new Map();
+  let contentBoxes = new Set(); // containers whose innerHTML holds ids (live boxes)
+  let activeBox = null;          // the box whose markup held the focused element when it was focused
+  let nextBoxSeq = 0;
+  const addIds = html => { for (const id of idsIn(html)) presentIds.set(id, (presentIds.get(id) || 0) + 1); };
+  const dropIds = html => { for (const id of idsIn(html)) {
+    const n = (presentIds.get(id) || 0) - 1;
+    if (n > 0) presentIds.set(id, n); else presentIds.delete(id);
+  } };
+  // Document order of the boxes: the shell's own order, then nested boxes by their parent.
+  function boxRank(b) {
+    if (b.id && INDEX_ORDER.has(b.id)) return [0, INDEX_ORDER.get(b.id)];
+    if (b._parent) return [...boxRank(b._parent), b._seq];
+    return [1, b._seq];
+  }
+  function byRank(a, b) {
+    const x = boxRank(a), y = boxRank(b);
+    for (let i = 0; i < Math.max(x.length, y.length); i++) {
+      const d = (x[i] ?? -1) - (y[i] ?? -1);
+      if (d) return d;
+    }
+    return 0;
+  }
+  const inBox = (box, anc) => { for (let p = box; p; p = p._parent) if (p === anc) return true; return false; };
+  function detachBox(b) {
+    dropIds(b._html);
+    b._renderedIds = new Set();
+    contentBoxes.delete(b);
+    for (const c of [...b._children]) detachBox(c);
+    b._children.clear();
+    b._parent = null;
+    b._detached = true;
+  }
   // Attributes of one start tag: { name: value } (values unescaped).
   function attrsOf(tag) {
     const out = {};
@@ -91,7 +129,9 @@
       this.id = id; this.tagName = (tag || "div").toUpperCase();
       this.hidden = false; this._html = ""; this.value = ""; this.disabled = false;
       this.className = ""; this.dataset = {}; this.style = {}; this.attrs = {};
-      this.listeners = {}; this.title = "";
+      this.listeners = {}; this.title = ""; this.selectionStart = 0; this.selectionEnd = 0;
+      this._renderedIds = new Set(); this._parent = null; this._children = new Set();
+      this._seq = ++nextBoxSeq; this._detached = false;
       const cls = new Set();
       this.classList = { add: c => cls.add(c), remove: c => cls.delete(c), contains: c => cls.has(c),
                          toggle: (c, on) => (on ?? !cls.has(c)) ? cls.add(c) : cls.delete(c) };
@@ -100,12 +140,36 @@
     set textContent(v) { this._html = escHtml(v ?? ""); }
     get innerHTML() { return this._html; }
     set innerHTML(v) {
+      const old = this._html;
+      const active = document.activeElement;
+      // Replacing a container's markup drops focus inside it (not elsewhere, even if another
+      // element has the same id) and starts its inputs afresh.
+      if (active && active !== document.body && activeBox && inBox(activeBox, this)) {
+        document.activeElement = document.body;
+        activeBox = null;
+      }
+      dropIds(old);
+      for (const c of [...this._children]) detachBox(c);
+      this._children.clear();
       this._html = String(v);
+      this._renderedIds = new Set(idsIn(this._html));
+      addIds(this._html);
+      // Where this container itself sits: a rendered id inside another box is nested there.
+      this._parent = null;
+      if (this.id && !INDEX_IDS.has(this.id)) {
+        const holders = [...contentBoxes].filter(b => b !== this && b._renderedIds.has(this.id));
+        holders.sort(byRank);
+        this._parent = holders[0] || null;
+      }
+      if (this._parent) this._parent._children.add(this);
+      this._detached = false;
+      if (this._renderedIds.size) contentBoxes.add(this); else contentBoxes.delete(this);
       for (const m of this._html.matchAll(/\s(src|href)="([^"]*)"/g)) noteUrl(`markup ${m[1]}`, unesc(m[2]));
       // Inputs rendered with a value: the registry's element takes it (like a browser).
       for (const input of tagsIn(this._html, (n, a) => n === "input" && a.id)) {
         const el = document.getElementById(input.attrs.id);
         el.value = input.attrs.value ?? "";
+        el.selectionStart = el.selectionEnd = 0;
       }
       // Selects too: the selected option's value, else the first option's.
       const selRe = /<select\s[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g;
@@ -127,17 +191,39 @@
     addEventListener(t, f) { (this.listeners[t] ||= []).push(f); }
     dispatch(t, ev = {}) { for (const f of this.listeners[t] || []) f(ev); }
     click(target) { this.dispatch("click", { target: target || targetFor(this) }); }
-    focus() { document.activeElement = this; }
+    focus() {
+      document.activeElement = this;
+      activeBox = null;
+      if (!this.id) return;
+      const holders = [...contentBoxes].filter(b => !b._detached && b._renderedIds.has(this.id));
+      holders.sort(byRank);
+      activeBox = holders[0] || null;
+    }
+    setSelectionRange(from, to) { this.selectionStart = from; this.selectionEnd = to; }
+    get isConnected() { return this.id ? INDEX_IDS.has(this.id) || (presentIds.get(this.id) || 0) > 0 : false; }
     querySelector() { return null; }
     querySelectorAll() { return []; }
     replaceChildren(...nodes) {
+      const old = this._html;
+      const active = document.activeElement;
+      if (active && active !== document.body && activeBox && inBox(activeBox, this)) {
+        document.activeElement = document.body;
+        activeBox = null;
+      }
+      dropIds(old);
+      for (const c of [...this._children]) detachBox(c);
+      this._children.clear();
       this._html = nodes.map(n => n instanceof El ? n.outerHTML : escHtml(n.textContent ?? "")).join("");
+      this._renderedIds = new Set(idsIn(this._html));
+      addIds(this._html);
+      this._detached = false;
+      if (this._renderedIds.size) contentBoxes.add(this); else contentBoxes.delete(this);
     }
     closest() { return null; }
     remove() {}
   }
   const document = {
-    title: "", activeElement: null,
+    title: "", activeElement: null, body: new El(undefined, "body"),
     getElementById(id) { return registry.get(id) || registry.set(id, new El(id)).get(id); },
     createElement: tag => new El(undefined, tag),
     createTextNode: t => ({ textContent: t }),
@@ -207,6 +293,11 @@
     unavailable: [], version: 1 };
   function boot({ hash = "", keepStorage = false, throwStorage = false, p = portfolio, recent = fx("tx_recent"), ln = LN_NONE } = {}) {
     registry = new Map();
+    presentIds = new Map();
+    contentBoxes = new Set();
+    activeBox = null;
+    nextBoxSeq = 0;
+    document.activeElement = null;
     for (const k of Object.keys(winListeners)) delete winListeners[k];
     fetchLog = []; clipboard = []; timers = []; sources = [];
     // A signed-in page: the page key the unlock page stored (D44).

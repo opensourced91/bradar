@@ -1,8 +1,22 @@
   // ---------- label editing (Activity details, Coins, Receive) ----------
   // POST one label; the stored text (null = removed), or undefined on failure (shown in
   // `errorId`). Toasts "Label saved" / "Label removed" and refreshes what shows labels.
-  async function postLabel(kind, ref, text, errorId) {
-    showError(errorId, "");
+  // The editor's error line is also kept in S.edit, so a redraw shows it again.
+  async function postLabel(kind, ref, text, errorId, edit = null) {
+    const say = msg => {
+      if (errorId === "lbl-edit-error") {
+        if (S.edit !== edit) {
+          if (msg) toast(`Label not saved: ${msg}`);
+          return;
+        }
+        S.edit.error = msg || "";
+        if ($(errorId) && !S.hide) showError(errorId, msg);
+        else if (msg) toast(`Label not saved: ${msg}`);
+        return;
+      }
+      showError(errorId, msg);
+    };
+    say("");
     try {
       const r = await api("/api/labels", {
         method: "POST",
@@ -10,15 +24,15 @@
         body: JSON.stringify({ type: kind, ref, label: text }),
       });
       if (r.status === 401) { goHome(); return undefined; }
-      if (r.status === 404) { showError(errorId, "This isn't one of your transactions, coins or addresses."); return undefined; }
-      if (!r.ok) { showError(errorId, (await failure(r)).message); return undefined; }
+      if (r.status === 404) { say("This isn't one of your transactions, coins or addresses."); return undefined; }
+      if (!r.ok) { say((await failure(r)).message); return undefined; }
       const j = await r.json();
       toast(j.label ? "Label saved" : "Label removed");
       S.labels.counts = null;
       afterLabelsChanged();
       return j.label ?? null;
     } catch (e) {
-      showError(errorId, `Couldn't reach the app: ${e.message}`);
+      say(`Couldn't reach the app: ${e.message}`);
       return undefined;
     }
   }
@@ -43,7 +57,36 @@
     if (S.coins.q) searchCoins();
     await loadPortfolio();
   }
-  function rerenderLabels() { refresh("activity", "coins"); }
+  function rerenderLabels() {
+    refresh("activity", "coins");
+    // A hidden view can keep the old markup of an editor opened before the user moved to another
+    // tab. When another editor opens or one closes, redraw such a view too, so only one editor
+    // is ever in the document.
+    for (const v of ["activity", "coins"]) {
+      if (v !== shownView() && viewHasEditor(v)) draw(v);
+    }
+  }
+  // Keep what is typed in the open label editor (its label, Source field and error lines) in
+  // S.edit, so a redraw draws it again. The input and change handlers call this after updating
+  // the fields; a draw must not read the old mark-up when another editor is being opened.
+  function keepLabelDraft() {
+    if (!S.edit) return;
+    const input = $("lbl-edit-input");
+    if (input && input.isConnected) S.edit.draft = input.value;
+    const source = $("lbl-edit-source");
+    if (source && source.isConnected) S.edit.source = source.value;
+    const err = $("lbl-edit-error");
+    if (err && err.isConnected) S.edit.error = err.textContent;
+    const sourceErr = $("lbl-edit-source-error");
+    if (sourceErr && sourceErr.isConnected) S.edit.sourceError = sourceErr.textContent;
+  }
+  // Close the open label editor; the focus goes back to the button that opened it.
+  function closeLabelEditor() {
+    const opener = S.edit && S.edit.opener;
+    S.edit = null;
+    rerenderLabels();
+    if (opener) focusSoon(opener);
+  }
   // The KYC source names already used in your labels or as wallet defaults
   // (/api/labels/sources), for the Source fields' suggestions: asked once per change, when
   // KYC is shown; a failure leaves the fields working without suggestions and asks again at
@@ -85,30 +128,33 @@
   // Escape drops it).
   function setOriginKyc(txid) {
     if (S.hide || !TXID.test(String(txid))) return;
-    S.edit = { kind: "tx", ref: txid, preset: "kyc" };
+    S.edit = { kind: "tx", ref: txid, scope: "focus", opener: labelBtnId("tx", txid, "focus"), preset: "kyc" };
     loadLabelSources(true);
+    rerenderLabels();
     const target = `#activity?tx=${txid}`;
     if (location.hash === target) { showTab("activity", false); showTxFocus(txid); } else location.hash = target;
   }
   async function labelAction(btn) {
     const act = btn.dataset.labelAct;
     if (act === "edit") {
-      S.edit = { kind: btn.dataset.kind, ref: btn.dataset.ref };
+      S.edit = { kind: btn.dataset.kind, ref: btn.dataset.ref, scope: btn.dataset.scope || "", opener: btn.id || "" };
       rerenderLabels();
       $("lbl-edit-origin").value = originOf($("lbl-edit-input").value);
       syncSource($("lbl-edit-input").value, "lbl-edit", true);
       $("lbl-edit-input").focus();
     } else if (act === "cancel") {
-      S.edit = null;
-      rerenderLabels();
+      closeLabelEditor();
     } else if (act === "save" || act === "remove") {
+      const edit = S.edit;
       if (act === "save" && !commitSourceField("lbl-edit")) {
+        keepLabelDraft();
         $("lbl-edit-source")?.focus();
         return;
       }
+      keepLabelDraft();
       const text = act === "save" ? $("lbl-edit-input").value : "";
-      const saved = await postLabel(btn.dataset.kind, btn.dataset.ref, text, "lbl-edit-error");
-      if (saved !== undefined) { S.edit = null; rerenderLabels(); }
+      const saved = await postLabel(btn.dataset.kind, btn.dataset.ref, text, "lbl-edit-error", edit);
+      if (saved !== undefined && S.edit === edit) closeLabelEditor();
     }
   }
   function onLabelInput(e) {
@@ -122,6 +168,7 @@
     } else if (t.id === "lbl-edit-source") {
       checkSourceInput(t, "lbl-edit");
     }
+    keepLabelDraft();
   }
   // The Origin selector rewrites the tag in the label field (`input`), or says why it can't.
   function applyOrigin(select, input, count, errorId) {
@@ -146,6 +193,7 @@
     } else if (t.id === "lbl-edit-source") {
       applySourceField(t, "lbl-edit");
     }
+    keepLabelDraft();
   }
   // Type-to-search, debounced: one request once typing pauses.
   function debounce(f, ms) {
@@ -337,6 +385,7 @@
       if (r.status === 200) {
         const j = await r.json();
         resetImport();
+        if (focusIdle()) $("lbl-choose").focus({ preventScroll: true });
         toast(importedText(j));
         loadLabelCounts();
         afterLabelsChanged();
@@ -359,5 +408,6 @@
       }).catch(() => { /* it expires anyway */ });
     }
     resetImport();
+    $("lbl-choose").focus({ preventScroll: true });
   }
 

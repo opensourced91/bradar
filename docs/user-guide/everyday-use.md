@@ -396,7 +396,9 @@ wallet, in one table.
 | *(last column)* | A chevron: the button that opens the coin. |
 
 **Open a coin** by clicking its row (or tab to its chevron and press Enter or Space); click
-again to close it. One coin is open at a time. It shows:
+again to close it. One coin is open at a time. Screen readers announce the button with the
+coin's amount (unless amounts are hidden) and its outpoint, so every row's button is told
+apart. It shows:
 
 - **Address** (whole), **Path** (`chain/index` — chain `0` = receive, `1` = change), **Origin**
   (see [Coin privacy](#coin-privacy)) and **Received** (the date and, while Live, the block —
