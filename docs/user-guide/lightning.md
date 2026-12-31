@@ -128,8 +128,9 @@ several parts is one row with the summed amount and fee:
   date, and dates there carry their year. With Core Lightning, a payment in flight shows the sum
   of its pending parts, without failed attempts; when the node gives no amount (a failed payment,
   or an all-failed one not yet known to be final), the amount is left blank, not 0.
-- **To yourself** — a payment from your node to one of your own invoices (for example to move
-  funds between your channels): one row, with your invoice's memo; only the fee is a cost.
+- **To yourself** — a payment from your node to itself: one of your own invoices, or a
+  circular payment made without an invoice (for example a rebalancing tool moving funds between
+  your channels): one row, with your invoice's memo when there is one; only the fee is a cost.
 - **Amounts follow the BTC / sats switch**, like every amount in Activity (the Lightning tab
   itself is always in sats): a payment with a
   fraction of a sat shows it as three more decimals — `0.00 001 234 567 BTC`, `1,234.567 sats`.

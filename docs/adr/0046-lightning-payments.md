@@ -128,3 +128,16 @@ amendment of the same date.
 starts one index earlier so a retry that reused the index replaces the row; a missing in-flight
 payment whose hash is stored under a higher index becomes failed, and without that newer try it
 stays in flight. The reasons and sources are in D59's amendments of the same date.
+
+**2026-12-31 — a circular payment without an invoice is to yourself.** Classification's "to
+yourself" is a payment whose hash is one of this node's invoices **or whose destination is the
+node's own pubkey**. Rebalancing plugins (for example
+[sling](https://github.com/daywalker90/sling/blob/master/src/slings.rs) and
+[circular](https://github.com/giovannizotta/circular)) call `sendpay` with a made-up hash and no
+invoice; Core Lightning stores the last hop, our node, as `destination`
+([pay.c](https://github.com/ElementsProject/lightning/blob/v26.06.10/lightningd/pay.c#L1268)).
+Both node kinds keep a destination only for a succeeded payment, so a pending or failed circular
+payment stays *Sent*. The rule uses SQL `IS` (null-safe equality), not `=`, so a payment with no
+destination compares false rather than NULL and stays under *Sent*, and the query keeps using
+`idx_ln_invoices_hash_idx`. Stored rows reclassify at read time, with no rescan and no schema
+change.

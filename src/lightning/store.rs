@@ -40,8 +40,9 @@
 //! **What a row means** is decided here, in SQL, at read time:
 //! - *sent* — a payment (failed ones only when asked: `failed`);
 //! - *received* — a settled invoice, unless one of your own payments paid it;
-//! - *to yourself* — a payment whose hash is one of your invoices': one row, the invoice is not
-//!   listed again; its memo is your own invoice's.
+//! - *to yourself* — a payment whose hash is one of your invoices' or whose destination is your
+//!   own node: one row, your invoice's memo when there is one, and the invoice is not listed
+//!   again.
 //!
 //! **Paging** is newest first by `(time, kind, index)` — a payment's time is when it was made,
 //! a received invoice's when it was settled; at the same second a payment sorts before an
@@ -1745,8 +1746,8 @@ pub struct Movement {
     pub fee_msat: Option<u64>,
     /// When it was made (payments) or settled (received), unix seconds.
     pub time: i64,
-    /// Received: the invoice's text; to yourself: your own invoice's. Untrusted text: the page
-    /// escapes it.
+    /// Received: the invoice's text; to yourself: your own invoice's, when there is one.
+    /// Untrusted text: the page escapes it.
     pub memo: Option<String>,
     /// Received through keysend / AMP (no invoice, no memo).
     pub keysend: bool,
@@ -1776,9 +1777,12 @@ pub struct Page {
     pub failed_count: u64,
 }
 
-/// "Is payment `p` to yourself?" — one of your invoices has its hash.
-const IS_SELF: &str = "EXISTS (SELECT 1 FROM ln_invoices s \
-     WHERE s.node_pubkey = p.node_pubkey AND s.payment_hash = p.payment_hash)";
+/// "Is payment `p` to yourself?" — one of your invoices has its hash, or the payment's
+/// destination is your own node (a circular rebalance paid without an invoice). `IS`, not `=`:
+/// a missing destination is unknown, and with `=` the `OR` would be NULL and drop the row from
+/// both Sent and To yourself.
+const IS_SELF: &str = "(p.destination IS p.node_pubkey OR EXISTS (SELECT 1 FROM ln_invoices s \
+     WHERE s.node_pubkey = p.node_pubkey AND s.payment_hash = p.payment_hash))";
 
 /// Whether payment `p`'s stored `amount_msat` is a real amount rather than the placeholder
 /// zero: LND always gives one; Core Lightning's head sums complete parts when succeeded, or

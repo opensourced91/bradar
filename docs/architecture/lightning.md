@@ -648,7 +648,7 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
 | Row | From | Rule |
 |---|---|---|
 | `sent` | `ln_payments` | not to yourself; `failed` only with `failed=1`; `not_stored` never listed |
-| `self` (to yourself) | `ln_payments` | one of your invoices has its hash — one row, your invoice's memo, its fee |
+| `self` (to yourself) | `ln_payments` | one of your invoices has its hash, or its destination is your own node — one row, your invoice's memo when there is one, its fee |
 | `received` | `ln_invoices` | `settled`, and no non-failed (or `not_stored`) payment of yours has its hash |
 | `invoice` | `ln_invoices` | `deleted_unknown`, `Filter::All` only: at its created time, the amount it asked, status `deleted_unknown` |
 
