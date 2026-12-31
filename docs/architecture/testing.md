@@ -73,7 +73,9 @@ the app.
   hashing to its txid), `block.header` (valid 80-byte headers stamped `block_time(h)`) and
   `headers.subscribe` all derive from it. Hostile switches: `substitute(asked, served)`,
   `trickle(delay)`, and on the handle `refuse_version(message)` (an error answer to
-  `server.version`, then the connection closes).
+  `server.version`, then the connection closes). `hold_next(method)` holds the next reply of a
+  method until the test releases it, so a test can wait for the client to reach a known state
+  without a sleep.
 - **A live fake** (D27). The chain can change while clients are connected — `pay(address, sats)`
   (a mempool tx, signalling RBF like every mempool tx the fake builds), `pay_many(address, sats,
   n)` (in one change), `spend_coin(address)` (a mempool tx spending a coin there, D30),
