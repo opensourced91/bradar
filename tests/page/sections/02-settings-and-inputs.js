@@ -494,6 +494,5 @@
     check(INDEX.replace(/\s+/g, " ").includes("Your on-chain data stays on screen; progress shows in the status at the top.") &&
           !INDEX.includes("nothing is deleted"), "the rescan hint says only the on-chain data stays on screen");
     const setupPage = readFile(`${root}/src/web/setup.html`).replace(/\s+/g, " ");
-    check(setupPage.includes("if you forget it, you re-enter your descriptors") &&
-          setupPage.includes("Your labels come back only from a labels export or the old vault.age and history.db files you kept."),
-          "the Setup page says labels come back only from a labels export or the old files");
+    check(setupPage.includes("if you forget it, you re-enter your descriptors, and your labels come back only from a labels export or older copies of vault.age and history.db, if you still know the passphrase that opens them."),
+          "the Setup page says labels come back only from a labels export or older copies of the old files, which need a passphrase you still know");
