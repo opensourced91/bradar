@@ -135,11 +135,13 @@ for it in [`docs/adr/`](adr/README.md) (one file per decision; D44 is `0044-hard
   `MAX_RUNE_BASE64`, `MAX_RUNE_BYTES`.
 - `tls.rs` — `client_config`, `NodeVerifier`, `cert_from_pem`.
 - `history.rs` — `Payment`, `PaymentPage`, `Invoice`, `HistoryMode`, `HistorySummary`,
-  `HistoryDb`, `sync`, `check_page`, `CANCELED_TOP_PAGE`, `CLN_INVOICE_PAGE_MAX`.
+  `HistoryDb`, `SyncState` (`node_was_away`), `sync`, `check_numbering`, `check_page`,
+  `CANCELED_TOP_PAGE`, `CLN_INVOICE_PAGE_MAX`, `NUMBERING_ROUNDS`.
 - `store.rs` — payments and invoices in `history.db`: `store`, `stored_indexes`, `next_unfinished`,
   `last_unfinished`, `top_invoice_canceled`, `top_payment_failed`, `cancel_absent`,
-  `deleted_absent`, `fail_retried`,
-  `store_cln_payments`, `seal_cln_payments`, `next_unfinished_cln_payments`,
+  `deleted_absent`, `fail_retried`, `Numbering`, `highest_done`, `same_numbering`,
+  `same_cln_payments`, `has_finished`, `store_cln_payments`, `seal_cln_payments`,
+  `next_unfinished_cln_payments`,
   `last_unfinished_cln_payments`, `cln_payments_seen`,
   `CLN_PAYMENTS_INEXACT_KEY`, `ClnProgress`, `invoice_metadata`, `CLN_PAYMENTS_SEEN_KEY`,
   `CLN_PARTS_PER_GROUP`, `CLN_MAX_PART_ROWS`, `list` (the feed's Lightning part), `waiting`,
