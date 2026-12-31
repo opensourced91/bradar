@@ -396,7 +396,7 @@
       const ln = values.lightning;
       const kind = ln.kind || server?.lightning?.kind || "lnd";
       if (ln.remove) {
-        return `Remove your Lightning node from this app? Its address, ${lnCredential(lnKind(server?.lightning))} and certificate are deleted from the vault; nothing changes on your node.`;
+        return `Remove your Lightning node from this app? Its address, ${lnCredential(lnKind(server?.lightning))} and certificate are deleted from the vault, and the stored payments, invoices and channel transactions are deleted from history.db; nothing changes on your node.`;
       }
       const cred = kind === "cln" ? (ln.rune ? ", a new rune" : "") : (ln.macaroon ? ", a new macaroon" : "");
       return `Save your Lightning node: ${shortOnion(ln.onion)}:${ln.port}${cred}${ln.cert ? ", a pinned certificate" : ""}.`;

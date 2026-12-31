@@ -5,6 +5,7 @@
     }
     // lndconnect: host, port and cert kept; the macaroon never read.
     const ONION_LN = "fakenodefakenodefakenodefakenodefakenodefakenodefakenode.onion";
+    const STORED_ROWS = "the stored payments, invoices and channel transactions";
     const certB64url = "MIIBkTCCATeg-_AwIBAgIUZm9v";
     const link = `lndconnect://${ONION_LN.toUpperCase()}:8080?cert=${certB64url}&macaroon=AgEDbG5kAdminMacaroonSecret`;
     const parsed = BT.parseLndconnect(link);
@@ -124,6 +125,7 @@
           !$("ln-current").textContent.includes("unavailable on Core Lightning") && !$("ln-current").textContent.includes("macaroon") &&
           $("ln-current-note").hidden, "a complete rune: rune summary, 5 of 5 calls, no missing-permission warning");
     check($("ln-remove-hint").textContent.includes("rune and certificate") && !$("ln-remove-hint").textContent.includes("macaroon") &&
+          $("ln-remove-hint").textContent.includes(`deletes ${STORED_ROWS} copied from it`) &&
           $("ln-acc-intro-lnd").hidden && $("ln-acc-read").hidden,
       "the remove hint and the on-chain wallet button follow the node kind");
     const clnMissingCfg = { ...lnClnCfg, lightning: { ...lnClnCfg.lightning,
@@ -136,8 +138,9 @@
       "a rune missing a method: the warning names it, with advice for a rune");
     BT.S.cfg.server = lnClnCfg; BT.showSection("node"); await settle();
     $("ln-remove").click(); await settle();
-    check($("lnrm-ask-text").textContent.startsWith("Remove your Lightning node from this app? Its address, rune and certificate are deleted"),
-      "Remove on a Core Lightning node names its rune");
+    check($("lnrm-ask-text").textContent.startsWith("Remove your Lightning node from this app? Its address, rune and certificate are deleted") &&
+          $("lnrm-ask-text").textContent.includes(`${STORED_ROWS} are deleted from history.db`),
+      "Remove on a Core Lightning node names its rune and the stored rows");
     $("lnrm-ask-no").click(); await settle();
     $("ln-change").click(); await settle();
     check(!$("ln-form").hidden && $("ln-summary-box").hidden && $("ln-kind-cln").getAttribute("aria-pressed") === "true" &&
@@ -181,6 +184,9 @@
     $("sub-node").click(); await settle();
     check($("ln-current").textContent.includes(":8080 · LND · macaroon set · 7 of 7 calls allowed · certificate pinned") && !$("ln-remove-box").hidden &&
           !$("ln-summary-box").hidden && $("ln-form").hidden, "a stored node: a summary line (where, how many calls, pinned) with Change — and Remove");
+    check($("ln-remove-hint").textContent.includes("macaroon and certificate") && !$("ln-remove-hint").textContent.includes("rune") &&
+          $("ln-remove-hint").textContent.includes(`deletes ${STORED_ROWS} copied from it`),
+      "the LND remove hint names the macaroon and the stored rows it deletes");
     check(!$("ln-acc-box").hidden, "…and Wallets offers 'Watch the node's on-chain wallet'");
     const pageN = readFile(`${root}/src/web/index.html`);
     const nodeHTML = pageN.slice(pageN.indexOf('id="set-node"'), pageN.indexOf('id="set-privacy"'));
@@ -208,7 +214,10 @@
     fetchLog.length = 0;
     $("ln-remove").click(); await settle();
     check(!$("lnrm-ask").hidden && fetchLog.every(f => f.url !== "/config") && $("lnrm-ok").textContent === "Remove" &&
-          $("lnrm-ask-text").textContent.startsWith("Remove your Lightning node from this app?"), "Remove asks first");
+          $("lnrm-ask-text").textContent.startsWith("Remove your Lightning node from this app?") &&
+          $("lnrm-ask-text").textContent.includes("macaroon and certificate") &&
+          $("lnrm-ask-text").textContent.includes(`${STORED_ROWS} are deleted from history.db`),
+          "Remove asks first, naming the macaroon and the stored rows");
     $("lnrm-pass").value = "pw"; $("lnrm-ok").click(); await settle();
     eq(JSON.parse(fetchLog.find(f => f.url === "/config").body).lightning, { remove: true }, "…then posts remove");
     // A refusal from the server (the admin macaroon) is shown as text.

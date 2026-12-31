@@ -319,7 +319,9 @@ credential or certificate of the **same node (same pubkey)** keeps its history. 
 Lightning node…**, in the danger area at the bottom of the section, asks *Remove your Lightning
 node from this app?* with the passphrase field and **Remove**: it deletes the address, the
 credential (macaroon or rune) and certificate from the vault, and the payments, invoices and
-channel transactions copied from that node from `history.db`; nothing changes on your node.
+channel transactions copied from that node from `history.db`; nothing changes on your node. The
+hint above the button and the question name the credential and say that those stored rows are
+deleted too.
 Wallets you added with [Watch the node's on-chain wallet](#watch-the-nodes-on-chain-wallet) (an
 LND feature) stay, with their descriptors, history and labels, and keep the **Lightning node**
 tag: [Receive](everyday-use.md#receive) still doesn't offer them, so take their addresses from
