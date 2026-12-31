@@ -61,6 +61,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -550,6 +551,12 @@ struct Node {
     drop_on: HashMap<String, usize>,
 }
 
+/// Test support: hold the answer to one request of `method` until `release` is sent.
+struct Hold {
+    method: String,
+    release: Receiver<()>,
+}
+
 /// State shared by the listener, every connection and the control handle.
 struct Shared {
     node: Mutex<Node>,
@@ -557,6 +564,8 @@ struct Shared {
     stats: Stats,
     /// SOCKS targets on these ports are piped to another local server (dev: the fake LND).
     forwards: Mutex<HashMap<u16, SocketAddr>>,
+    /// Test support: the next matching reply waits for its release (see hold_next).
+    hold: Mutex<Option<Hold>>,
 }
 
 /// Lock, ignoring poison (a test thread that panicked must not wedge the fake for the others).
@@ -595,6 +604,7 @@ impl FakeElectrum {
             clients: Mutex::new(Vec::new()),
             stats: Stats::default(),
             forwards: Mutex::new(HashMap::new()),
+            hold: Mutex::new(None),
         });
         let accepting = Arc::clone(&shared);
         std::thread::spawn(move || {
@@ -944,6 +954,19 @@ impl FakeElectrum {
         deliver(clients.into_iter().map(|c| (c, burst.clone())).collect());
     }
 
+    /// Test support: hold the answer to the next `method` request until the returned sender is
+    /// sent on or dropped, so a test can wait for the client to be in a known state without a
+    /// sleep. The connection waits with no lock held. One-shot.
+    #[allow(dead_code)]
+    pub fn hold_next(&self, method: &str) -> Sender<()> {
+        let (release, release_rx) = mpsc::channel();
+        *lock(&self.shared.hold) = Some(Hold {
+            method: method.to_string(),
+            release: release_rx,
+        });
+        release
+    }
+
     /// Cut every client connection (as a node restart or a Tor circuit loss would).
     pub fn drop_clients(&self) {
         for client in lock(&self.shared.clients).drain(..) {
@@ -1152,6 +1175,17 @@ fn serve(stream: TcpStream, shared: &Shared) -> io::Result<()> {
         }
         bytes.extend(serde_json::to_vec(&reply)?);
         bytes.push(b'\n');
+        let hold = {
+            let mut slot = lock(&shared.hold);
+            if slot.as_ref().is_some_and(|h| h.method == method) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if let Some(hold) = hold {
+            let _ = hold.release.recv();
+        }
         let mut writer = lock(&client.writer);
         match trickle {
             None => writer.write_all(&bytes)?,

@@ -694,13 +694,14 @@ pub async fn import_preview(
     result
 }
 
-/// Barrier-controlled pause between the import's file comparison and its answer, so a test can
-/// let the live engine finish before the answer is built.
+/// Async barrier-controlled pause between the import's file comparison and its answer, so a
+/// test can let the live engine finish before the answer is built. Awaiting it never blocks a
+/// runtime worker thread.
 #[cfg(test)]
 #[derive(Debug)]
 pub(crate) struct ImportPause {
-    pub(crate) reached: std::sync::Barrier,
-    pub(crate) resume: std::sync::Barrier,
+    pub(crate) reached: tokio::sync::Barrier,
+    pub(crate) resume: tokio::sync::Barrier,
 }
 
 /// [`import_preview`] with a test pause after the file comparison; see [`ImportPause`].
@@ -787,8 +788,8 @@ async fn import_preview_inner(
     .await??;
     #[cfg(test)]
     if let Some(pause) = &pause {
-        pause.reached.wait();
-        pause.resume.wait();
+        pause.reached.wait().await;
+        pause.resume.wait().await;
     }
     let token = new_token();
     {

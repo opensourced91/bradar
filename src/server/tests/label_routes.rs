@@ -953,8 +953,10 @@ async fn label_import_preview_compared_before_live_is_not_complete() {
     let mut chain = fake::FakeChain::new(140);
     let funded = chain.fund(&fake::address(&descriptor, 0, 0), 50_000, 100);
     let txid = funded.txid.to_string();
-    chain.trickle(Duration::from_millis(1));
     let node = FakeElectrum::start(chain).unwrap();
+    // Hold the walk's first subscribe reply so the engine stays in Walking until the preview
+    // reaches its pause; releasing it lets the engine finish and go Live without a sleep.
+    let release = node.hold_next("blockchain.scripthash.subscribe");
     let path = TempPath::db("labels_import_live_race");
     let config = Config {
         tor_proxy: node.proxy(),
@@ -968,8 +970,8 @@ async fn label_import_preview_compared_before_live_is_not_complete() {
     })
     .await;
     let pause = Arc::new(server::routes::labels::ImportPause {
-        reached: std::sync::Barrier::new(2),
-        resume: std::sync::Barrier::new(2),
+        reached: tokio::sync::Barrier::new(2),
+        resume: tokio::sync::Barrier::new(2),
     });
     let request = {
         let (state, jar, pause) = (Arc::clone(&state), jar.clone(), Arc::clone(&pause));
@@ -984,18 +986,20 @@ async fn label_import_preview_compared_before_live_is_not_complete() {
             .await
         })
     };
-    let reached = {
-        let pause = Arc::clone(&pause);
-        tokio::task::spawn_blocking(move || pause.reached.wait())
-    };
-    reached.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), pause.reached.wait())
+        .await
+        .expect("the import preview reached its pause");
+    release.send(()).unwrap();
     wait_view(&state, "live", |v| v.phase == "live").await;
-    let resume = {
-        let pause = Arc::clone(&pause);
-        tokio::task::spawn_blocking(move || pause.resume.wait())
-    };
-    resume.await.unwrap();
-    let Json(p) = request.await.unwrap().ok().unwrap();
+    tokio::time::timeout(Duration::from_secs(20), pause.resume.wait())
+        .await
+        .expect("the import preview resumed");
+    let Json(p) = tokio::time::timeout(Duration::from_secs(20), request)
+        .await
+        .expect("the import preview finished")
+        .unwrap()
+        .ok()
+        .unwrap();
     let p = serde_json::to_value(&p).unwrap();
     assert_eq!(p["ignored"], json!(1), "your own label was ignored");
     assert_eq!(
