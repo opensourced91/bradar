@@ -684,3 +684,30 @@ the commitment fee stay in `owned`, while `local` stays `spendable_msat` and "Ca
 Overview total counts `owned`; Can send does not change. No new request and no schema change. The
 fake Core Lightning node's open channels report realistic `spendable_msat` below `to_us_msat`
 (reserve, offered HTLCs and a commitment fee).
+
+**2026-12-30 — a subset rune without `listchainmoves` is never called.** For §2 and §3, the client
+records whether the rune allows `listchainmoves` (`rune::allows_chain_moves`). When it does not,
+`pending_channels` skips the chain-move read instead of sending a request the node would refuse:
+a closing or force-closing channel stays listed without its closing transaction or locked money.
+The closed list stays unavailable through the existing `ClosedChannels` permission
+(`listclosedchannels + listchainmoves`). No new request and no schema change.
+
+**2026-12-30 — an agreed cooperative close is force-closing when another transaction confirmed.**
+For §3, a channel in `FUNDING_SPEND_SEEN` or `ONCHAIN` whose `state_changes` reached
+`CLOSINGD_COMPLETE` is an agreed cooperative close: it maps to `closing` with `limbo` 0, no
+blocks to maturity and `approximate` false, not `force_closing`, when the `channel_close` move
+is unknown (no move yet, or a rune without `listchainmoves`) or its `spending_txid` equals the
+channel's `scratch_txid`, while `closing_txid` still comes from the `channel_close` move. When
+the move names a different spending transaction, a peer commitment confirmed after the
+agreement and the channel stays `force_closing`, with no locked money. A close that reached only
+`CLOSINGD_SIGEXCHANGE` (for example one that failed during signing and was then forced) keeps
+`force_closing`, and a missing history or state stays `force_closing`; the free-text `status` is
+not parsed. No new request and no schema change.
+
+**2026-12-30 — a swept force close has no locked money.** For §3 and the 2026-12-20 locked-money
+amendment, our force-closing channel shows no locked money once a non-HTLC chain move
+(`to_wallet` or `penalty`) spends our closing transaction (the `channel_close` move's
+`spending_txid`, which equals `scratch_txid` for our own close): the main output is swept, so
+`limbo` is 0, `blocks_til_maturity` is `None` and `approximate` is false. An HTLC spend
+(`htlc_timeout` / `htlc_fulfill`), an unknown tag or no recorded sweep leaves the locked money
+and wait shown. No new request and no schema change.

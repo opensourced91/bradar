@@ -44,9 +44,13 @@ one, see [Connect your Lightning node](settings.md#connect-your-lightning-node).
   channels come first, then the largest; beyond five, **Show N more channels** lists the rest.
 - **Opening and closing** — channels being opened or closed: what is yours, what is on its way
   back on-chain, and for a force-close how many blocks until you can sweep it (or that you can
-  sweep it now). Core Lightning's locked amount is approximate — fees and pending HTLCs aren't
-  counted — and the page says so. A pending state Core Lightning adds later is shown as
-  *Unknown (STATE)* until the app knows it.
+  sweep it now). A cooperative close whose transaction confirmed still reads *Closing* until the
+  node forgets the channel, with nothing on its way back; a forced close reads *Force-closing*,
+  even when both sides had agreed on a cooperative close (a rune without `listchainmoves` can't
+  tell which transaction confirmed: see the note below). After a force close's main output is
+  swept, nothing is shown as waiting to unlock. Core Lightning's locked amount is approximate —
+  fees and pending HTLCs aren't counted — and the page says so. A pending state Core Lightning
+  adds later is shown as *Unknown (STATE)* until the app knows it.
 - **Closed channels** — click to open: how each one was closed (*Closed together*,
   *Force-closed by you* / *by the peer* for LND; *Closed by you*, *Closed by the peer*, *Closed
   after a protocol error*, *Closed on-chain while offline* or *Closed* when Core Lightning states
@@ -66,7 +70,11 @@ sats switch says — Lightning works in sats (and fractions of a sat). Only
 > [Connect your Lightning node](settings.md#connect-your-lightning-node)): a section whose read
 > isn't allowed says *Your macaroon doesn't allow …, so this isn't shown.* or *Your rune doesn't
 > allow …, so this isn't shown.* The payments and invoices lists give their own reasons under
-> *Payments and invoices → Activity*.
+> *Payments and invoices → Activity*. On Core Lightning a rune that allows `listpeerchannels` but
+> not `listchainmoves` still shows the balance, open channels and closing channels, but a closing
+> channel has no closing transaction, a force close has no locked amount or sweep wait, a close
+> both sides had agreed on reads *Closing* even if the peer then forced it, *Closed channels*
+> says which reads are missing instead of its list, and Activity can't tag those closes.
 
 ### What Core Lightning doesn't provide, and why
 
@@ -149,6 +157,43 @@ several parts is one row with the summed amount and fee:
 - **Payments without an exact amount** — with Core Lightning, a raw `sendonion` entry has no
   exact amount or fee, so it isn't listed; the page says *some payments have no exact amount
   and aren't listed*.
+
+**When a node renumbers or is rebuilt**
+
+If the app finds proof that your node numbers its payments or invoices differently than the
+copy in `history.db` — for example after moving LND's database to native SQLite, or after
+rebuilding a node from its seed under the same key — it stops updating that list and shows the
+reason under *Payments and invoices → Activity* on the Lightning tab. Once the app has noticed,
+the stop leaves the stored rows as they are: nothing stored is deleted or marked canceled.
+Before it has noticed — for example when a node restarts between two refreshes without the app
+seeing an outage — an ordinary reread can still mark an open invoice canceled (LND) or deleted
+on the node (Core Lightning). The app compares the newest finished entry it stored (a settled
+invoice or a succeeded payment, preferring one with a hash). On LND a missing or changed
+settled invoice at that position, or an invoice listed above a missing settled one, proves the
+numbering changed; an empty invoice list, or entries not where they were stored, isn't proof.
+While finished rows are stored, the app holds a list whose entries it can't place (payments
+or invoices) and an empty invoice list: that list's later rereads wait (and, for an invoice
+list with a settled invoice stored, its new entries too) for the round, the app looks again at
+the next minute's refresh and leaves open invoices as they are. An empty payment list isn't
+held: payments keep updating and the check looks again at the next refresh. Rare states on
+LND go unnoticed without a message. A payment list whose stored copy is incomplete (beyond
+the 100,000-row limit or interrupted while first copying) is held when the node was rebuilt or
+renumbered and its newest 25 entries are all new at numbers below the stored ones, so its new
+entries are missing. An invoice list is held too when the stored settled entry's number holds
+an entry without a hash and no other listed entry decides (LND 0.22 also returns an empty hash
+for an old hold invoice whose stored request it can't decode, so it isn't proof). A rebuilt
+node whose payments all sit between the last succeeded payment stored and the highest stored
+number isn't reported and those payments aren't shown. And when the only settled entries are
+receipts without a hash, a different receipt without a hash at the same number matches:
+nothing is reported, and a stored open invoice at a reused number can be replaced.
+The reason says what **Settings → Data → Rescan from scratch** does before you start it: it
+deletes the stored Lightning history (payments,
+invoices and channel transactions) and copies your node's lists again, so entries the node
+doesn't list are then gone. Your on-chain
+transactions and labels stay. Until you choose a rescan, the stored payments and invoices stay
+visible. Deleting some old entries or having gaps in the numbering isn't reported as
+renumbered; on LND using SQLite, deleting all payments restarts the numbering from 1, so that
+is reported as a changed numbering after the first new payment.
 
 **The first time** the app copies your whole history, a page at a time. Your channels and
 balance appear as soon as the node answers; the history loads behind them, and the Lightning

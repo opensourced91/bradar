@@ -113,7 +113,7 @@
     if (!w.removeAsk) {
       return `<div class="danger">
           <p><b>Remove this wallet</b> <span class="muted">${what}</span></p>
-          <button type="button" class="btn-sm btn-danger" data-act="w-remove-ask" data-i="${i}">Remove wallet…</button>
+          <button type="button" class="btn-sm btn-danger" id="w-rm-ask-${i}" data-act="w-remove-ask" data-i="${i}">Remove wallet…</button>
         </div>`;
     }
     return `<div class="danger">
@@ -156,7 +156,7 @@
           ${first}
           ${w.origin ? `<div class="wrow-line"><span class="muted">Origin</span> ${ORIGIN_NAMES[w.origin]}${w.origin === "kyc" && w.origin_source ? ` · <span class="muted">Source</span> ${esc(w.origin_source)}` : ""}</div>` : ""}
           <div class="actions">
-            <button type="button" class="btn-sm" data-act="w-edit" data-i="${i}">Edit</button>
+            <button type="button" class="btn-sm" id="w-edit-${i}" data-act="w-edit" data-i="${i}">Edit</button>
           </div>
         </div>`;
     }).join("") : `<p class="msg">No wallets — add one.</p>`;
@@ -635,8 +635,17 @@
     closeAsk("w"); // the list changed: an open confirm is stale
     renderWalletRows();
     if (act === "w-edit") $(`w-name-${i}`)?.focus();
+    if (act === "w-done") $(`w-edit-${i}`)?.focus({ preventScroll: true });
     if (act === "w-remove-ask") $(`w-rm-yes-${i}`)?.focus();
+    if (act === "w-remove-no") $(`w-rm-ask-${i}`)?.focus({ preventScroll: true });
     if (act === "w-remove") $("w-save").focus();
+  }
+  // Escape closes the remove-wallet question open in a row, focusing its opener again.
+  function cancelWalletRemove() {
+    const i = (S.cfg?.draft || []).findIndex(w => w.removeAsk);
+    if (i < 0) return false;
+    walletAction("w-remove-no", i);
+    return true;
   }
   function addWallet() {
     syncDraft();
@@ -748,7 +757,11 @@
     $("rescan-confirm").hidden = false;
     $("rescan-yes").focus();
   }
-  function hideRescanConfirm() { $("rescan-confirm").hidden = true; }
+  // Cancel or Escape closes the question; the focus goes back to the button that opened it.
+  function hideRescanConfirm(back = false) {
+    $("rescan-confirm").hidden = true;
+    if (back) $("rescan-ask").focus({ preventScroll: true });
+  }
   async function rescan(fromPill) {
     const err = $("rescan-error");
     err.textContent = "";

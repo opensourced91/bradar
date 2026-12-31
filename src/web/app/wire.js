@@ -37,7 +37,7 @@
         if (e.target && e.target.id === "lbl-edit-input" && e.key === "Enter") {
           const save = S.edit && { dataset: { labelAct: "save", kind: S.edit.kind, ref: S.edit.ref } };
           if (save) labelAction(save);
-        } else if (e.key === "Escape" && S.edit) { S.edit = null; rerenderLabels(); }
+        } else if (e.key === "Escape" && S.edit) closeLabelEditor();
       });
     }
     $("coins-table").addEventListener("click", e => {
@@ -81,6 +81,8 @@
         const f = e.target.closest("[data-fold]");
         if (f) toggleFold(f.dataset.fold);
       });
+      // `toggle` does not bubble; listen in the capture phase for folded details (format.js).
+      $(id).addEventListener("toggle", onDetailToggle, true);
     }
     // The history: a step's details, the notes folds, the zoom, "Same step as in …", and — in
     // the overview — a card that zooms back in on itself (Enter does what a click does).
@@ -190,6 +192,9 @@
       const id = e.target && e.target.id;
       if (id && /^w-source-\d+$/.test(id)) walletSourceInput(Number(id.slice(9)));
     });
+    $("w-list").addEventListener("keydown", e => {
+      if (e.key === "Escape") cancelWalletRemove();
+    });
     $("w-list").addEventListener("change", e => {
       const id = e.target && e.target.id;
       if (!id) return;
@@ -251,11 +256,16 @@
     });
     $("rescan-ask").addEventListener("click", askRescan);
     $("rescan-yes").addEventListener("click", () => rescan(false));
-    $("rescan-no").addEventListener("click", hideRescanConfirm);
+    $("rescan-no").addEventListener("click", () => hideRescanConfirm(true));
+    $("rescan-confirm").addEventListener("keydown", e => {
+      if (e.key === "Escape") hideRescanConfirm(true);
+    });
 
     for (const type of ["keydown", "pointerdown", "pointermove", "wheel"]) {
       window.addEventListener(type, heartbeat, { passive: true });
     }
+    // A waited-for control is not focused if the user moves the focus elsewhere first.
+    window.addEventListener("focusin", cancelFocusWait);
     // Offline: the countdown and "X ago" move with the clock, not with events.
     setInterval(() => {
       if (S.live.view && disconnected(S.live.view.phase)) renderPill();

@@ -181,6 +181,112 @@
       check(BT.setOriginButton(payTx, { origin: "unknown" }) === "" && BT.setOriginButton("<x>", { origin: "unknown" }) === "", "not while hidden, never for a bad txid");
       BT.S.hide = false;
 
+      // Set origin: KYC opens its editor when Activity was stale and is drawn before the
+      // transaction is selected.
+      BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
+      routes.unshift(["/api/privacy", [200, rep]]);
+      routes.unshift([`/api/transactions/${payTx}`, [200, { ...fx("detail_sent"), txid: payTx, labels: { tx: null, inputs: [], outputs: [] }, privacy: [] }]]);
+      G.location.hash = "#coins"; fire("hashchange"); await settle(); await settle();
+      $("unit-sats").click(); await settle();
+      $("coins-table").click(targetFor(badgeOf(payRef))); await settle();
+      const actionStale = tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && "data-set-origin" in a)[0];
+      $("coins-table").click(targetFor(actionStale)); fire("hashchange"); await settle(); await settle();
+      check(BT.S.edit?.kind === "tx" && BT.S.edit.ref === payTx && !!$("lbl-edit-input") &&
+            $("lbl-edit-input").value === "#kyc" && document.activeElement === $("lbl-edit-input"),
+            "Set origin: KYC opens its editor after a stale Activity draw");
+
+      // A failed transaction read drops the requested editor; a later plain visit does not open it.
+      BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
+      routes.unshift(["/api/privacy", [200, rep]]);
+      routes.unshift([`/api/transactions/${payTx}`, [500, "database is locked"]]);
+      G.location.hash = "#coins"; fire("hashchange"); await settle(); await settle();
+      $("coins-table").click(targetFor(badgeOf(payRef))); await settle();
+      const actionFail = tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && "data-set-origin" in a)[0];
+      $("coins-table").click(targetFor(actionFail)); fire("hashchange"); await settle(); await settle();
+      check(BT.S.edit === null && !$("tx-focus").innerHTML.includes('id="lbl-edit-input"'),
+            "a failed transaction read drops the Set origin: KYC editor");
+      routes.unshift([`/api/transactions/${payTx}`, [200, { ...fx("detail_sent"), txid: payTx, labels: { tx: null, inputs: [], outputs: [] }, privacy: [] }]]);
+      G.location.hash = "#coins"; fire("hashchange"); await settle();
+      G.location.hash = `#activity?tx=${payTx}`; fire("hashchange"); await settle(); await settle();
+      check(BT.S.edit === null && !$("tx-focus").innerHTML.includes('id="lbl-edit-input"'),
+            "a later plain visit does not open the editor that failed to load");
+
+      // The failed read is still in the box: asking again opens the editor once the read works.
+      routes.unshift([`/api/transactions/${payTx}`, [500, "database is locked"]]);
+      G.location.hash = "#coins"; fire("hashchange"); await settle();
+      G.location.hash = `#activity?tx=${payTx}`; fire("hashchange"); await settle(); await settle();
+      routes.shift();
+      G.location.hash = "#coins"; fire("hashchange"); await settle(); await settle();
+      const actionRetry = tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && "data-set-origin" in a)[0];
+      $("coins-table").click(targetFor(actionRetry)); fire("hashchange"); await settle(); await settle();
+      check(BT.S.edit?.ref === payTx && $("tx-focus").innerHTML.includes('id="lbl-edit-input"') &&
+            $("lbl-edit-input").value === "#kyc",
+            "Set origin: KYC asked again after a failed read opens its editor");
+
+      // A control without an id, one of two alike, whose words change: its place finds it again.
+      {
+        G.location.hash = "#privacy"; fire("hashchange"); await settle();
+        const twin = words => { const el = new El(undefined, "button"); el.dataset.coinGo = "a:0"; el.textContent = words; return el; };
+        let nodes = [twin("1 BTC"), twin("1 BTC")];
+        const box = $("privacy-body"), html = Object.getOwnPropertyDescriptor(El.prototype, "innerHTML");
+        document.body.querySelectorAll = sel => sel === 'button[data-coin-go="a:0"]' ? nodes : [];
+        Object.defineProperty(box, "innerHTML", { configurable: true, get() { return html.get.call(this); },
+          set(v) { html.set.call(this, v); nodes = [twin("100 sats"), twin("100 sats")]; document.activeElement = document.body; } });
+        nodes[1].focus();
+        $("unit-btc").click(); await settle();
+        check(nodes[1].textContent === "100 sats" && document.activeElement === nodes[1],
+              "a control without an id keeps the focus when its words change, by its place among those alike");
+        delete box.innerHTML; delete document.body.querySelectorAll;
+      }
+
+      // Set origin: KYC closed while loading drops the request.
+      BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
+      routes.unshift(["/api/privacy", [200, rep]]);
+      const heldClose = [];
+      routes.unshift([`/api/transactions/${payTx}`, () => new Promise(ok => heldClose.push(ok))]);
+      G.location.hash = "#coins"; fire("hashchange"); await settle(); await settle();
+      $("coins-table").click(targetFor(badgeOf(payRef))); await settle();
+      const actionClose = tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && "data-set-origin" in a)[0];
+      $("coins-table").click(targetFor(actionClose)); fire("hashchange"); await settle(); await settle();
+      check(BT.S.edit?.scope === "focus" && $("tx-focus").innerHTML.includes("Loading…"),
+            "Set origin: KYC waits for the transaction to load");
+      const closeWhileLoading = tagsIn($("tx-focus").innerHTML, (n, a) => n === "button" && a["data-act"] === "close-focus")[0];
+      $("tx-focus").click(targetFor(closeWhileLoading)); await settle();
+      check(BT.S.edit === null, "closing the selected transaction while Set origin: KYC loads drops the request");
+      if (heldClose.length) heldClose[heldClose.length - 1]([200, { ...fx("detail_sent"), txid: payTx, labels: { tx: null, inputs: [], outputs: [] }, privacy: [] }]);
+      await settle(); await settle();
+      routes.unshift([`/api/transactions/${payTx}`, [200, { ...fx("detail_sent"), txid: payTx, labels: { tx: null, inputs: [], outputs: [] }, privacy: [] }]]);
+      G.location.hash = "#coins"; fire("hashchange"); await settle();
+      G.location.hash = `#activity?tx=${payTx}`; fire("hashchange"); await settle(); await settle();
+      check(BT.S.edit === null && !$("tx-focus").innerHTML.includes('id="lbl-edit-input"'),
+            "a later plain visit does not open the editor closed while loading");
+
+      // Opening another transaction while Set origin: KYC loads drops the request.
+      BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
+      routes.unshift(["/api/privacy", [200, rep]]);
+      const heldOther = [];
+      routes.unshift([`/api/transactions/${payTx}`, () => new Promise(ok => heldOther.push(ok))]);
+      G.location.hash = "#coins"; fire("hashchange"); await settle(); await settle();
+      $("coins-table").click(targetFor(badgeOf(payRef))); await settle();
+      const actionOther = tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && "data-set-origin" in a)[0];
+      $("coins-table").click(targetFor(actionOther)); fire("hashchange"); await settle(); await settle();
+      const otherTx = fx("detail_sent").txid;
+      routes.unshift([`/api/transactions/${otherTx}`, [200, { ...fx("detail_sent"), txid: otherTx, labels: { tx: null, inputs: [], outputs: [] }, privacy: [] }]]);
+      G.location.hash = `#activity?tx=${otherTx}`; fire("hashchange"); await settle();
+      check(BT.S.edit === null && BT.S.tx.focus?.txid === otherTx,
+            "opening another transaction while Set origin: KYC loads drops the request");
+      if (heldOther.length) heldOther[heldOther.length - 1]([200, { ...fx("detail_sent"), txid: payTx, labels: { tx: null, inputs: [], outputs: [] }, privacy: [] }]);
+      await settle(); await settle();
+      routes.unshift([`/api/transactions/${payTx}`, [200, { ...fx("detail_sent"), txid: payTx, labels: { tx: null, inputs: [], outputs: [] }, privacy: [] }]]);
+      G.location.hash = "#coins"; fire("hashchange"); await settle();
+      G.location.hash = `#activity?tx=${payTx}`; fire("hashchange"); await settle(); await settle();
+      check(BT.S.edit === null && !$("tx-focus").innerHTML.includes('id="lbl-edit-input"'),
+            "a later plain visit to the first transaction does not open its editor");
+
+      // Reload the privacy report for the tab checks below.
+      BT = boot({ hash: "#overview" }); await settle();
+      routes.unshift(["/api/privacy", [200, rep]]);
+
       // Privacy tab: the close-in-time lines on both cards, the advice, the wallet card's traits.
       G.location.hash = "#privacy"; fire("hashchange"); await settle();
       const PB = $("privacy-body").innerHTML;

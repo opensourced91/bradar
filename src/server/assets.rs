@@ -32,15 +32,17 @@ pub(super) const SECURITY_HEADERS: [(&str, &str); 5] = [
 ];
 
 /// The page's static assets (D32): JavaScript and CSS split out of the HTML so the CSP can say
-/// `'self'` instead of `'unsafe-inline'`. Compiled into the binary (`include_str!`), served
-/// same-origin with their exact `Content-Type` (and `nosniff`). Public: no session needed — they
-/// hold no data — but the Host/Origin guards and every security header apply as to any response.
-pub(super) const ASSETS: [(&str, &str, &str); 5] = [
+/// `'self'` instead of `'unsafe-inline'`, and the tab's SVG icon. Compiled into the binary
+/// (`include_str!`), served same-origin with their exact `Content-Type` (and `nosniff`). Public:
+/// no session needed — they hold no data — but the Host/Origin guards and every security header
+/// apply as to any response.
+pub(super) const ASSETS: [(&str, &str, &str); 6] = [
     ("/app.js", JS, APP_JS),
     ("/app.css", CSS, include_str!("../web/app.css")),
     ("/setup.js", JS, include_str!("../web/setup.js")),
     ("/unlock.js", JS, include_str!("../web/unlock.js")),
     ("/auth.css", CSS, include_str!("../web/auth.css")),
+    ("/icon.svg", SVG, include_str!("../web/icon.svg")),
 ];
 
 /// The dashboard's script, `/app.js` (D56): assembled at compile time from its parts in
@@ -70,7 +72,7 @@ const JS: &str = "text/javascript; charset=utf-8";
 /// `Content-Type` of the stylesheets.
 const CSS: &str = "text/css; charset=utf-8";
 
-/// `Content-Type` of the receive QR code.
+/// `Content-Type` of the SVG assets: the receive QR code and the tab icon.
 pub(super) const SVG: &str = "image/svg+xml";
 
 /// One static asset ([`ASSETS`]) with its `Content-Type`.

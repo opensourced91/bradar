@@ -60,3 +60,13 @@ something: slow (8 s) while live, fast (2.5 s) while connecting, catching up or 
 paused where it is while offline, reconnecting to the app, paused or stopped. Only its `transform`
 animates, a small GPU-friendly cost; reduced motion stops every sweep and ping and leaves the
 blips lit.
+
+**2026-12-31 — the browser tab icon.** All three pages link `/icon.svg` as the browser tab's icon
+(`<link rel="icon" type="image/svg+xml">`): the orange ₿ in the centre of a radar, with two rings,
+a beam and a dot, all orange on a transparent background. It is one more asset in `ASSETS`, served
+same-origin under the same headers and CSP, and the same while the app is locked; it says nothing
+about wallets or state. SVG only: one small text file compiled in, sharp at every tab size and
+pixel density, supported by current Chrome and Firefox and by Safari from 26.0 (older Safari
+keeps its generic icon). There is no PNG or ICO copy, web app manifest or home-screen icon. The
+transparent background lets the orange mark sit on light and dark tab bars alike; the inner ring
+is faint at tab size and on light tabs.

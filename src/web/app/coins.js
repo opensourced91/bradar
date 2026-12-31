@@ -106,13 +106,14 @@
     const loaded = R?.ref === ref && R.data;
     const items = [];
     if (loaded && Array.isArray(R.data.sources)) {
-      R.data.sources.forEach((e, i) => {
+      R.data.sources.forEach(e => {
         const how = hasOwn(KNOWS_DIRECT, e?.how) ? e.how : "";
         if (!how) return;
         const source = `<b>${esc(sourceText(typeof e.source === "string" ? e.source : null))}</b>`;
+        const lid = `csrc-${ref.replace(":", "-")}-${idSafe(typeof e?.source === "string" ? `N${e.source}` : "none")}`;
         const reason = e.nearest === ref
           ? KNOWS_DIRECT[how]
-          : `${linkStepsHTML(e.links, `csrc-${ref.replace(":", "-")}-${i}`, S.privacy.links.has(`csrc-${ref.replace(":", "-")}-${i}`))} with ${KNOWS_NEAREST[how]}`;
+          : `${linkStepsHTML(e.links, lid, S.privacy.links.has(lid))} with ${KNOWS_NEAREST[how]}`;
         items.push(`<li>${source} — ${reason}</li>`);
       });
     }
@@ -194,8 +195,9 @@
   // `id` names the fold. "" when it has none.
   function coinNotesList(u, c, id) {
     const d = { inputs: [], outputs: [{ vout: u.vout, value: u.value }], origin: c.origin };
-    const notes = byLevel(Array.isArray(c.notes) ? c.notes : [])
-      .map(n => findingHTML({ ...n, outputs: [u.vout], inputs: [] }, d, false, "", id)).filter(Boolean);
+    const sorted = byLevel(Array.isArray(c.notes) ? c.notes : []);
+    const keys = uniqueKeys(sorted, n => idSafe(`${id}-${findingIdentity(n)}`));
+    const notes = sorted.map((n, i) => findingHTML({ ...n, outputs: [u.vout], inputs: [] }, d, false, "", keys[i])).filter(Boolean);
     const fold = foldMore(notes, 3, "notes", id);
     return notes.length ? `<ul class="pv-list">${fold.items}</ul>${fold.more}` : "";
   }
@@ -209,10 +211,11 @@
   // its transaction and its history (the coin is already shown in its group).
   function coinNotesHTML(u, c) {
     const ref = `${u.txid}:${u.vout}`;
+    const safe = ref.replace(":", "-");
     const valid = coinRef(ref);
-    const history = valid ? ` <a class="link" href="${esc(historyHref("privacy", valid))}">Show history</a>` : "";
-    return `<div class="coin-pv" id="${esc(pvcId(ref))}">${coinNotesList(u, c, `pvn-${ref.replace(":", "-")}`) || `<p class="msg">No privacy notes for this coin.</p>`}
-        <p class="coin-pv-meta"><span>Origin: ${originText(c)}</span> <a class="link" href="#activity?tx=${esc(u.txid)}">View transaction</a>${history}</p>
+    const history = valid ? ` <a class="link" id="pvn-hist-${esc(safe)}" href="${esc(historyHref("privacy", valid))}">Show history</a>` : "";
+    return `<div class="coin-pv" id="${esc(pvcId(ref))}">${coinNotesList(u, c, `pvn-${safe}`) || `<p class="msg">No privacy notes for this coin.</p>`}
+        <p class="coin-pv-meta"><span>Origin: ${originText(c)}</span> <a class="link" id="pvn-view-${esc(safe)}" href="#activity?tx=${esc(u.txid)}">View transaction</a>${history}</p>
         <p class="note">${PV_NOTE}</p>
       </div>`;
   }
@@ -249,13 +252,14 @@
     const k = keyReason(c);
     const key = k ? `<div class="cd-key">
           <p class="key-line"><b>Public key:</b> ${esc(KEY_VISIBLE[k].line)}.</p>
-          <details class="pv-why key-why"><summary>Why?</summary><p>${esc(KEY_VISIBLE[k].why)}</p></details>
+          ${detailsHTML(`key-why-${ref.replace(":", "-")}`, "pv-why key-why", "Why?", `<p>${esc(KEY_VISIBLE[k].why)}</p>`)}
         </div>` : "";
     const valid = coinRef(ref);
+    const safe = ref.replace(":", "-");
     const own = !!u.label && u.label.from === "coin";
-    const acts = [S.hide ? "" : `<button type="button" class="btn-sm" data-label-act="edit" data-kind="output" data-ref="${esc(ref)}">${own ? "Edit label" : "Add label"}</button>`,
-      `<a class="link" href="#activity?tx=${esc(u.txid)}">View transaction</a>`,
-      valid ? `<a class="link" href="${esc(historyHref("coins", valid))}">Show history</a>` : ""].filter(Boolean).join("");
+    const acts = [S.hide ? "" : `<button type="button" class="btn-sm" id="${esc(labelBtnId("coins", ref))}" data-label-act="edit" data-kind="output" data-scope="coins" data-ref="${esc(ref)}">${own ? "Edit label" : "Add label"}</button>`,
+      `<a class="link" id="cd-view-${esc(safe)}" href="#activity?tx=${esc(u.txid)}">View transaction</a>`,
+      valid ? `<a class="link" id="cd-hist-${esc(safe)}" href="${esc(historyHref("coins", valid))}">Show history</a>` : ""].filter(Boolean).join("");
     return `<div class="cdetail">
         <dl class="cd-facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
         <div class="cd-notes">${notes}${key}${c ? `<p class="note">${PV_NOTE}</p>` : ""}</div>
@@ -315,13 +319,16 @@
   // <tbody>. The whole row opens it (wire.js); its last cell is the real button for the
   // keyboard (Enter, Space), with aria-expanded.
   const CHEVRON = `<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M6 3.5 10.5 8 6 12.5"/></svg>`;
+  // What tells one coin's Open button from the next (pure): its outpoint and, unless amounts
+  // are hidden, its amount.
+  const coinName = u => `${S.hide ? "" : `${amtText(u.value)} ${unitLabel()}, `}${u.txid.slice(0, 8)}…:${u.vout}`;
   function coinBodyHTML(u, now) {
     const ref = `${u.txid}:${u.vout}`;
-    if (editing("output", ref)) {
+    if (editing("output", ref, "coins")) {
       return `<tbody>
           <tr class="editing">
             <td class="n">${amt(u.value, { unit: false })}</td>
-            <td class="lbl" colspan="6">${editorHTML("output", ref, u.label && u.label.from === "coin" ? u.label.text : "", "coin")}</td>
+            <td class="lbl" colspan="6">${editorHTML("output", ref, u.label && u.label.from === "coin" ? u.label.text : "", "coin", "coins")}</td>
           </tr></tbody>`;
     }
     const c = S.privacy.coins?.get(ref);
@@ -334,7 +341,7 @@
             <td class="age">${u.confirmations === 0 || !known(u.time) ? NO_AGE : esc(fmtAge(now - u.time))}</td>
             <td>${coinStatus(u)}</td>
             <td class="pv-cell">${pvCell(c)}</td>
-            <td class="chev"><button type="button" class="coin-open" id="co-${esc(ref.replace(":", "-"))}" data-coin-open="${esc(ref)}" aria-expanded="${open}" aria-controls="${esc(cdId(ref))}">${CHEVRON}<span class="sr">${open ? "Close" : "Open"} this coin</span></button></td>
+            <td class="chev"><button type="button" class="coin-open" id="co-${esc(ref.replace(":", "-"))}" data-coin-open="${esc(ref)}" aria-expanded="${open}" aria-controls="${esc(cdId(ref))}">${CHEVRON}<span class="sr">${open ? "Close" : "Open"} this coin, ${esc(coinName(u))}</span></button></td>
           </tr>${open ? `
           <tr class="coin-detail" id="${esc(cdId(ref))}"><td colspan="7">${coinDetailHTML(u, c)}</td></tr>` : ""}</tbody>`;
   }
@@ -374,7 +381,7 @@
       if (gen !== R.gen || S.coins.open !== ref) return;
       R.error = e.message;
     }
-    if (S.tab === "coins") renderCoins();
+    if (S.tab === "coins") draw("coins");
   }
   // Open or close the full list of transactions of one source's path on an opened coin.
   function toggleCoinLinkList(id) {
@@ -442,7 +449,7 @@
     const q = S.coins.q;
     const gen = ++S.coins.gen;
     S.coins.error = "";
-    if (!q) { S.coins.matches = null; renderCoins(); return; }
+    if (!q) { S.coins.matches = null; draw("coins"); return; }
     try {
       const r = await api(`/api/labels/coins?q=${encodeURIComponent(q)}`);
       if (r.status === 401) return goHome();
@@ -456,6 +463,6 @@
       S.coins.matches = null;
       S.coins.error = `Couldn't search your coins: ${e.message}`;
     }
-    renderCoins();
+    draw("coins");
   }
 
