@@ -163,16 +163,21 @@ on the node (Core Lightning). The app compares the newest finished entry it stor
 invoice or a succeeded payment, preferring one with a hash). On LND a missing or changed
 settled invoice at that position, or an invoice listed above a missing settled one, proves the
 numbering changed; an empty invoice list, or entries not where they were stored, isn't proof.
-While finished rows of an invoice list are stored, the app holds that list's later rereads
-(and, for an invoice list with a settled invoice stored, its new entries too) for the round,
-looks again at the next minute's refresh and leaves open invoices as they are. An empty
-payment list isn't held: payments keep updating and the check looks again at the next refresh.
-Two rare states stay held without a message, so their new entries are missing: on LND, a
-payment list whose stored copy is incomplete (beyond the 100,000-row limit or interrupted
-while first copying) when the node was rebuilt or renumbered and its newest 25 entries are all
-new at numbers below the stored ones; and an invoice list where the stored settled entry's
-number holds an entry without a hash and no other listed entry decides (LND 0.22 also returns
-an empty hash for an old hold invoice whose stored request it can't decode, so it isn't proof).
+While finished rows are stored, the app holds a list whose entries it can't place (payments
+or invoices) and an empty invoice list: that list's later rereads wait (and, for an invoice
+list with a settled invoice stored, its new entries too) for the round, the app looks again at
+the next minute's refresh and leaves open invoices as they are. An empty payment list isn't
+held: payments keep updating and the check looks again at the next refresh. Rare states on
+LND go unnoticed without a message. A payment list whose stored copy is incomplete (beyond
+the 100,000-row limit or interrupted while first copying) is held when the node was rebuilt or
+renumbered and its newest 25 entries are all new at numbers below the stored ones, so its new
+entries are missing. An invoice list is held too when the stored settled entry's number holds
+an entry without a hash and no other listed entry decides (LND 0.22 also returns an empty hash
+for an old hold invoice whose stored request it can't decode, so it isn't proof). A rebuilt
+node whose payments all sit between the last succeeded payment stored and the highest stored
+number isn't reported and those payments aren't shown. And when the only settled entries are
+receipts without a hash, a different receipt without a hash at the same number matches:
+nothing is reported, and a stored open invoice at a reused number can be replaced.
 The reason says what **Settings → Data → Rescan from scratch** does before you start it: it
 deletes the stored Lightning history (payments,
 invoices and channel transactions) and copies your node's lists again, so entries the node

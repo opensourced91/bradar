@@ -1424,21 +1424,15 @@ pub fn same_cln_payments(
     })
 }
 
-/// Are any finished rows of `kind` stored? Payments: `succeeded` or `failed`; invoices:
-/// `settled`, `canceled` or `deleted_unknown`. While finished rows are stored, an empty node
-/// list is not proof that an open invoice was deleted or canceled.
-pub fn has_finished(conn: &Connection, pubkey: &str, kind: Kind) -> Result<bool, Box<dyn Error>> {
-    let sql = match kind {
-        Kind::Payments => {
-            "SELECT EXISTS(SELECT 1 FROM ln_payments WHERE node_pubkey = ?1 \
-               AND status IN ('succeeded', 'failed'))"
-        }
-        Kind::Invoices => {
-            "SELECT EXISTS(SELECT 1 FROM ln_invoices WHERE node_pubkey = ?1 \
-               AND status IN ('settled', 'canceled', 'deleted_unknown'))"
-        }
-    };
-    Ok(conn.query_row(sql, [pubkey], |r| r.get(0))?)
+/// Are any finished invoices stored? `settled`, `canceled` or `deleted_unknown`. While they
+/// are, an empty invoice list is not proof that an open invoice was deleted or canceled.
+pub fn has_finished(conn: &Connection, pubkey: &str) -> Result<bool, Box<dyn Error>> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ln_invoices WHERE node_pubkey = ?1 \
+           AND status IN ('settled', 'canceled', 'deleted_unknown'))",
+        [pubkey],
+        |r| r.get(0),
+    )?)
 }
 
 /// Mark open invoices a successful, checked reread page proves absent as canceled. `first` is

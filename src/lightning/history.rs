@@ -12,10 +12,10 @@
 //!          stored top when none), offset anchor + 1 reversed; on a forward-only backend the
 //!          oldest, offset 0; or up to PAGE_MIN when that doesn't settle it, compared with the
 //!          stored numbering → proof stops this list, says why and deletes nothing (nothing
-//!          later in the list runs); an empty or unplaced invoice list is held and checked
-//!          again each round while finished rows are stored (step ① waits too for an anchored
-//!          LND invoice list); an empty payment list is not held and is checked again next
-//!          round
+//!          later in the list runs); an empty invoice list or an unplaced list is held and
+//!          checked again each round while finished rows are stored (step ① waits too for an
+//!          anchored LND invoice list); an empty payment list is not held and is checked again
+//!          next round
 //!       ① newer:   offset = highest stored index, forwards      ─┐ ≤ CATCH_UP_PAGES
 //!       ② older:   offset = lowest stored index, backwards      ─┘   pages a round
 //!                  (only if the backend's HistoryMode reads backwards; until a short page =
@@ -48,12 +48,18 @@
 //! ②–④ are held for that list (and step ① also waits for an LND invoice list anchored at a
 //! settled row), so open invoices stay open. A new entry or matching page normally lets the
 //! check decide; an empty payment list is never held (absence cancels nothing, and the check
-//! runs again next round). Two rare states stay held without a message: an LND payment
-//! list whose stored copy is incomplete (beyond the row cap, or an interrupted first copy)
-//! when the node was rebuilt or renumbered and its newest 25 entries are all new at numbers
-//! below the stored ones; and an LND invoice list where the anchor's number holds an entry
-//! without a hash and no other listed entry decides (LND 0.22 also returns an empty hash for
-//! an old hold invoice whose stored request it can't decode, so it isn't proof).
+//! runs again next round, comparing an entry at or below the anchor while step ① stores one
+//! above the stored top). Rare states go unnoted without proof. Two stay held without a
+//! message: an LND payment list whose stored copy is incomplete (beyond the row cap, or an
+//! interrupted first copy) when the node was rebuilt or renumbered and its newest 25 entries
+//! are all new at numbers below the stored ones; and an LND invoice list where the anchor's
+//! number holds an entry without a hash and no other listed entry decides (LND 0.22 also
+//! returns an empty hash for an old hold invoice whose stored request it can't decode, so it
+//! isn't proof). Two more go unnoticed: an LND payment list whose rebuilt entries all sit
+//! between the anchor and the stored top (the page at or below the anchor is empty, step ①
+//! starts above them, and failed rows between are not reread); and an LND invoice list whose
+//! only settled rows are receipts without a hash where a different receipt without a hash at
+//! the anchor matches, so a stored open invoice at a reused number can be replaced.
 //!
 //! **Retried LND payments.** While the highest stored payment is failed, step ① starts one
 //! index earlier so a retry that reused that index is read and replaces the row. In step ④, an
@@ -569,9 +575,10 @@ pub struct SyncState {
     /// The numbering proof stopped this kind's list; kept until an outage or a fresh task (a
     /// rescan, a Lock) clears it, so a stopped list makes no further check requests.
     numbering_stopped: [bool; 2],
-    /// The last check found an invoice list empty or unplaced while finished rows are stored:
-    /// hold steps ②–④ for the round (step ① also waits for an LND invoice list anchored at a
-    /// settled row) and check again next round. An empty payment list is never held.
+    /// The last check found an empty invoice list or an unplaced list (payments or invoices)
+    /// while finished rows are stored: hold steps ②–④ for the round (step ① also waits for an
+    /// LND invoice list anchored at a settled row) and check again next round. An empty
+    /// payment list is never held.
     numbering_hold: [bool; 2],
 }
 
@@ -812,7 +819,8 @@ fn settled_invoice_missing(
 /// from the anchor is asked for: anything listed above it proves the change too (LND never
 /// deletes a settled invoice), and nothing listed above it holds the invoice list, with step ①
 /// waiting too. An empty payment list is never held: absence cancels nothing, steps ②–④ run,
-/// and the check runs again next round. That one entry settles the check only on
+/// and the check runs again next round so an entry at or below the anchor is compared (one
+/// above the stored top is stored by step ①). That one entry settles the check only on
 /// [`store::Numbering::Same`] (a non-empty match, or an empty hash at the anchor matching an
 /// empty hash stored there, or nothing listed at or below the stored top); otherwise it asks
 /// for up to [`PAGE_MIN`] entries and that larger page decides:
@@ -864,7 +872,8 @@ async fn check_numbering<N: LightningNode>(
     if empty {
         if kind == Kind::Payments {
             // Absence never cancels a payment, so do not hold ②–④; check again next round so
-            // the first new entry of a rebuilt node is compared.
+            // an entry at or below the anchor is compared (one above the stored top is stored
+            // by step ①).
             state.numbering_hold[slot] = false;
             state.numbering_in[slot] = 0;
             return Ok(());
@@ -890,7 +899,7 @@ async fn check_numbering<N: LightningNode>(
             return Ok(());
         }
         let key = pubkey.to_string();
-        let finished = db.run(move |c| store::has_finished(c, &key, kind)).await?;
+        let finished = db.run(move |c| store::has_finished(c, &key)).await?;
         state.numbering_hold[slot] = finished;
         state.numbering_in[slot] = if finished {
             0
@@ -1020,9 +1029,6 @@ async fn sync_grouped_payments<N: LightningNode>(
             break;
         }
         more = budget == 0;
-    }
-    if state.numbering_hold[slot] {
-        return Ok(more);
     }
     if at_end {
         let key = key.clone();
