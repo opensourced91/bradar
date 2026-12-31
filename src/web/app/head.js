@@ -68,7 +68,7 @@
     tx: {
       items: [], next: null, loaded: false,
       shown: "",           // the filter string of the rows in `items` (loadTransactions)
-      error: "",           // why the last fresh load failed (no old rows stay on screen)
+      error: "",           // why the last load failed; rows stay when they belong to the same filter
       pending: [], pendingAvailable: true,
       pages: 0,            // pages shown: > 1 → new transactions wait in a banner
       gen: 0,              // bumped by every fresh load; an older response is dropped
