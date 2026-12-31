@@ -350,7 +350,7 @@
     } catch (e) {
       S.stale.recent = true;
       S.recent.error = e.message;
-      renderOverview();
+      draw("overview");
     }
   }
   const loadRecent = oneAtATime(fetchRecent);

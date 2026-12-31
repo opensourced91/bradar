@@ -102,7 +102,7 @@
         if (stale) {
           tx.loaded = false;
           dropFilteredRows(tx);
-          renderActivity();
+          draw("activity");
         }
         S.stale.tx = true;
         showError("tx-error", `Couldn't load activity: ${e.message}`);
