@@ -373,4 +373,27 @@
       check(document.activeElement === $("act-type"), "a later refresh doesn't take the focus");
     }
 
+    // ---- 19. a failed load's redraw keeps the focus and closes an editor it removed ----
+    {
+      BT = boot({ hash: "#overview" }); await settle(); BT.onState(liveState); await settle();
+      const card = $("wcard-3r0wrtd9");
+      card.focus();
+      routes.unshift(["/api/transactions?limit=5", [500, "database error"]]);
+      BT.onState({ ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 }); await settle();
+      check($("recent").textContent.includes("Couldn't load recent activity") &&
+            document.activeElement === card && card.isConnected,
+            "a failed recent list keeps the focus on a wallet card");
 
+      const d = JSON.parse(JSON.stringify(fx("detail_sent")));
+      d.labels = { tx: null, inputs: d.inputs.map(() => null), outputs: d.outputs.map(() => null) };
+      BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
+      routes.unshift([`/api/transactions/${d.txid}`, [200, d]]);
+      const button = (box, want) => targetFor(tagsIn(box.innerHTML, (n, a) => n === "button" && want(a))[0]);
+      $("tx-list").click(button($("tx-list"), a => a["data-tx"] === d.txid)); await settle();
+      $("tx-list").click(button($(`txd-${d.txid}`), a => a["data-label-act"] === "edit" && a["data-kind"] === "tx")); await settle();
+      check(BT.S.edit !== null && $("lbl-edit-input").isConnected, "the label editor is open in its row");
+      routes.unshift([/^\/api\/transactions\?type=sent/, [500, "database error"]]);
+      $("act-type").value = "sent"; $("act-type").dispatch("change"); await settle();
+      check(BT.S.edit === null && !$("lbl-edit-input").isConnected,
+            "a failed new filter closes the label editor its rows held");
+    }
