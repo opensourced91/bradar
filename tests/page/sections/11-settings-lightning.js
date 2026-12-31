@@ -5,7 +5,9 @@
     }
     // lndconnect: host, port and cert kept; the macaroon never read.
     const ONION_LN = "fakenodefakenodefakenodefakenodefakenodefakenodefakenode.onion";
+    const ONION_LN2 = "x" + ONION_LN.slice(1);
     const STORED_ROWS = "the stored payments, invoices and channel transactions";
+    const DIFFERENT_NODE = "If this is a different node, the stored payments, invoices and channel transactions copied from the old one are deleted.";
     const certB64url = "MIIBkTCCATeg-_AwIBAgIUZm9v";
     const link = `lndconnect://${ONION_LN.toUpperCase()}:8080?cert=${certB64url}&macaroon=AgEDbG5kAdminMacaroonSecret`;
     const parsed = BT.parseLndconnect(link);
@@ -60,8 +62,9 @@
     $("ln-mac-file").dispatch("change"); await settle();
     eq($("ln-mac-name").textContent, "bradar.macaroon", "the chosen file's name shows");
     $("ln-save").click(); await settle();
-    check($("ln-ask-text").textContent.startsWith(`Save your Lightning node: ${ONION_LN.slice(0, 10)}…${ONION_LN.slice(-12)}:8080, a new macaroon, a pinned certificate.`),
-      "the confirm says what will be saved");
+    check($("ln-ask-text").textContent.startsWith(`Save your Lightning node: ${ONION_LN.slice(0, 10)}…${ONION_LN.slice(-12)}:8080, a new macaroon, a pinned certificate.`) &&
+          !$("ln-ask-text").textContent.includes("different node"),
+      "the confirm says what will be saved, with no warning about an old node");
     $("ln-pass").value = "pw"; $("ln-ok").click(); await settle();
     const lpost = JSON.parse(fetchLog.find(f => f.url === "/config").body);
     eq(lpost.lightning, { onion: ONION_LN, port: 8080, macaroon: "0201ab", cert: parsed.cert.trim() }, "Save posts address, port, the macaroon hex and the certificate");
@@ -101,8 +104,9 @@
     $("ln-rune").value = "  test-rune-value  ";
     $("ln-cert").value = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
     $("ln-save").click(); await settle();
-    check($("ln-ask-text").textContent.startsWith(`Save your Lightning node: ${ONION_LN.slice(0, 10)}…${ONION_LN.slice(-12)}:3010, a new rune, a pinned certificate.`),
-      "the Core Lightning confirm says what will be saved");
+    check($("ln-ask-text").textContent.startsWith(`Save your Lightning node: ${ONION_LN.slice(0, 10)}…${ONION_LN.slice(-12)}:3010, a new rune, a pinned certificate.`) &&
+          !$("ln-ask-text").textContent.includes("different node"),
+      "the Core Lightning confirm says what will be saved, with no warning about an old node");
     $("ln-pass").value = "pw"; $("ln-ok").click(); await settle();
     const cpost = JSON.parse(fetchLog.find(f => f.url === "/config").body);
     eq(cpost.lightning, { onion: ONION_LN, port: 3010, kind: "cln", rune: "test-rune-value",
@@ -152,10 +156,17 @@
       "switching a stored Core Lightning node to LND clears the clnrest port so LND's 8080 default applies");
     $("ln-kind-cln").click(); await settle();
     eq($("ln-port").value, "3010", "switching back to the stored kind restores the stored Core Lightning port");
-    $("ln-port").value = "3011"; await saveWith("ln-save", "ln", "pw");
+    $("ln-port").value = "3011"; $("ln-save").click(); await settle();
+    check(!$("ln-ask-text").textContent.includes("different node"), "changing only a Core Lightning port: no warning about another node's history");
+    $("ln-pass").value = "pw"; $("ln-ok").click(); await settle();
     const cport = JSON.parse(fetchLog.filter(f => f.url === "/config").pop().body).lightning;
     eq(cport, { onion: ONION_LN, port: 3011, kind: "cln" }, "changing a CLN port only: kind cln, no rune sent (the stored one is kept)");
     $("ln-change").click(); await settle();
+    $("ln-onion").value = ONION_LN2; $("ln-save").click(); await settle();
+    check($("ln-ask-text").textContent.includes(DIFFERENT_NODE),
+      "changing a Core Lightning node's address: the confirm warns the old node's stored rows go");
+    $("ln-ask-no").click(); await settle();
+    $("ln-onion").value = ONION_LN;
     $("ln-kind-lnd").click(); await settle();
     check(!$("ln-lnd-link-box").hidden && $("ln-cln-step2").hidden && !$("ln-lnd-step2").hidden && $("ln-cert-label").textContent === "Your node's tls.cert",
       "switching the open form to LND brings back the macaroon steps");
@@ -198,6 +209,11 @@
     check($("ln-form").hidden && String($("ln-port").value) === "8080" && document.activeElement === $("ln-change"), "Cancel closes them, the stored values back");
     $("ln-change").click(); await settle();
     eq([$("ln-onion").value, String($("ln-port").value), $("ln-cert").value, $("ln-mac-hex").value], [ONION_LN, "8080", "", ""], "only the address is filled in");
+    $("ln-onion").value = ONION_LN2; $("ln-save").click(); await settle();
+    check($("ln-ask-text").textContent.includes(DIFFERENT_NODE),
+      "changing the LND address: the confirm warns the old node's stored rows go");
+    $("ln-ask-no").click(); await settle();
+    $("ln-onion").value = ONION_LN;
     $("ln-kind-cln").click(); await settle();
     check($("ln-port").value === "" && $("ln-port").placeholder === "3010",
       "switching a stored LND node to Core Lightning clears the LND port so clnrest's 3010 default applies");
@@ -207,7 +223,9 @@
       "2 of 7 calls allowed (not PendingChannels, ClosedChannels, ChannelBalance, ListPayments, ListInvoices) · any certificate for this onion", "a subset and no pin, in words");
     fetchLog.length = 0;
     routes.unshift(["/config", [200, ""]]);
-    $("ln-port").value = "8081"; await saveWith("ln-save", "ln", "pw");
+    $("ln-port").value = "8081"; $("ln-save").click(); await settle();
+    check(!$("ln-ask-text").textContent.includes("different node"), "changing only the LND port: no warning about another node's history");
+    $("ln-pass").value = "pw"; $("ln-ok").click(); await settle();
     eq(JSON.parse(fetchLog.find(f => f.url === "/config").body).lightning, { onion: ONION_LN, port: 8081 }, "changing the port only: no macaroon, no certificate sent");
     check($("ln-form").hidden && !$("ln-summary-box").hidden, "saved: back to the summary line");
     // Remove asks first (inline, with the passphrase), then posts remove.

@@ -399,7 +399,11 @@
         return `Remove your Lightning node from this app? Its address, ${lnCredential(lnKind(server?.lightning))} and certificate are deleted from the vault, and the stored payments, invoices and channel transactions are deleted from history.db; nothing changes on your node.`;
       }
       const cred = kind === "cln" ? (ln.rune ? ", a new rune" : "") : (ln.macaroon ? ", a new macaroon" : "");
-      return `Save your Lightning node: ${shortOnion(ln.onion)}:${ln.port}${cred}${ln.cert ? ", a pinned certificate" : ""}.`;
+      const base = `Save your Lightning node: ${shortOnion(ln.onion)}:${ln.port}${cred}${ln.cert ? ", a pinned certificate" : ""}.`;
+      const moved = server?.lightning && server.lightning.onion !== ln.onion
+        ? " If this is a different node, the stored payments, invoices and channel transactions copied from the old one are deleted."
+        : "";
+      return `${base}${moved}`;
     }
     if (section === "privacy") {
       return `Save privacy settings: possible dust below ${fmtNum(values.dust_threshold_sats)} sats; checking how your payments were spent next ${values.check_next_spends ? "on" : "off"}.`;
