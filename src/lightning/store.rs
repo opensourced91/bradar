@@ -1241,9 +1241,12 @@ pub enum Numbering {
     Unclear,
 }
 
-/// The highest stored index of a finished row with a non-empty hash: `succeeded` for
-/// payments, `settled` for invoices. LND never deletes a settled invoice, so that row is the
-/// anchor the numbering check starts from; `None` when no such row is stored.
+/// The highest stored index of a finished row: `succeeded` for payments, `settled` for
+/// invoices, preferring a row with a non-empty hash. LND never deletes a settled invoice, so
+/// that row is the anchor the numbering check starts from; when no finished row has a hash (a
+/// node whose only settled invoices are spontaneous AMP receipts), the highest finished row
+/// without one is the anchor, and an empty hash stored there matches an empty hash listed at
+/// its index. `None` when no finished row is stored.
 pub fn highest_done(
     conn: &Connection,
     pubkey: &str,
@@ -1255,8 +1258,8 @@ pub fn highest_done(
     };
     Ok(conn.query_row(
         &format!(
-            "SELECT MAX(idx) FROM {} WHERE node_pubkey = ?1 AND status = ?2 \
-               AND payment_hash != ''",
+            "SELECT COALESCE(MAX(CASE WHEN payment_hash != '' THEN idx END), MAX(idx)) \
+               FROM {} WHERE node_pubkey = ?1 AND status = ?2",
             table(kind)
         ),
         params![pubkey, done],
@@ -1283,9 +1286,11 @@ pub fn highest_done(
 ///   is out of place).
 ///
 /// Entries above the highest stored index are new, an empty list proves nothing, an empty
-/// invoice hash is listed but never a match (LND writes none for a spontaneous AMP receipt);
-/// a stored empty hash matches only itself and neither stops nor holds the list. Reused top
-/// indexes beside matching entries (LND's SQLite index reuse after deletion) are accepted.
+/// invoice hash is listed but never a match (LND writes none for a spontaneous AMP receipt)
+/// except that an empty hash where an empty hash is stored at the finished anchor is a match;
+/// elsewhere a stored empty hash matches only itself and neither stops nor holds the list.
+/// Reused top indexes beside matching entries (LND's SQLite index reuse after deletion) are
+/// accepted.
 pub fn same_numbering(
     conn: &Connection,
     pubkey: &str,
@@ -1321,7 +1326,9 @@ pub fn same_numbering(
             )
             .optional()?;
         if here.as_ref().is_some_and(|(h, _)| h == hash) {
-            matching |= !hash.is_empty();
+            // An empty hash where an empty hash is stored is a match only at the finished
+            // anchor; elsewhere empty hashes are listed but never a match.
+            matching |= !hash.is_empty() || highest == Some(*idx);
             continue;
         }
         // Forward only: the row cap evicts the oldest, so a missing index means nothing.

@@ -3057,3 +3057,113 @@ async fn an_honest_reused_failed_run_is_never_reported() {
         locked(&node.payments).push(new_pay(i));
     }
 }
+
+async fn rounds_noticed(
+    node: &Arc<MemoryNode>,
+    history: &HistoryDb,
+    state: &mut SyncState,
+    n: usize,
+) -> usize {
+    let pubkey = demo_node().info.pubkey;
+    let mut said = 0;
+    for _ in 0..n {
+        said += history::sync(node, Allowed::all(), history, &pubkey, state)
+            .await
+            .unwrap()
+            .unavailable
+            .len();
+    }
+    said
+}
+
+fn payment_row_status(db: &Arc<Mutex<Connection>>, idx: u64) -> Option<String> {
+    locked(db)
+        .query_row(
+            "SELECT status FROM ln_payments WHERE idx = ?1",
+            [idx],
+            |r| r.get(0),
+        )
+        .ok()
+}
+
+/// A rebuilt node with nothing at or below the settled anchor and entries above it is noticed,
+/// rather than held for good.
+#[tokio::test]
+async fn a_rebuilt_invoice_list_only_above_the_anchor_is_noticed() {
+    let (_path, db) = test_db("rebuilt_above_anchor");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = mixed_invoices(&[], &[2], 2);
+    let (_hub, history) = history_fixture(&db);
+    memory_round(&node, &history).await;
+    *locked(&node.invoices) = (3..=8).map(new_inv).collect();
+    let mut state = SyncState::default();
+    let said = rounds_noticed(&node, &history, &mut state, 130).await;
+    assert!(said > 0, "never noticed in 130 rounds");
+}
+
+/// Honest LND: every payment deleted and the numbering goes on; the next payment is first seen
+/// in flight and then succeeds — an empty payment page does not hold the reread.
+#[tokio::test]
+async fn a_honest_lnd_deleted_payments_keeps_an_in_flight_payment_updated() {
+    let (_path, db) = test_db("deleted_payments_in_flight");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.payments) = (1..=10)
+        .map(|i| payment(i, PaymentStatus::Succeeded))
+        .collect();
+    let (_hub, history) = history_fixture(&db);
+    memory_round(&node, &history).await;
+    let mut p = new_pay(11);
+    p.status = PaymentStatus::InFlight;
+    p.settled = None;
+    *locked(&node.payments) = vec![p];
+    let mut state = SyncState::default();
+    let mut said = rounds_noticed(&node, &history, &mut state, 2).await;
+    assert_eq!(payment_row_status(&db, 11).as_deref(), Some("in_flight"));
+    *locked(&node.payments) = vec![new_pay(11)];
+    said += rounds_noticed(&node, &history, &mut state, 130).await;
+    assert_eq!(said, 0);
+    assert_eq!(
+        payment_row_status(&db, 11).as_deref(),
+        Some("succeeded"),
+        "after 130 rounds"
+    );
+}
+
+/// Honest LND on SQLite whose only settled invoice is an AMP receipt (no hash): a canceled run
+/// is reused and the new invoices still appear.
+#[tokio::test]
+async fn an_honest_reused_canceled_run_above_an_amp_receipt_shows_invoices() {
+    let (_path, db) = test_db("reused_above_amp");
+    let node = Arc::new(MemoryNode::new());
+    let canceled: Vec<u64> = (2..=40).collect();
+    let mut first = mixed_invoices(&canceled, &[], 40);
+    first[0].hash = String::new();
+    let amp = first[0].clone();
+    *locked(&node.invoices) = first;
+    let (_hub, history) = history_fixture(&db);
+    memory_round(&node, &history).await;
+    let mut list = vec![amp];
+    list.extend((2..=30).map(new_inv));
+    *locked(&node.invoices) = list;
+    let mut state = SyncState::default();
+    let said = rounds_noticed(&node, &history, &mut state, 130).await;
+    let shown = (2..=40)
+        .filter(|i| invoice_status(&db, *i) == "settled")
+        .count();
+    assert_eq!(said, 0);
+    assert!(shown >= 25, "only {shown} of 29 shown");
+}
+
+/// Guard: a completely empty invoice list is held, never reported.
+#[tokio::test]
+async fn a_wholly_empty_invoice_list_stays_unreported() {
+    let (_path, db) = test_db("wholly_empty_invoices");
+    let node = Arc::new(MemoryNode::new());
+    *locked(&node.invoices) = mixed_invoices(&[], &[2], 2);
+    let (_hub, history) = history_fixture(&db);
+    memory_round(&node, &history).await;
+    locked(&node.invoices).clear();
+    let mut state = SyncState::default();
+    assert_eq!(rounds_noticed(&node, &history, &mut state, 130).await, 0);
+    assert_eq!(invoice_status(&db, 2), "open");
+}
