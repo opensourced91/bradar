@@ -478,4 +478,24 @@
       $("hide-toggle").click(); await settle();
       check($("lbl-edit-input").value === "Keep through hide",
             "showing amounts again brings back the typed label");
+
+      // A save that fails while amounts are hidden keeps its error and says it in a toast.
+      await drBootActivity();
+      const heldHidden = [];
+      routes.unshift(["/api/labels", () => new Promise(ok => heldHidden.push(ok))]);
+      $("lbl-edit-input").value = "Saved while hiding";
+      $("tx-list").dispatch("input", { target: $("lbl-edit-input") });
+      $("tx-list").click(targetFor(tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && a["data-label-act"] === "save")[0]));
+      await settle();
+      $("hide-toggle").click(); await settle();
+      check(BT.S.edit && !$("tx-list").innerHTML.includes('id="lbl-edit-input"'),
+            "the editor is hidden while the save is still in flight");
+      heldHidden[0]([500, "database is locked"]);
+      await settle(); await settle();
+      check(BT.S.edit?.error === "database is locked" && $("toast").textContent === "Label not saved: database is locked",
+            "a save that fails while amounts are hidden keeps the error and says it in a toast");
+      $("hide-toggle").click(); await settle();
+      check($("lbl-edit-input").value === "Saved while hiding" &&
+            $("tx-list").innerHTML.includes('<span class="error" id="lbl-edit-error" role="alert">database is locked</span>'),
+            "showing amounts again shows the typed label and the failed-save error line");
     }

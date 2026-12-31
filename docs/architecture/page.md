@@ -132,12 +132,13 @@ part:
   that editor only; a failure whose editor is gone or replaced says `Label not saved: …` in a
   toast, never in another editor opened meanwhile. `draw` captures the focused element
   and restores it afterwards with `focus({ preventScroll: true })` (`keepFocus`, `focusId`),
-  without scrolling: by id, or for a control without one by its tag, href and data attributes,
-  with words and place among equal controls in its nearest id container choosing between
-  several matches (a wallet card, recent row and the pending line carry stable ids, so a
-  changed balance, amount or count keeps the focus). The redraws caused by data go through
-  `draw` too (coin history, recent rows, the Coins search), and a waiting
-  focus / a focus after a save or an import gives way when the user moves the focus meanwhile.
+  without scrolling: by id, or for a control without one by its tag, href and data attributes —
+  its words and place among equal controls choose among matches, or when its words change and
+  the number of attribute matches is the same, its place among them (a wallet card, recent row
+  and the pending line carry stable ids, so a changed balance, amount or count keeps the focus).
+  The redraws caused by data go through `draw` too (coin history, recent rows, the Coins search),
+  and a waiting focus / a focus after a save or an import gives way when the user moves the
+  focus meanwhile.
   A control not drawn yet (its row reloads after a save) is awaited until a redraw brings it:
   `focusSoon` waits for it and gives up if the user moves the focus; Cancel, Escape and the
   other closing actions return the focus to the opener at once. A row that disappears while
@@ -145,13 +146,15 @@ part:
   (`<details>`) is drawn by `detailsHTML` with a stable id and a summary id: its open state is
   kept in `S.fold` like the long lists' folds, its key built from what the item is (a finding's
   kind and fields; an advice item's kind and stable subject — for a group its oldest coin,
-  never its letter; for *never mix* its KYC side; for advice sent at most once, its kind alone)
-  so an item added or removed above, a group whose letter moves or a coin joining the non-KYC
-  side does not open or close another, and a redraw restores the focus to its summary. The
-  folds inside an advice item and a group card use the same identities. A coin's open button
-  names its coin in its screen-reader text: its amount, unless amounts are hidden, and its
-  outpoint. Escape closes the rescan and remove-wallet questions and returns the focus to the
-  button that opened them.
+  never its letter; for a same-address item its address's oldest coin; for *never mix* its KYC
+  side; for advice sent at most once, its kind alone) so an item added or removed above, a
+  group whose letter moves or a coin joining the non-KYC side does not open or close another,
+  and a redraw restores the focus to its summary. Folds inside an advice item, a group card,
+  the summary's mixed-group lines and a coin's sources name what they hold: a link list by its
+  two coins, a source's groups or path by the source name, and a mixed group's source list by
+  its oldest coin. A coin's open button names its coin in its screen-reader text: its amount,
+  unless amounts are hidden, and its outpoint. Escape closes the rescan and remove-wallet
+  questions and returns the focus to the button that opened them.
 
 The page never decides what a wallet *is*: type labels, the multisig flag and the first receive
 address come from the server (`config::wallet_kind`, `Wallet::first_address`).

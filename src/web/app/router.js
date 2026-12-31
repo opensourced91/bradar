@@ -135,10 +135,10 @@
   }
   // Focus across a redraw (D58): give it back to the element with the same id, with the caret
   // where it was, without scrolling. A focused control without an id is matched by what it is
-  // (tag, href, data attributes), with its words and its place among equal controls in its
-  // nearest id container choosing between several matches when the words changed. A control
-  // that isn't drawn yet (its row reloads after a save) is awaited until a redraw brings it,
-  // unless the user moves the focus meanwhile.
+  // (tag, href, data attributes): its words and its place among equal controls choose among
+  // matches, or when its words change and the number of attribute matches is the same, its
+  // place among all of them. A control that isn't drawn yet (its row reloads after a save) is
+  // awaited until a redraw brings it, unless the user moves the focus meanwhile.
   let awaited = null;
   function focusId(id) {
     const el = document.getElementById(id);
@@ -188,22 +188,26 @@
       const anc = el.closest("[id]");
       if (anc && anc !== el && anc.id) { rootId = anc.id; root = anc; }
     }
-    let index = 0;
+    let index = 0, allIndex = -1, allCount = 0;
     if (root && typeof root.querySelectorAll === "function") {
-      const nodes = Array.from(root.querySelectorAll(selector))
-        .filter(n => String(n.textContent || "").trim().slice(0, 200) === text);
+      const all = Array.from(root.querySelectorAll(selector));
+      allCount = all.length;
+      const atAll = all.indexOf(el);
+      if (atAll >= 0) allIndex = atAll;
+      const nodes = all.filter(n => String(n.textContent || "").trim().slice(0, 200) === text);
       const at = nodes.indexOf(el);
       if (at >= 0) index = at;
     }
-    return { selector, rootId, index, text };
+    return { selector, rootId, index, allIndex, allCount, text };
   }
   function restoreDescriptor(t) {
     const root = t.rootId ? document.getElementById(t.rootId) : document.body;
     if (!root || typeof root.querySelectorAll !== "function") return false;
     let nodes;
     try { nodes = Array.from(root.querySelectorAll(t.selector)); } catch (_) { return false; }
-    const el = nodes.filter(n => String(n.textContent || "").trim().slice(0, 200) === t.text)[t.index]
-      || (t.selector.includes("[") && nodes.length === 1 ? nodes[0] : null);
+    const same = nodes.filter(n => String(n.textContent || "").trim().slice(0, 200) === t.text);
+    let el = same[t.index] || null;
+    if (!el && t.selector.includes("[") && t.allIndex >= 0 && nodes.length === t.allCount) el = nodes[t.allIndex] || null;
     if (!el) return false;
     if (el !== document.activeElement) el.focus({ preventScroll: true });
     return document.activeElement === el;

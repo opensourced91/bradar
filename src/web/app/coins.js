@@ -106,13 +106,14 @@
     const loaded = R?.ref === ref && R.data;
     const items = [];
     if (loaded && Array.isArray(R.data.sources)) {
-      R.data.sources.forEach((e, i) => {
+      R.data.sources.forEach(e => {
         const how = hasOwn(KNOWS_DIRECT, e?.how) ? e.how : "";
         if (!how) return;
         const source = `<b>${esc(sourceText(typeof e.source === "string" ? e.source : null))}</b>`;
+        const lid = `csrc-${ref.replace(":", "-")}-${idSafe(typeof e?.source === "string" ? `N${e.source}` : "none")}`;
         const reason = e.nearest === ref
           ? KNOWS_DIRECT[how]
-          : `${linkStepsHTML(e.links, `csrc-${ref.replace(":", "-")}-${i}`, S.privacy.links.has(`csrc-${ref.replace(":", "-")}-${i}`))} with ${KNOWS_NEAREST[how]}`;
+          : `${linkStepsHTML(e.links, lid, S.privacy.links.has(lid))} with ${KNOWS_NEAREST[how]}`;
         items.push(`<li>${source} — ${reason}</li>`);
       });
     }

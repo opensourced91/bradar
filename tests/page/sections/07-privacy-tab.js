@@ -101,7 +101,8 @@
     const longLine = unesc(cardOf("B").split('<span class="clink-k">linked:</span>')[1].split("<button")[0].replace(/<[^>]*>/g, "")).trim();
     eq(longLine, "spent into one coin (1111…1111), then coinjoin change through 4 coinjoins, then spent together with its change (6666…6666)",
        "a long way, made short: runs of one kind, steps in one tx merged, a step twice dropped");
-    const clkId = `clk-C${pvRep.groups[1].coins[0].replace(/[^A-Za-z0-9_-]/g, c => `.${c.codePointAt(0).toString(16)}.`)}-0`;
+    const idSafeT = s => String(s).replace(/[^A-Za-z0-9_-]/g, c => `.${c.codePointAt(0).toString(16)}.`);
+    const clkId = `clk-${idSafeT(`${pvRep.groups[1].coins[0]}|${pvRep.groups[1].coins[1]}`)}`;
     const moreBtn = () => tagsIn($("privacy-body").innerHTML, (n, a) => n === "button" && a["data-clk"] === clkId)[0];
     const fullList = () => ($("privacy-body").innerHTML.split(`<ol class="clink-all" id="${clkId}"`)[1] || "").split("</ol>")[0];
     check(moreBtn().attrs["aria-expanded"] === "false" && moreBtn().attrs["aria-controls"] === clkId &&
@@ -212,6 +213,61 @@
       BT.S.fold.delete(nmWhy);
       BT.S.privacy.groups = gSaved;
       BT.S.privacy.advice = aSaved;
+      // Two same-address items in one group keep their own Why? when the first goes away.
+      {
+        const gSa = JSON.parse(JSON.stringify(gOrig));
+        gSa[0] = { ...gSa[0], coins: [...gOrig[0].coins, ...gOrig[1].coins] };
+        BT.S.privacy.groups = gSa;
+        const saX = { kind: "same_address", group: 0, coins: gOrig[0].coins, level: "note" };
+        const saY = { kind: "same_address", group: 0, coins: gOrig[1].coins, level: "note" };
+        BT.S.privacy.advice = [saX, saY];
+        const saHtml = BT.privacyTabHTML();
+        const xItem = itemOfAdv(saHtml, `data-coin-go="${saX.coins[0]}"`);
+        const yItem = itemOfAdv(saHtml, `data-coin-go="${saY.coins[0]}"`);
+        const xWhy = /<details class="pv-why" id="(detail-[^"]+)"/.exec(xItem)[1];
+        const yWhy = /<details class="pv-why" id="(detail-[^"]+)"/.exec(yItem)[1];
+        BT.S.fold.add(xWhy);
+        BT.S.privacy.advice = [saY];
+        const saAfter = BT.privacyTabHTML();
+        const yAfter = itemOfAdv(saAfter, `data-coin-go="${saY.coins[0]}"`);
+        check(xWhy !== yWhy && yAfter.includes(`id="${yWhy}"`) && !/\bopen\b/.test(detInfo(saAfter, yWhy) || ""),
+              "two same-address items in one group keep their own Why? when the first goes away");
+        BT.S.fold.delete(xWhy);
+        BT.S.privacy.groups = gSaved;
+        BT.S.privacy.advice = aSaved;
+      }
+      // A link list is named by its two coins, not its place in the group.
+      {
+        const c0 = gOrig[1].coins[0], c1 = gOrig[1].coins[1], cNew = gOrig[0].coins[0];
+        const longSteps = gOrig[1].links[0];
+        BT.S.privacy.groups = [{ ...gOrig[1], letter: "B", coins: [c0, c1], links: [longSteps] }];
+        BT.S.privacy.advice = [];
+        const clkBefore = /data-clk="([^"]+)"/.exec(BT.privacyTabHTML())[1];
+        BT.S.privacy.links.add(clkBefore);
+        BT.S.privacy.groups = [{ ...gOrig[1], letter: "B", coins: [c0, cNew, c1], links: [longSteps, longSteps] }];
+        const cardClk = (BT.privacyTabHTML().split('<h3 id="gc-B"')[1] || "").split("</section>")[0];
+        const clkAfter = /data-clk="([^"]+)"/.exec(cardClk)[1];
+        check(clkBefore !== clkAfter && !BT.S.privacy.links.has(clkAfter) && !/aria-expanded="true"/.test(cardClk),
+              "a coin joining a group between two coins does not open another link's transaction list");
+        BT.S.privacy.links.delete(clkBefore);
+        BT.S.privacy.groups = gSaved;
+        BT.S.privacy.advice = aSaved;
+      }
+      // A source's group list is named by the source, not its place in the advice item.
+      {
+        const srcGs = ["A", "B", "C", "D", "E"].map(letter => ({ letter, coins: [] }));
+        const bankAdvice = { kind: "keep_sources_apart", by_source: [{ source: "bank", groups: [0, 1, 2, 3, 4] }], level: "caution" };
+        const bankFold = /data-fold="([^"]+)"/.exec(BT.adviceItemHTML(bankAdvice, srcGs, new Map(), 1))[1];
+        BT.S.fold.add(bankFold);
+        const bothItem = BT.adviceItemHTML({ ...bankAdvice, by_source: [{ source: "agora", groups: [0, 1, 2, 3, 4] }, { source: "bank", groups: [0, 1, 2, 3, 4] }] },
+          srcGs, new Map(), 1);
+        const bankRow = bothItem.split("<li>").find(x => x.includes("<b>bank</b>")) || "";
+        const agoraRow = bothItem.split("<li>").find(x => x.includes("<b>agora</b>")) || "";
+        check(bankRow.includes(`data-fold="${bankFold}"`) && bankRow.includes('aria-expanded="true"') &&
+              agoraRow.includes('aria-expanded="false"'),
+              "inserting a source above keeps the same source's group list open and the new one closed");
+        BT.S.fold.delete(bankFold);
+      }
       // The same identity rule applies to a finding's Why?.
       const fBase = fx("detail_sent");
       const fA = { kind: "merged_coins", count: 2, level: "caution", inputs: [0, 1], outputs: [] };

@@ -156,12 +156,12 @@
     const said = new Set(advice.flatMap(a => mixedIn(a)));
     const mixes = groups.map((g, i) => ({ g, i }))
       .filter(({ g, i }) => g.coins.length && g.kyc === true && g.non_kyc === true && !said.has(i))
-      .map(({ g, i }) => {
+      .map(({ g }) => {
         const x = all.get(g.coins[0]);
         const who = g.letter ? `Group ${esc(g.letter)}` : `The coin at <code>${esc(shortAddr(x?.u.address || ""))}</code>`;
         const names = groupSourceNames(g, all);
         const named = names.length > 0;
-        return `<p class="alert-line">${badgeHTML("exposed")}<span><b>${mixSentence(g, who, names, `sum-mix-${i}`)}</b> An observer who knows ${named ? "those coins are yours" : "a KYC coin is yours"} can tie the others to you as well.</span></p>`;
+        return `<p class="alert-line">${badgeHTML("exposed")}<span><b>${mixSentence(g, who, names, `sum-mix-${groupKey(g)}`)}</b> An observer who knows ${named ? "those coins are yours" : "a KYC coin is yours"} can tie the others to you as well.</span></p>`;
       }).join("");
     return `<section class="card pv-summary" aria-labelledby="h-pv-sum">
       <h2 id="h-pv-sum">Summary</h2>
@@ -309,7 +309,7 @@
     xs.forEach((x, i) => {
       items.push(coinRowHTML(x, maxV)); keep.push(shown.has(x)); at.push(x);
       if (i < xs.length - 1) {
-        const lid = `clk-${gk}-${i}`;
+        const lid = `clk-${idSafe(`${x.ref}|${xs[i + 1].ref}`)}`;
         items.push(`<li class="clink"><span class="clink-line" aria-hidden="true"></span><div class="clink-text"><span class="clink-k">linked:</span> ${linkStepsHTML(g.links?.[i], lid, S.privacy.links.has(lid))}</div></li>`);
         keep.push(shown.has(x) && shown.has(xs[i + 1])); at.push(null);
       }
@@ -367,12 +367,12 @@
   // The Exposed sentences of the mixed groups among `ids` (pure), as the advice starts them.
   // Each group names only its own linked sources (`groupSourceNames`), not the item's union.
   function mixLines(ids, groups, all, id = "mix") {
-    return ids.map(i => groups[i]).filter(g => g && g.kyc === true && g.non_kyc === true).map((g, k) => {
+    return ids.map(i => groups[i]).filter(g => g && g.kyc === true && g.non_kyc === true).map(g => {
       const x = all?.get(g.coins[0]);
       const who = g.letter ? `Group ${esc(g.letter)}` : `The coin at <code>${esc(shortAddr(x?.u.address || ""))}</code>`;
       const names = groupSourceNames(g, all);
       const named = names.length > 0;
-      return `<b>${mixSentence(g, who, names, `${id}-${k}`)}</b> An observer who knows ${named ? "those coins are yours" : "a KYC coin is yours"} can tie the others to you as well. `;
+      return `<b>${mixSentence(g, who, names, `${id}-${groupKey(g)}`)}</b> An observer who knows ${named ? "those coins are yours" : "a KYC coin is yours"} can tie the others to you as well. `;
     }).join("");
   }
   // The groups a piece of advice is about (pure): named in it, or holding a coin it lists —
@@ -427,13 +427,13 @@
       detail: (a, gs, all, n, id) => {
         const rows = (Array.isArray(a.by_source) ? a.by_source : [])
           .filter(s => s && typeof s.source === "string")
-          .map((s, i) => {
+          .map(s => {
             const ids = asIdx(s.groups);
             const items = ids.map(j => gs[j]).filter(g => g && g.letter).map(g =>
               `<button type="button" class="gref" data-gref="${esc(g.letter)}">group ${esc(g.letter)}</button>`);
             const loose = ids.map(j => gs[j]).filter(g => g && !g.letter).length;
             if (loose) items.push(`${fmtNum(loose)} unlinked ${plural2(loose, "coin", "coins")}`);
-            const list = inlineListHTML(items, 3, "groups", `${id}-src-${i}-groups`);
+            const list = inlineListHTML(items, 3, "groups", `${id}-src-${idSafe(s.source)}-groups`);
             return `<li><b>${esc(s.source)}</b> is linked to ${list || "no coins"}.</li>`;
           });
         if (!rows.length) return "";
@@ -622,8 +622,6 @@
     return go ? `<button type="button" class="chip" data-coin-go="${esc(x.ref)}">${inner}<span class="sr"> — show this coin</span></button>`
       : `<span class="chip">${inner}</span>`;
   }
-  // One item of What you can do (pure): its number `n` (the evidence cards point back to it),
-  // its level chip, title, one sentence, the coins or the fingerprint it concerns, Why?.
   // A group named by its oldest coin (its first coin), never by the letter: letters are given
   // again on every report, the coins stay.
   const groupKey = g => {
@@ -635,9 +633,10 @@
     return g ? groupKey(g) : `g${Number.isInteger(i) ? i : "?"}`;
   };
   // What a piece of advice is, independent of its place in the list: its kind and a stable
-  // subject. Groups go by their oldest coin, never their letter; never mix goes by its KYC side
-  // only; advice sent at most once goes by its kind alone. So a new item above, a group whose
-  // letter moves or a coin joining the non-KYC side keeps its open Why? and its folds.
+  // subject. Groups go by their oldest coin, never their letter; same-address advice by its
+  // address's oldest coin; never mix goes by its KYC side only; advice sent at most once goes
+  // by its kind alone. So a new item above, a group whose letter moves or a coin joining the
+  // non-KYC side keeps its open Why? and its folds.
   function adviceIdentity(a, groups) {
     switch (a?.kind) {
       case "never_mix": {
@@ -646,11 +645,16 @@
         return idSafe(`never_mix:${named.length ? named.map(groupKey).sort().join(",") : "loose"}`);
       }
       case "keep_apart": return idSafe(`keep_apart:${groupIdentity(groups, a.group)}`);
-      case "same_address": return idSafe(`same_address:${groupIdentity(groups, a.group)}`);
+      case "same_address": {
+        const first = Array.isArray(a.coins) ? a.coins[0] : null;
+        return idSafe(`same_address:${first ? first : groupIdentity(groups, a.group)}`);
+      }
       case "change_position": return idSafe(`change_position:${a.wallet ?? ""}|${a.position ?? ""}`);
       default: return idSafe(String(a?.kind || "advice"));
     }
   }
+  // One item of What you can do (pure): its number `n` (the evidence cards point back to it),
+  // its level chip, title, one sentence, the coins or the fingerprint it concerns, Why?.
   function adviceItemHTML(a, groups, all, n = 0, key = "") {
     if (!a || !hasOwn(ADVICE, a.kind) || !hasOwn(LEVEL_NAMES, a.level)) return "";
     const k = ADVICE[a.kind];

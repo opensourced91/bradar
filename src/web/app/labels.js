@@ -9,8 +9,9 @@
           if (msg) toast(`Label not saved: ${msg}`);
           return;
         }
-        showError(errorId, msg);
         S.edit.error = msg || "";
+        if ($(errorId) && !S.hide) showError(errorId, msg);
+        else if (msg) toast(`Label not saved: ${msg}`);
         return;
       }
       showError(errorId, msg);

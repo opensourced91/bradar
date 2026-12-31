@@ -632,6 +632,18 @@
       check(longHTML.includes(">Show 2 more sources</button>") && longHTML.includes(">Show all 5 transactions</button>") &&
             (longHTML.match(/<li id="csrc-[^"]*-\d" hidden>/g) || []).length === 2,
             "a long source list folds with Show 2 more sources; a long path reuses linkStepsHTML's Show all 5 transactions");
+      // A source's transaction list is named by the source, not its place in the list.
+      const alphaLi = longHTML.split("<li>").find(x => x.includes("<b>alpha</b>")) || "";
+      const alphaClk = /data-clk="([^"]+)"/.exec(alphaLi)[1];
+      BT.S.privacy.links.add(alphaClk);
+      const shiftedReasons = JSON.parse(JSON.stringify(BT.S.coins.reasons));
+      shiftedReasons.data.sources.unshift({ source: "aardvark", nearest: farRef, how: "paid_you", links: [] });
+      BT.S.coins.reasons = shiftedReasons;
+      const shiftedHTML = BT.coinSourcesHTML({ txid: "ab".repeat(32), vout: 0 }, { sources: [0, 1, 2, 3, 4] });
+      const alphaLi2 = shiftedHTML.split("<li>").find(x => x.includes("<b>alpha</b>")) || "";
+      check(alphaLi2.includes(`data-clk="${alphaClk}"`) && alphaLi2.includes('aria-expanded="true"'),
+            "a source inserted above keeps the same source's transaction list open");
+      BT.S.privacy.links.delete(alphaClk);
       BT.S.privacy.sources = savedSources;
       BT.S.coins.reasons = savedReasons;
       // The filter keeps its choice on a live update, and goes back to All when its source disappears.

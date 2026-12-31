@@ -652,6 +652,8 @@
     }
   });
   async function showTxFocus(txid) {
+    if (S.tx.focus?.txid !== txid && S.edit?.scope === "focus" &&
+        !(S.edit.kind === "tx" && S.edit.ref === txid)) S.edit = null;
     S.tx.focus = { txid, detail: null, error: null };
     renderFocus();
     await loadFocus();
@@ -661,6 +663,7 @@
     }
   }
   function closeTxFocus() {
+    if (S.edit?.scope === "focus") S.edit = null;
     S.tx.focus = null;
     renderFocus();
     if (window.history?.replaceState) window.history.replaceState(null, "", activityHref(S.tx.source));
