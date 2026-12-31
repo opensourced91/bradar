@@ -7,7 +7,11 @@
 **All the gates at once:** `tools/gates.sh` runs `cargo fmt --check`, `cargo clippy
 --all-targets -- -D warnings`, `cargo test`, the page harness, the test count
 (`cargo test -- --list`) and `cargo doc --no-deps` with no warnings, in that order, and prints one line per gate (passed / failed and its
-count); a failing gate prints its output, and the script exits non-zero. `--shots` also runs
+count); a failing gate prints its output, and the script exits non-zero. The test gate builds the
+test programs first (`cargo test --no-run`, a compile error shows its text) and runs them under a
+15-minute limit (`GATES_TEST_LIMIT` overrides it in seconds); a hang stops the test program and
+its children and names the tests still running first, then the usual bounded output (D65's
+2026-12-31 amendment). `--shots` also runs
 `tools/screenshots.sh`. It uses the caller's `$CARGO_TARGET_DIR` and `$TMPDIR` (else the repo's
 `tmp/test-tmp`) and binds no port.
 

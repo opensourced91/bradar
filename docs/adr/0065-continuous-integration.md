@@ -72,3 +72,18 @@ job's steps, cache key and timeout are unchanged.
 **2026-12-20.** A second workflow, `.github/workflows/release.yml`, builds the release archives on
 the four standard hosted runner labels, including `macos-26`: Apple-chip runners were acquired on
 2026-12-20 (D68). `ci.yml` and its jobs are unchanged.
+
+**2026-12-31 — the tests run under a time limit.** Gate 3 of `tools/gates.sh` builds the test
+programs first with `cargo test --no-run` (a compile error shows its text, untimed), then runs
+`cargo test` under a 900-second (15-minute) limit that covers only the test run, not the build.
+On 30 December three `gates` macOS jobs printed nothing after clippy and were cancelled at the
+job's 60-minute limit with the unit-test program still running; gate 3 sent its output to a file
+shown only at the end, so the hanging test was never named. At the limit the script stops the test
+programs and all their children, prints the tests still running first (from Rust's "has been
+running for over 60 seconds" lines), then the usual bounded output, and fails the test gate; the
+later gates still run. An interrupted gates run stops them too. The limit comes from measured
+runs, recorded in the script's header: gate 3 took 2 m 26 s to 9 m 21 s on CI; the six failed
+runs that logged a build time show a 2 m 27 s to 4 m 51 s build and a 1 m 23 s to 2 m 41 s test
+run; and a heavily loaded local Mac ran the tests in 43 s. 15 minutes is over 5× the slowest
+measured test run and leaves room under the job limit for the remaining gates. `GATES_TEST_LIMIT`
+overrides the limit in seconds for trying the limit.
