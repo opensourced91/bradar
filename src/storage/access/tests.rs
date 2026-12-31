@@ -538,6 +538,21 @@ fn a_too_heavy_vault_is_a_conflict_not_a_wrong_passphrase() {
     }
 }
 
+// Both messages about an unusable vault say that the history rebuilds from the node, but labels
+// come back only from a labels export or the old files they tell the user to keep.
+#[test]
+fn refused_vault_messages_say_where_labels_come_back_from() {
+    for msg in [OLD_VAULT_MSG, HEAVY_VAULT_MSG] {
+        assert!(
+            msg.contains(
+                "the history is rebuilt from your node, but your labels come back only from a \
+                 labels export or the old vault.age and history.db files you kept"
+            ),
+            "{msg}"
+        );
+    }
+}
+
 fn mark(ids: &[&str]) -> std::collections::BTreeSet<String> {
     ids.iter().map(|s| s.to_string()).collect()
 }

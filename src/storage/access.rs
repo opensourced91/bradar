@@ -46,14 +46,16 @@ pub const MIN_PASSPHRASE_CHARS: usize = 12;
 pub const OLD_VAULT_MSG: &str = "This vault.age is in an old format that this app no longer \
      opens. Nothing was changed. To continue: move vault.age and history.db out of the data \
      folder (keep them as a backup), reload this page and set up again with your descriptors — \
-     the history is rebuilt from your node.";
+     the history is rebuilt from your node, but your labels come back only from a labels export \
+     or the old vault.age and history.db files you kept.";
 
 /// Shown when the vault asks for more scrypt work than this app allows ([`TooMuchWork`]).
 pub const HEAVY_VAULT_MSG: &str = "This vault needs more work to open than this app allows \
      (its encryption was made with a higher scrypt cost than any version of this app writes). \
      Nothing was changed, and the passphrase was not checked. To continue: move vault.age and \
      history.db out of the data folder (keep them as a backup), reload this page and set up \
-     again with your descriptors — the history is rebuilt from your node.";
+     again with your descriptors — the history is rebuilt from your node, but your labels come \
+     back only from a labels export or the old vault.age and history.db files you kept.";
 
 /// Shown when Setup finds a `history.db` but no vault. Nothing was changed.
 pub const ORPHAN_DB_MSG: &str = "The data folder already holds a history.db, but no vault.age \

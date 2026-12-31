@@ -466,3 +466,7 @@
       .map(id => $(id).textContent).join("\n");
     check(!/epic|roadmap|coming soon|arrive with|\bphase\b|\bD\d+\b/i.test(rendered), "no roadmap words or decision numbers rendered");
 
+    const setupPage = readFile(`${root}/src/web/setup.html`).replace(/\s+/g, " ");
+    check(setupPage.includes("if you forget it, you re-enter your descriptors") &&
+          setupPage.includes("Your labels come back only from a labels export or the old vault.age and history.db files you kept."),
+          "the Setup page says labels come back only from a labels export or the old files");
