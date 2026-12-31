@@ -247,6 +247,12 @@
     routes.unshift(["/config", [200, ""]]);
     await saveWith("c-save", "c", "pw");
     check(!("lightning" in JSON.parse(fetchLog.find(f => f.url === "/config").body)), "Save connection sends no lightning field");
+    // Restart before Settings has been opened: the Lightning view read at open says a node is there.
+    BT = boot({ hash: "#overview", ln: { ...LN_NONE, state: "connected" } });
+    await settle();
+    BT.onState({ ...liveState, phase: "failed", error: "internal error: x" });
+    check(BT.S.cfg.server === null && !$("pill-restart").hidden && $("pill-restart").title.includes(LIGHTNING_LOSS),
+      "Restart, Settings never opened: its title names the stored Lightning history");
     // Same onion, the other node software: another node, so the old rows go.
     for (const [from, to, port] of [["lnd", "cln", 8080], ["cln", "lnd", 3010]]) {
       BT = boot({ hash: "#overview" });
