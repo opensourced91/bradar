@@ -193,7 +193,7 @@
     check(ab.includes("To yourself") && ab.includes("Move to the savings channel") && ab.includes("+ fee 12 sats") &&
           !/class="tx-amt self"><span class="ln-amt"><span class="amt">[+−]/.test(ab), "to yourself: one row, the memo, no sign");
     check(ab.includes('<span class="tag pend">In flight</span>') && !ab.includes("fee 0 sats"), "in flight: an amber tag, no fee yet");
-    check(ab.includes("Keysend · "), "a keysend receipt without sender text reads Keysend");
+    check(/class="tx-sub">Keysend · [A-Z][a-z]{2} \d/.test(ab), "a keysend receipt without sender text reads Keysend, then the time");
     check(ab.includes("1 failed Lightning payment · ") && ab.includes("data-ln-failed") && !ab.includes("Failed payment"), "failed: counted, hidden");
     check(!/class="[^"]*\bbad\b/.test(ab), "no error red in the list");
     // An unknown amount is blank, never 0; a real zero still shows 0.
