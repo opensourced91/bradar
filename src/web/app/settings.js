@@ -10,7 +10,10 @@
     if (name === "node" || name === "wallets") renderLightningSettings();
   }
 
-  async function loadConfig() {
+  // `saved`: the section just saved — only its form takes the stored values, so unsaved typing
+  // in the others stays; without it (the first load, or a 409 reload) every form does.
+  async function loadConfig(saved = null) {
+    const fill = (...sections) => saved === null || sections.includes(saved);
     S.stale.cfg = false;
     try {
       const r = await api("/api/config");
@@ -18,19 +21,21 @@
       if (!r.ok) throw new Error((await r.text()) || `error ${r.status}`);
       const c = await r.json();
       S.cfg.server = c;
-      S.cfg.draft = (c.wallets || []).map(w => ({
+      if (fill("wallets", "lnacc")) S.cfg.draft = (c.wallets || []).map(w => ({
         id: w.id ?? "", name: w.name, descriptor: w.descriptor, origin: walletOrigin(w.origin),
         origin_source: walletOrigin(w.origin) === "kyc" && typeof w.origin_source === "string" ? w.origin_source : "",
         kind: w.kind, source: w.source ?? null, chain: w.chain ?? null,
         multisig: !!w.multisig, first_address: w.first_address, orig: { name: w.name, descriptor: w.descriptor }, editing: false,
       }));
-      fillConnectionForm(c);
-      $("s-autolock").value = c.auto_lock_minutes ?? 15;
-      $("p-dust").value = c.dust_threshold_sats ?? 1000;
-      $("p-next").checked = c.check_next_spends !== false;
-      fillLightningForm(c);
+      if (fill("connection")) fillConnectionForm(c);
+      if (fill("security")) $("s-autolock").value = c.auto_lock_minutes ?? 15;
+      if (fill("privacy")) {
+        $("p-dust").value = c.dust_threshold_sats ?? 1000;
+        $("p-next").checked = c.check_next_spends !== false;
+      }
+      if (fill("lightning")) fillLightningForm(c);
       showError("cfg-load-error", "");
-      renderWalletRows();
+      if (fill("wallets", "lnacc")) renderWalletRows();
       renderLightningSettings();
     } catch (e) {
       S.stale.cfg = true;
@@ -535,7 +540,7 @@
     if (section === "lnacc") { S.ln.acc = { loading: false, data: null, error: "", ticked: new Set() }; renderAccounts(); }
     S.recv = { wallet: S.recv.wallet, data: null, error: "", gen: S.recv.gen + 1, editing: false,
                checked: false, paid: false, pendingCheck: false, stale: true, req: null, recheckAfter: false };
-    await loadConfig();
+    await loadConfig(section);
     await loadPortfolio();
     return "";
   }

@@ -37,7 +37,8 @@ inline before anything happens.
 <details>
 <summary><b>How saving works</b></summary>
 
-- A save sends only that section's changes; unsaved typing elsewhere is never saved by accident.
+- A save sends only that section's changes; unsaved typing elsewhere is never saved by accident
+  and stays in its form. Only the saved section's fields take the stored values again.
 - The app first checks the passphrase really opens the current vault (so a typo can't
   re-encrypt it under a passphrase you don't know). A wrong one shows **Wrong passphrase.**
   after the same pause as unlocking. *This request was blocked: reload the page from

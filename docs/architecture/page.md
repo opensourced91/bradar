@@ -68,7 +68,9 @@ address, never for a paid address or one waiting on an answer that may replace i
 
 Five sections behind the gear: Wallets · Node · Privacy · Security · Data. Each saves on its
 own to the unchanged `POST /config`, with the server's current config and only that section's
-fields changed (`sectionPayload`), so a save never touches another section. `saveSection`
+fields changed (`sectionPayload`), so a save never touches another section. After a successful
+save `loadConfig(section)` takes the stored values into that section's form only: typing in the
+other sections and a changed wallet draft stay. `saveSection`
 captures the settings together with the values before any await, and `sectionPayload` sends
 that snapshot's `revision`: a reload while the confirm is open cannot pair old values with a
 new revision. When a save answers **409**, the page closes the passphrase box so its stale

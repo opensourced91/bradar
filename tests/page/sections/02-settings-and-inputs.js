@@ -193,6 +193,8 @@
     routes.unshift(["/api/config", [200, newerCfg]]);
     fetchLog.length = 0;
     $("s-autolock").value = "30";
+    $("c-gap").value = "55";
+    $("p-dust").value = "4321";
     await saveWith("s-save", "s", "pw");
     const stalePosts = fetchLog.filter(c => c.url === "/config");
     const stalePostAt = fetchLog.findIndex(c => c.url === "/config");
@@ -208,6 +210,8 @@
           "on 409 the confirm closes and the message says what happened and that typing may be lost");
     eq([$("s-autolock").value, BT.S.cfg.server.revision, JSON.parse(stalePosts[0].body).revision],
        [45, 7, 0], "the page shows the current settings; the refused save carried the old revision");
+    eq([String($("c-gap").value), String($("p-dust").value)], ["20", "1000"],
+       "on 409 the full reload still refills every section, not only the saved one");
     routes.unshift(["/config", [200, ""]]);
     routes.unshift(["/api/config", [200, newerCfg]]);
     fetchLog.length = 0;
@@ -496,3 +500,55 @@
     const setupPage = readFile(`${root}/src/web/setup.html`).replace(/\s+/g, " ");
     check(setupPage.includes("if you forget it, you re-enter your descriptors, and your labels come back only from a labels export or older copies of vault.age and history.db, if you still know the passphrase that opens them."),
           "the Setup page says labels come back only from a labels export or older copies of the old files, which need a passphrase you still know");
+
+    // ---- saving one section leaves the typing in the other sections alone ----
+    {
+      const wHtml = () => $("w-list").innerHTML;
+      const wBtn = (act, i) => targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === act && a["data-i"] === String(i))[0]);
+      const typedIn = async () => {
+        $("c-tor").value = "127.0.0.1:9150";
+        $("c-onion").value = "x".repeat(56) + ".onion";
+        $("c-port").value = "50002";
+        $("c-gap").value = "55";
+        $("s-autolock").value = "30";
+        $("p-dust").value = "4321";
+        $("p-next").checked = false;
+        $("ln-onion").value = "y".repeat(56) + ".onion";
+        $("ln-port").value = "8080";
+        $("ln-mac-hex").value = "00";
+        $("w-list").click(wBtn("w-edit", 1)); await settle();
+        $("w-name-1").value = "Typed name";
+        $("w-list").click(wBtn("w-done", 1)); await settle();
+      };
+      const TYPED = { "c-gap": "55", "s-autolock": "30", "p-dust": "4321", "ln-onion": "y".repeat(56) + ".onion", "ln-port": "8080" };
+      const SAVE_ONE = [
+        { section: "connection", k: "c", save: "c-save", own: ["c-gap"], settled: () => String($("c-gap").value) === "20" },
+        { section: "security", k: "s", save: "s-save", own: ["s-autolock"], settled: () => String($("s-autolock").value) === "15" },
+        { section: "privacy", k: "p", save: "p-save", own: ["p-dust"], settled: () => String($("p-dust").value) === "1000" && $("p-next").checked === true },
+        { section: "lightning", k: "ln", save: "ln-save", own: ["ln-onion", "ln-port"],
+          settled: () => $("ln-onion").value === "" && $("ln-port").value === "" },
+        { section: "wallets", k: "w", save: "w-save", own: ["w-name-1"],
+          settled: () => !wHtml().includes("Typed name") },
+      ];
+      for (const c of SAVE_ONE) {
+        BT = boot({ hash: "#settings" }); await settle();
+        BT.showSection(c.section === "connection" || c.section === "lightning" ? "node" : c.section); await settle();
+        await typedIn();
+        routes.unshift(["/config", [200, ""]]);
+        await saveWith(c.save, c.k, "pw");
+        const fieldsOk = Object.entries(TYPED).every(([id, v]) => c.own.includes(id) || $(id).value === v);
+        const nextOk = c.section === "privacy" ? $("p-next").checked === true : $("p-next").checked === false;
+        const walletOk = c.section === "wallets" ? !wHtml().includes("Typed name") : wHtml().includes("Typed name");
+        check(fieldsOk && nextOk && walletOk, `saving ${c.section} leaves typing in every other section and the changed wallet alone`);
+        check(c.settled(), `saving ${c.section} refills its own fields from the stored settings`);
+      }
+      // Typing in an open wallet editor survives a save in another section too.
+      BT = boot({ hash: "#settings" }); await settle();
+      $("w-list").click(wBtn("w-edit", 1)); await settle();
+      $("w-name-1").value = "Still typing";
+      $("c-gap").value = "55";
+      routes.unshift(["/config", [200, ""]]);
+      await saveWith("s-save", "s", "pw");
+      check($("w-name-1").value === "Still typing" && wHtml().includes('id="w-name-1"') && $("c-gap").value === "55",
+            "saving another section keeps the open wallet editor and its typing");
+    }
