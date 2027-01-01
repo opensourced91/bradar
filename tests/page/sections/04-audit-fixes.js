@@ -464,10 +464,11 @@
             "Lock in the old tab leaves the newer tab's key in place");
     }
 
-    // ---- 21. small windows: the top bar scrolls away and text-field borders show ----
+    // ---- 21. small windows: bar scrolls away, field borders show, footer names the node ----
     {
       const CSS = readFile(`${root}/src/web/app.css`);
       const AUTH = readFile(`${root}/src/web/auth.css`);
+      const INDEX = readFile(`${root}/src/web/index.html`);
       const bare = text => text.replace(/\/\*[\s\S]*?\*\//g, "");
       // The rules of a stylesheet (or of a block), top-level @media blocks skipped.
       const rules = text => {
@@ -559,4 +560,9 @@
             /border:\s*1px solid var\(--line\)/.test(declsOf(appRules, "select")) &&
             /outline:\s*2px solid var\(--btc\)/.test(declsOf(appRules, ":focus-visible")),
             "buttons, selects and the orange focus ring stay as they are");
+
+      const footer = ((INDEX.match(/<footer[^>]*>([\s\S]*?)<\/footer>/) || [])[1] || "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+      check(/queried from your own node over Tor/.test(footer) && /Nothing is sent anywhere else\./.test(footer),
+            "the footer says your node is asked over Tor and nothing else is sent");
+      check(!/Nothing leaves this machine/.test(footer), "…not that nothing leaves this machine");
     }
