@@ -267,6 +267,7 @@
       <button type="button" id="w-add">Add wallet</button>
       <div class="actions">
         <button type="button" class="btn-primary" id="w-save">Save wallets</button>
+        <span class="warn-inline" id="w-unsaved" role="status" hidden>Changes not saved yet: press Save wallets to keep them.</span>
         <span class="saved" id="w-saved" role="status" aria-live="polite"></span>
         <span class="error" id="w-error" role="alert"></span>
       </div>
@@ -342,7 +343,8 @@
           </div>
           <div class="field">
             <label for="c-gap">Gap limit</label>
-            <input type="number" id="c-gap" min="1" max="1000" inputmode="numeric">
+            <input type="number" id="c-gap" min="1" max="1000" inputmode="numeric" aria-describedby="c-gap-hint">
+            <span class="hint field-hint" id="c-gap-hint">How many unused addresses in a row the app looks past before it stops. Raise it only if your wallet skipped more than this: coins further on aren't found.</span>
           </div>
         </div>
         <div class="actions">
@@ -569,6 +571,7 @@
       </div>
       <div class="actions">
         <button type="button" class="btn-primary" id="pw-change">Change passphrase</button>
+        <span class="saved" id="pw-saved" role="status" aria-live="polite"></span>
         <span class="error" id="pw-error" role="alert"></span>
       </div>
     </section>
@@ -611,6 +614,7 @@
         <input type="file" id="lbl-file" class="sr" tabindex="-1" aria-hidden="true">
         <button type="button" id="lbl-choose">Import labels…</button>
         <span class="fname" id="lbl-fname"></span>
+        <span class="saved" id="lbl-imported" role="status" aria-live="polite"></span>
       </div>
       <div id="lbl-age-box" hidden>
         <div class="field narrow">

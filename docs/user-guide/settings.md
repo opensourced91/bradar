@@ -37,7 +37,12 @@ inline before anything happens.
 <details>
 <summary><b>How saving works</b></summary>
 
-- A save sends only that section's changes; unsaved typing elsewhere is never saved by accident.
+- A save sends only that section's changes; unsaved typing elsewhere is never saved by accident
+  and stays in its form. Only the saved section's fields take the stored values again.
+- The page refuses beside **Save**, before the passphrase is asked, a number the app could not
+  read: a fraction, a negative number, a port above 65535, or a number too large to read. The
+  message names the field's range. A number the app can read but outside the allowed range is
+  refused by the app in the passphrase box, with its reason.
 - The app first checks the passphrase really opens the current vault (so a typo can't
   re-encrypt it under a passphrase you don't know). A wrong one shows **Wrong passphrase.**
   after the same pause as unlocking. *This request was blocked: reload the page from
@@ -75,6 +80,10 @@ inline before anything happens.
 - **Edit** opens a wallet's editor: rename it, change its descriptor, set its **Origin** and —
   with KYC chosen — its optional **Source**; **Done** closes it. **Add wallet** adds one. Then
   **Save wallets** and your passphrase.
+- **Done is not a save.** A wallet whose draft differs from the stored one carries a **not saved**
+  tag on its row, and beside **Save wallets** the line *Changes not saved yet: press Save wallets
+  to keep them.* says so. A removed wallet shows that line alone. Both go when you save, or when
+  the wallet is back to its stored values. A reload or lock drops the unsaved changes.
 - **Remove** is at the bottom of a wallet's editor: **Remove wallet…** asks *Remove 'Spending'?
   When you save, its stored history and its labels are deleted from this device.* — **Remove**
   takes it out of the list, **Cancel** or **Escape** keeps it. Nothing is deleted until you save.
@@ -162,7 +171,10 @@ Nothing is imported or changed; your other wallets stay as they are.
 3. Untick what you don't want, click **Watch the ticked wallets** and confirm with your
    passphrase. They are saved like any wallet (*✓ Saved*), marked as your node's (the
    **Lightning node** tag), and the app catches up with them. Rename them, or give them a
-   default origin, like any other wallet. Nothing is added or marked until you save.
+   default origin, like any other wallet. Nothing is added or marked until you save. Saving
+   these keeps what is not saved yet in this section: edits, added and removed wallets stay in
+   the list as pending, and the newly watched wallets (and the **Lightning node** marks on ones
+   already in the list) appear beside them.
 
 **The gap limit.** Your node may have handed out many addresses nobody paid yet. If it used
 more than the app's [gap limit](#settings--node) can reach, the list says so — *Your node
@@ -186,9 +198,10 @@ its form (**Cancel** closes it with the stored values back in).
 ![Settings → Node with both set up: Electrum server — "Live · fakenodefa…kenode.onion:50001 · Tor 127.0.0.1:… · gap limit 1000" with Change; Lightning — "Connected · fakenodefa…kenode.onion:8080 · LND · macaroon set · 8 of 8 calls allowed · any certificate for this onion" with Change; at the bottom the danger area "Remove the Lightning node" with Remove Lightning node…](../images/settings-node.png)
 
 **Electrum server.** The same fields as at [setup](getting-started.md#set-up-your-vault): Tor proxy, Electrum
-port, onion address and gap limit. **Save connection**, then your passphrase. The summary line
-shows the connection's state; while it is offline or stopped, the reason is printed under the
-summary line.
+port, onion address and gap limit. The gap limit's hint on the page says what it does: how many
+unused addresses in a row the app looks past before it stops. **Save connection**, then your
+passphrase. The summary line shows the connection's state; while it is offline or stopped, the
+reason is printed under the summary line.
 
 **Lightning.** The summary line says what is stored and which node kind it is: the connection's
 state, where your node is, whether it has a macaroon (LND) or rune (Core Lightning), how many of
@@ -363,14 +376,15 @@ To revoke this app's access on the node itself, delete its macaroon's root key t
 - **Change passphrase** — your **Current passphrase**, a **New passphrase** (12+ characters)
   and **Confirm new passphrase**, then **Change passphrase**. The current passphrase is its
   confirmation, so nothing more is asked. Only the vault is re-encrypted (the history key lives
-  inside it), so it is quick and you stay signed in.
+  inside it), so it is quick and you stay signed in. The result — *✓ Passphrase changed — use
+  the new one next time you unlock.* — stays beside the button until the next try.
 
 <details>
 <summary><b>Change passphrase: every message</b></summary>
 
 | Message | Meaning |
 |---|---|
-| *Passphrase changed — use the new one next time you unlock* (a toast) | Done. Only the new passphrase unlocks from now on. |
+| *✓ Passphrase changed — use the new one next time you unlock.* (beside the button) | Done. Only the new passphrase unlocks from now on. |
 | **Current passphrase is wrong.** | After the usual pause. Nothing changed. |
 | *Enter your current passphrase.* · *Choose a new passphrase of at least 12 characters.* · *The new passphrase and its confirmation don't match.* | Fix the field; nothing changed. |
 | **Busy — another passphrase check is running. Try again in a moment.** | Wait a moment and retry. |
@@ -431,9 +445,12 @@ be yours: the app hasn't finished syncing, so import this file again once the ap
 
 **Import N labels** writes them all at once (or nothing, if something fails); **Cancel** drops
 the preview. Each record is checked against your wallets once more when you confirm: if you
-removed a wallet in between, its labels are not written, and the toast says so — *Imported 3
-labels · 2 no longer match your wallets*. If nothing would change, the page says *Nothing to import: these labels are already
-here, or not for your wallets.*
+removed a wallet in between, its labels are not written, and the result beside **Import
+labels…** says so — *Imported 3 labels · 2 no longer match your wallets*. It stays on the page
+until you choose a file again. If nothing would change, the page says *Nothing to import: these
+labels are already here, or not for your wallets.* A refused file leaves its reason beside the
+import; fix it and choose the same file again (the file field is emptied once the file is read,
+so choosing the same file works).
 
 <details>
 <summary><b>Export and import details and limits</b></summary>

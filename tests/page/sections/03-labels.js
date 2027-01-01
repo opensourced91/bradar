@@ -183,7 +183,10 @@
     check(P.includes(">Import 41 labels<"), "Import N labels");
     $("lbl-preview").click(targetFor(tagsIn(P, (n, a) => n === "button" && a["data-import"] === "yes")[0])); await settle();
     eq(JSON.parse(fetchLog.find(c => c.url === "/api/labels/import/confirm").body), { token: preview.token }, "confirm sends the token");
-    eq([$("toast").textContent, $("lbl-preview").hidden], ["Imported 41 labels", true], "imported: toast, preview closed");
+    eq([$("lbl-imported").textContent, $("lbl-preview").hidden], ["Imported 41 labels", true], "imported: the result stays in the section, preview closed");
+    check($("toast").textContent !== "Imported 41 labels", "…and is not a 1.6 s toast");
+    BT.renderAll(); await settle();
+    eq($("lbl-imported").textContent, "Imported 41 labels", "the import result stays after a redraw");
     // Removing a wallet: history and labels, with counts.
     check(INDEX2.includes("Delete stored history and labels?") && INDEX2.includes("Export your labels first if you might add this wallet back (Settings → Data)"),
           "the removal confirmation names labels");
@@ -498,4 +501,62 @@
       check($("lbl-edit-input").value === "Saved while hiding" &&
             $("tx-list").innerHTML.includes('<span class="error" id="lbl-edit-error" role="alert">database is locked</span>'),
             "showing amounts again shows the typed label and the failed-save error line");
+    }
+
+    // ---- a refused import can choose the same file again ----
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      BT.showSection("data"); await settle();
+      const importCalls = () => fetchLog.filter(c => c.url === "/api/labels/import").length;
+      const plain = new Uint8Array([...'{"type":"tx"}'].map(c => c.charCodeAt(0))).buffer;
+      const file = { name: "labels.jsonl", size: 13, arrayBuffer: async () => plain };
+      const pickSame = async () => {
+        $("lbl-file").value = "C:\\fakepath\\labels.jsonl"; // what the browser's picker leaves in the field
+        $("lbl-file").files = [file];
+        $("lbl-file").dispatch("change"); await settle();
+      };
+      routes.unshift(["/api/labels/import", [400, "line 3: not valid JSON"]]);
+      const before = importCalls();
+      await pickSame();
+      check($("lbl-import-error").textContent === "line 3: not valid JSON" && importCalls() === before + 1,
+            "a refused import shows the file's reason");
+      check($("lbl-file").value === "", "…and the file field is emptied once the file is read, so the same file can be chosen again");
+      routes.unshift(["/api/labels/import", [200, { ...preview, token: "v".repeat(64) }]]);
+      await pickSame();
+      check(importCalls() === before + 2 && !$("lbl-preview").hidden && $("lbl-import-error").textContent === "",
+            "choosing the same file again after fixing it asks for a fresh preview");
+    }
+
+    // ---- the import result stays in the section, not in a 1.6 s toast ----
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      BT.showSection("data"); await settle();
+      const importCtrl = () => fetchLog.filter(c => c.url === "/api/labels/import/confirm").length;
+      const plain = new Uint8Array([...'{"type":"tx"}'].map(c => c.charCodeAt(0))).buffer;
+      const pick = async () => {
+        $("lbl-file").files = [{ name: "labels.jsonl", size: 13, arrayBuffer: async () => plain }];
+        $("lbl-file").dispatch("change"); await settle();
+      };
+      routes.unshift(["/api/labels/import", [200, { ...preview, token: "v".repeat(64) }]]);
+      await pick();
+      routes.unshift(["/api/labels/import/confirm", [200, { imported: 3, dropped: 2 }]]);
+      $("lbl-preview").click(targetFor(tagsIn($("lbl-preview").innerHTML, (n, a) => n === "button" && a["data-import"] === "yes")[0]));
+      await settle();
+      eq($("lbl-imported").textContent, "Imported 3 labels · 2 no longer match your wallets",
+         "the import result names what no longer matched");
+      check($("toast").textContent !== "Imported 3 labels · 2 no longer match your wallets", "…and is not only a toast");
+      BT.renderAll(); await settle();
+      eq($("lbl-imported").textContent, "Imported 3 labels · 2 no longer match your wallets", "…and stays after a redraw");
+      // A refused confirm says why, drops the preview and keeps the file field empty too.
+      routes.unshift(["/api/labels/import", [200, { ...preview, token: "w".repeat(64) }]]);
+      await pick();
+      check($("lbl-imported").textContent === "", "choosing a file again clears the last result");
+      routes.unshift(["/api/labels/import/confirm", [410, "This preview is no longer valid — choose the file again."]]);
+      const confirmsBefore = importCtrl();
+      $("lbl-preview").click(targetFor(tagsIn($("lbl-preview").innerHTML, (n, a) => n === "button" && a["data-import"] === "yes")[0]));
+      await settle();
+      check(importCtrl() === confirmsBefore + 1 && $("lbl-preview").hidden &&
+            $("lbl-import-error").textContent === "This preview is no longer valid — choose the file again." &&
+            $("lbl-file").value === "",
+            "a refused confirm says why, drops the preview and leaves the file field empty");
     }

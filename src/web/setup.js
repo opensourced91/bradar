@@ -65,14 +65,29 @@
       $("cfg-pass").focus(); return;
     }
     if (!wallets.length) { err.textContent = "Add at least one wallet."; return; }
-    if (wallets.some(w => !w.descriptor)) { err.textContent = "Every wallet needs a descriptor."; return; }
+    const bare = wallets.findIndex(w => !w.descriptor);
+    if (bare >= 0) {
+      err.textContent = `${wallets[bare].name} needs a descriptor.`;
+      document.querySelectorAll("#cfg-wallets .w-desc")[bare]?.focus(); return;
+    }
+    // Refuse only what the server could not read; the allowed ranges stay its own to refuse.
+    const port = Number($("cfg-port").value);
+    if (!(Number.isInteger(port) && port >= 0 && port < 65536)) {
+      err.textContent = "The port must be a whole number from 1 to 65535.";
+      $("cfg-port").focus(); return;
+    }
+    const gap = Number($("cfg-gap").value);
+    if (!(Number.isInteger(gap) && gap >= 0 && gap < 4294967296)) {
+      err.textContent = "The gap limit must be a whole number from 1 to 1000.";
+      $("cfg-gap").focus(); return;
+    }
     const body = {
       passphrase,
       wallets,
       tor_proxy: $("cfg-tor").value.trim(),
       electrum_onion: $("cfg-onion").value.trim(),
-      electrum_port: Number($("cfg-port").value),
-      gap_limit: Number($("cfg-gap").value),
+      electrum_port: port,
+      gap_limit: gap,
     };
     const save = e.submitter;
     if (save) save.disabled = true;

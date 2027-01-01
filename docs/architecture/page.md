@@ -68,19 +68,29 @@ address, never for a paid address or one waiting on an answer that may replace i
 
 Five sections behind the gear: Wallets · Node · Privacy · Security · Data. Each saves on its
 own to the unchanged `POST /config`, with the server's current config and only that section's
-fields changed (`sectionPayload`), so a save never touches another section. `saveSection`
+fields changed (`sectionPayload`), so a save never touches another section. After a successful
+save `loadConfig(section)` takes the stored values into that section's form only: typing in the
+other sections and a changed wallet draft stay. `saveSection`
 captures the settings together with the values before any await, and `sectionPayload` sends
 that snapshot's `revision`: a reload while the confirm is open cannot pair old values with a
-new revision. When a save answers **409**, the page closes the passphrase box so its stale
-values can't be resent and loads the settings again (`loadConfig`) so every form shows the
-current values. For *settings changed meanwhile — reload* (the settings changed after the page
+new revision. Before the passphrase is asked, the page refuses a number the server could not
+read — a fraction, a negative number, a port above 65535, or a value past its type's maximum
+(`numberError`); ranges stay the server's. When a save answers **409**, the page closes the
+passphrase box so its stale values can't be resent and loads the settings again (`loadConfig`)
+so every form shows the current values. For *settings changed meanwhile — reload* (the settings changed after the page
 read them: another tab, or an earlier save whose answer was lost) it says that this save changed
 nothing and unsaved typing may have been lost. The message sits by the section's Save button
 when that section and its form are shown; it is at the top of Settings when the reloaded
 settings hide the form, when a Lightning node removal is refused, or when the user has moved to
 another section. Any other 409 (an old-format vault) shows the server's own text. It never
 sends the save again by itself, and an ordinary save after the reload sends the new revision.
-A wallet's editor
+A changed wallet draft is marked **not saved** on its row and beside **Save wallets**
+(`walletUnsaved`); a removed wallet shows only the line. Both go when the draft matches the
+stored wallets again, after a save or when the edited values are put back. Saving the node's
+wallets (`lnacc`) merges into the draft (`mergeWalletDraft`): unchanged rows take the stored
+values (`draftWallets`), a changed row keeps its name, descriptor, origin and source name and
+takes the stored `source` and `chain` markers, removed and added rows stay, and the wallets the
+save added are appended (that save sends the stored wallets, not the draft). A wallet's editor
 shows its optional **Source** field only when its Origin is KYC (D67 §1, §6): the label
 editor's name rule and `GET /api/labels/sources` suggestions (which include wallet defaults),
 checked by the field and sent as `origin_source`; changing it starts no rescan and re-reads the
@@ -89,9 +99,16 @@ asked when Save is pressed**: an inline confirm under the form (`openAsk`: one s
 what will be saved, the passphrase field, Save and Cancel), emptied after every attempt and
 never stored; the server checks it on every save as before. A save that forgets wallets says so
 inside that confirm (with the counts of `/api/labels/forget-preview`). The labels export asks
-the same way. Every Remove (a wallet, in its editor; the Lightning node) sits in a danger area
-at the bottom and asks inline. The Node section shows each connection as a summary line once it
-is set up, its form behind *Change*.
+the same way. A labels import's result stays in the Data section beside **Import labels…**
+until another file is chosen, and a passphrase change's confirmation stays beside its button; a
+refused import or confirm keeps its reason there, and the file input is emptied once a file is
+read so the same file can be chosen again. Every Remove (a wallet, in its editor; the Lightning
+node) sits in a danger area at the bottom and asks inline. The Node section shows each
+connection as a summary line once it is set up, its form behind *Change*. Both gap-limit fields
+(Settings → Node and Setup) explain what the limit does beside the field; the page also refuses
+numbers the server could not read on both pages before sending (Settings before the passphrase
+ask, Setup before the request); a wallet with no descriptor is named in the error, its editor
+opens when closed, and the focus moves to the descriptor field.
 
 ### Structure of `app.js`
 
