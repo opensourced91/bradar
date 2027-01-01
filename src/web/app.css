@@ -202,7 +202,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible
                 align-items: center; gap: .3rem .6rem; min-height: var(--target); }
 .callout-link b { color: var(--pending); }
 .callout-link:hover .callout-note { text-decoration: underline; }
-.callout-note { color: var(--muted); font-size: .84rem; margin-left: auto; }
+.callout-note { color: var(--muted); font-size: .84rem; margin-left: auto; overflow-wrap: anywhere; }
 /* wallet cards: compact, at most four per row (each column at least a quarter of the row);
    fewer cards share the row between them */
 .cards { display: grid; gap: .8rem;
@@ -712,7 +712,7 @@ button.chip:hover { border-color: var(--btc); }
 .sum-state.t-live { color: var(--ok); }
 .sum-state.t-warn { color: var(--pending); }
 .summary .saved { flex-basis: 100%; }
-.summary .hint { flex-basis: 100%; margin: 0; }
+.summary .hint { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
 h4 { font-size: .92rem; font-weight: 600; margin: 1.4rem 0 .4rem; }
 /* the Lightning setup: three numbered steps */
 .steps { list-style: none; counter-reset: step; padding: 0; margin: 1rem 0 0; }

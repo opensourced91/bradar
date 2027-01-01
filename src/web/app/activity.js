@@ -37,14 +37,36 @@
   // Is a Lightning node connected (its payments can be listed)? The filter shows only then.
   const lnConnected = () => !!S.ln.view && S.ln.view.state !== "not_configured";
 
+  // The state that belongs to the rows of one filter: dropped on a failed load with no rows for
+  // that filter, so the old pages, open rows, details and banner cannot block a later read.
+  function dropFilteredRows(tx) {
+    tx.items = []; tx.next = null; tx.pages = 0; tx.matchCount = null; tx.shown = "";
+    tx.pending = []; tx.pendingAvailable = true; tx.waiting = [];
+    tx.failedCount = 0; tx.lnMissing = [];
+    tx.open.clear(); tx.details.clear();
+    $("tx-new").hidden = true;
+  }
+
+  // Put the focus back on the filter button that started a load, after either answer. When the
+  // rows were dropped, a failed "show failed payments" switch has no button left: focus goes to
+  // the pressed source instead.
+  function focusFilterButton(rowsDropped = false) {
+    const id = S.tx.refocus;
+    if (!id) return;
+    const target = rowsDropped && id === "tx-failed-btn" ? `act-src-${S.tx.source}` : id;
+    $(target)?.focus();
+    S.tx.refocus = null;
+  }
+
   // `more` = append the next page; otherwise start over (filter change, new data). `keep` =
   // start over but keep the open rows and their (fresh) details — after a label save.
   async function loadTransactions(more = false, keep = false) {
     const tx = S.tx;
-    if (!more) { tx.gen++; S.stale.tx = false; }
+    if (!more) { tx.gen++; S.stale.tx = false; tx.error = ""; }
     const gen = tx.gen;
     $("tx-more").disabled = true;
     showError("tx-error", "");
+    const filters = txQuery($("act-wallet").value, $("act-type").value, null, tx.q, tx.source, tx.failed);
     try {
       const r = await api("/api/transactions" +
         txQuery($("act-wallet").value, $("act-type").value, more ? tx.next : null, tx.q, tx.source, tx.failed));
@@ -67,11 +89,25 @@
       tx.items = tx.items.concat(page.items);
       tx.next = page.next_cursor;
       tx.loaded = true;
+      tx.shown = filters;
+      tx.error = "";
       draw("activity");
       // A filter's button is drawn again: the focus goes back to it.
-      if (tx.refocus) { $(tx.refocus)?.focus(); tx.refocus = null; }
+      focusFilterButton();
     } catch (e) {
-      if (gen === tx.gen) { S.stale.tx = true; showError("tx-error", `Couldn't load activity: ${e.message}`); }
+      if (gen === tx.gen) {
+        tx.error = e.message;
+        // No rows belong to this filter: drop the old list's state and show only the error.
+        const stale = !tx.loaded || filters !== tx.shown;
+        if (stale) {
+          tx.loaded = false;
+          dropFilteredRows(tx);
+          draw("activity");
+        }
+        S.stale.tx = true;
+        showError("tx-error", `Couldn't load activity: ${e.message}`);
+        focusFilterButton(stale);
+      }
     } finally {
       $("tx-more").disabled = false;
     }
@@ -527,7 +563,7 @@
     };
     const lnShown = tx.source !== "onchain";
     if (!tx.loaded) {
-      list.innerHTML = `<p class="msg">Loading activity…</p>`;
+      list.innerHTML = tx.error ? "" : `<p class="msg">Loading activity…</p>`;
     } else {
       let html = "";
       if (lnShown && tx.lnMissing.length) html += lnMissingHTML(tx.lnMissing);

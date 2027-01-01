@@ -186,7 +186,9 @@ its form (**Cancel** closes it with the stored values back in).
 ![Settings → Node with both set up: Electrum server — "Live · fakenodefa…kenode.onion:50001 · Tor 127.0.0.1:… · gap limit 1000" with Change; Lightning — "Connected · fakenodefa…kenode.onion:8080 · LND · macaroon set · 8 of 8 calls allowed · any certificate for this onion" with Change; at the bottom the danger area "Remove the Lightning node" with Remove Lightning node…](../images/settings-node.png)
 
 **Electrum server.** The same fields as at [setup](getting-started.md#set-up-your-vault): Tor proxy, Electrum
-port, onion address and gap limit. **Save connection**, then your passphrase.
+port, onion address and gap limit. **Save connection**, then your passphrase. The summary line
+shows the connection's state; while it is offline or stopped, the reason is printed under the
+summary line.
 
 **Lightning.** The summary line says what is stored and which node kind it is: the connection's
 state, where your node is, whether it has a macaroon (LND) or rune (Core Lightning), how many of
@@ -390,7 +392,8 @@ Your labels, and Rescan from scratch.
 #### Labels: export and import
 
 The summary line counts your labels, e.g. *142 labels on this device · 96 transactions · 31
-coins · 15 addresses*.
+coins · 15 addresses*. If the counts can't be read, the line says why (*Couldn't count your
+labels: …*).
 
 **Export** writes all your labels in **BIP329** — the format Sparrow, Nunchuk and other wallets
 read — as a browser download. Choose the format, click **Export labels…** and confirm with your

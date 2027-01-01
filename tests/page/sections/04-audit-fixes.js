@@ -239,4 +239,161 @@
     eq([rPosts[rPosts.length - 1].label, $("toast").textContent, $("recv-lbl-add").textContent], ["", "Label removed", "Add label"],
        "Remove label posts an empty label; back to Add label");
 
+    // ---- 17. failed loads say what failed, and filter failures clear or keep the right rows ----
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      routes.unshift(["/api/labels", [500, "database <b>error</b>"]]);
+      $("sub-data").click(); await settle();
+      check(!$("lbl-stats").textContent.includes("Loading") &&
+            $("lbl-stats").textContent === "Couldn't count your labels: database <b>error</b>" &&
+            $("lbl-stats").innerHTML.includes("&lt;b&gt;error&lt;/b&gt;"),
+            "failed label counts say what failed, escaped");
+      routes.unshift(["/api/labels", [200, { total: 3, transactions: 1, coins: 1, addresses: 1 }]]);
+      $("sub-data").click(); await settle();
+      check($("lbl-stats").textContent === "3 labels on this device · 1 transaction · 1 coin · 1 address",
+            "a later label count clears the error");
 
+      BT = boot({ hash: "#settings" }); await settle();
+      BT.onState(liveState); await settle();
+      routes.unshift(["/api/transactions?limit=5", [500, "database <b>error</b>"]]);
+      G.location.hash = "#overview"; fire("hashchange"); await settle();
+      check($("recent").textContent.includes("Couldn't load recent activity: database <b>error</b>"),
+            "a failed recent list says what failed");
+      $("unit-sats").click(); await settle();
+      check($("recent").textContent.includes("Couldn't load recent activity: database <b>error</b>") &&
+            !$("recent").textContent.includes("Loading") && $("recent").innerHTML.includes("&lt;b&gt;error&lt;/b&gt;"),
+            "the recent list keeps the error after a redraw");
+      routes.unshift(["/api/transactions?limit=5", [200, fx("tx_recent")]]);
+      BT.onState({ ...liveState, store_version: liveState.store_version + 1 }); await settle();
+      check(!$("recent").textContent.includes("Couldn't load") &&
+            ($("recent").innerHTML.match(/<li>/g) || []).length === 5,
+            "a later recent answer clears the error and shows the rows");
+
+      BT = boot({ hash: "#activity" }); await settle();
+      BT.onState(liveState); await settle();
+      const rowCount = () => ($("tx-list").innerHTML.match(/class="tx-row"/g) || []).length;
+      check(rowCount() > 0, "Activity loaded its rows first");
+      routes.unshift([/^\/api\/transactions(\?|$)/, [500, "database error"]]);
+      BT.onState({ ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 }); await settle();
+      check(rowCount() > 0 && !$("tx-error").hidden &&
+            $("tx-error").textContent === "Couldn't load activity: database error",
+            "a failed background refresh of the same filter keeps its rows");
+      routes.unshift([/^\/api\/transactions\?type=sent/, [500, "database error"]]);
+      $("act-type").value = "sent"; $("act-type").dispatch("change"); await settle();
+      check(rowCount() === 0 && !$("tx-error").hidden &&
+            $("tx-error").textContent === "Couldn't load activity: database error",
+            "a failed new filter clears the old filter's rows");
+      $("unit-sats").click(); await settle();
+      check(rowCount() === 0 && !$("tx-list").textContent.includes("Loading") && !$("tx-error").hidden,
+            "a redraw after a failed new filter keeps the error, not Loading…");
+      routes.unshift([/^\/api\/transactions\?type=received/, [200, fx("tx_all")]]);
+      $("act-type").value = "received"; $("act-type").dispatch("change"); await settle();
+      check(rowCount() > 0 && $("tx-error").hidden, "a filter that works brings the rows back and clears the error");
+    }
+
+    // ---- 18. Activity recovers from failed loads without stale rows, Loading… or lost focus ----
+    {
+      const TX = /^\/api\/transactions(\?|$)/;
+      const go = async h => { G.location.hash = h; fire("hashchange"); await settle(); };
+      const rowCount = () => ($("tx-list").innerHTML.match(/class="tx-row"/g) || []).length;
+
+      // A redraw while the first load is in flight, then its failure: no "Loading activity…" stays.
+      BT = boot({ hash: "#overview" }); await settle(); BT.onState(liveState); await settle();
+      const held = []; routes.unshift([TX, () => new Promise(ok => held.push(ok))]);
+      await go("#activity"); $("unit-sats").click(); await settle();
+      while (held.length) { held.shift()([500, "database error"]); await settle(); }
+      check(!$("tx-list").textContent.includes("Loading") && !$("tx-error").hidden,
+            "a failed first load doesn't stay on Loading… after a redraw");
+
+      const failSent = async () => {
+        routes.unshift([/type=sent/, [500, "database error"]]);
+        $("act-type").value = "sent"; $("act-type").dispatch("change"); await settle();
+      };
+
+      // A failed new filter drops the old list's state; the next change reads the filter again.
+      BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
+      const firstTx = BT.S.tx.items.find(t => t.txid).txid;
+      BT.S.tx.open.add(firstTx);
+      BT.S.tx.details.set(firstTx, fx("detail_sent"));
+      BT.S.tx.pages = 2;
+      BT.S.tx.pending = [{ txid: "ab".repeat(32) }];
+      $("tx-new").hidden = false;
+      await failSent();
+      check(BT.S.tx.open.size === 0 && BT.S.tx.details.size === 0 && BT.S.tx.pages === 0 &&
+            BT.S.tx.pending.length === 0 && $("tx-new").hidden,
+            "a failed new filter drops the old rows' pages, open rows, details and banner");
+      routes.unshift([TX, [200, fx("tx_all")]]);
+      BT.onState({ ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 }); await settle();
+      check(rowCount() > 0 && $("tx-new").hidden, "the next change reads the failed filter again");
+
+      // A label saved elsewhere after a failed filter leaves Activity stale, so returning reads it.
+      BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
+      await failSent(); await go("#coins");
+      routes.unshift([TX, [200, fx("tx_all")]]);
+      await BT.afterLabelsChanged(); await settle(); await go("#activity");
+      check(rowCount() > 0, "back on Activity after a label save, the list is read again");
+
+      // Saving a label before Activity was ever opened leaves it stale to read when opened.
+      BT = boot({ hash: "#overview" }); await settle();
+      await BT.afterLabelsChanged(); await settle();
+      await go("#activity");
+      check(rowCount() > 0, "a label saved before Activity opens doesn't leave it on Loading…");
+
+      // A failed source switch restores the focus to its button.
+      const sourceBtn = id => targetFor(tagsIn($("act-source").innerHTML, (n, a) => n === "button" && a["data-source"] === id)[0]);
+      BT = boot({ hash: "#activity", ln: fx("lightning") }); await settle(); BT.onState(liveState); await settle();
+      routes.unshift([/^\/api\/transactions\?source=onchain$/, [500, "database error"]]);
+      document.activeElement = null;
+      $("act-source").click(sourceBtn("onchain")); await settle();
+      check(document.activeElement === $("act-src-onchain") && BT.S.tx.refocus === null && !$("tx-error").hidden,
+            "a failed source filter restores the focus to its button");
+
+      // A failed show-failed-payments switch has no button left: focus goes to the pressed source.
+      BT = boot({ hash: "#overview", ln: fx("lightning") }); await settle(); BT.onState(liveState); await settle();
+      routes.unshift([/^\/api\/transactions\?source=lightning$/, [200, fx("feed_lightning")]]);
+      await go("#activity?source=lightning");
+      check($("tx-list").innerHTML.includes("data-ln-failed"), "the failed-payments switch is shown");
+      routes.unshift([/^\/api\/transactions\?source=lightning&failed=1$/, [500, "database error"]]);
+      const failedBtn = tagsIn($("tx-list").innerHTML, (n, a) => n === "button" && "data-ln-failed" in a)[0];
+      $("tx-list").click(targetFor(failedBtn)); await settle();
+      check(document.activeElement === $("act-src-lightning") && BT.S.tx.refocus === null && !$("tx-error").hidden,
+            "a failed failed-payments switch focuses the pressed source button");
+
+      // Lightning pressed, then All before the answer; All's read fails: its rows stay, and a
+      // later refresh leaves the focus where the reader put it.
+      BT = boot({ hash: "#activity", ln: fx("lightning") }); await settle(); BT.onState(liveState); await settle();
+      const late = []; routes.unshift([TX, () => new Promise(ok => late.push(ok))]);
+      $("act-source").click(sourceBtn("lightning")); await settle();
+      BT.setTxSource("all"); await settle();
+      while (late.length) { late.shift()([500, "database error"]); await settle(); }
+      check(rowCount() > 0 && BT.S.tx.refocus === null, "a failed load that keeps its rows leaves no focus waiting");
+      routes.unshift([TX, [200, fx("tx_all")]]);
+      document.activeElement = $("act-type");
+      BT.onState({ ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 }); await settle();
+      check(document.activeElement === $("act-type"), "a later refresh doesn't take the focus");
+    }
+
+    // ---- 19. a failed load's redraw keeps the focus and closes an editor it removed ----
+    {
+      BT = boot({ hash: "#overview" }); await settle(); BT.onState(liveState); await settle();
+      const card = $("wcard-3r0wrtd9");
+      card.focus();
+      routes.unshift(["/api/transactions?limit=5", [500, "database error"]]);
+      BT.onState({ ...liveState, version: liveState.version + 1, store_version: liveState.store_version + 1 }); await settle();
+      check($("recent").textContent.includes("Couldn't load recent activity") &&
+            document.activeElement === card && card.isConnected,
+            "a failed recent list keeps the focus on a wallet card");
+
+      const d = JSON.parse(JSON.stringify(fx("detail_sent")));
+      d.labels = { tx: null, inputs: d.inputs.map(() => null), outputs: d.outputs.map(() => null) };
+      BT = boot({ hash: "#activity" }); await settle(); BT.onState(liveState); await settle();
+      routes.unshift([`/api/transactions/${d.txid}`, [200, d]]);
+      const button = (box, want) => targetFor(tagsIn(box.innerHTML, (n, a) => n === "button" && want(a))[0]);
+      $("tx-list").click(button($("tx-list"), a => a["data-tx"] === d.txid)); await settle();
+      $("tx-list").click(button($(`txd-${d.txid}`), a => a["data-label-act"] === "edit" && a["data-kind"] === "tx")); await settle();
+      check(BT.S.edit !== null && $("lbl-edit-input").isConnected, "the label editor is open in its row");
+      routes.unshift([/^\/api\/transactions\?type=sent/, [500, "database error"]]);
+      $("act-type").value = "sent"; $("act-type").dispatch("change"); await settle();
+      check(BT.S.edit === null && !$("lbl-edit-input").isConnected,
+            "a failed new filter closes the label editor its rows held");
+    }

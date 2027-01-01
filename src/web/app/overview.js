@@ -8,11 +8,13 @@
   const STOPPED_PHASES = ["offline", "failed", "too_many_addresses"];
   const disconnected = phase => STOPPED_PHASES.includes(phase);
   const livePhase = () => S.live.down ? null : (S.live.view?.phase ?? null);
-  // The pending callout's content (pure): null = nothing to show. `phase` = the engine's.
-  function pendingCallout(recent, phase) {
+  // The pending callout's content (pure): null = nothing to show. `phase` = the engine's,
+  // `error` = why it isn't connected.
+  function pendingCallout(recent, phase, error = "") {
     if (!recent.loaded) return null;
     if (!recent.available) {
-      return disconnected(phase) ? { tone: "off", html: `<span>${PENDING_OFFLINE}</span>` } : null;
+      const why = error ? ` <span class="callout-note">${esc(error)}</span>` : "";
+      return disconnected(phase) ? { tone: "off", html: `<span>${PENDING_OFFLINE}</span>${why}` } : null;
     }
     const pending = recent.pending;
     if (!pending.length) return null;
@@ -69,7 +71,7 @@
     const lnShown = node;
     lnBox.hidden = !lnShown;
     $("ln-card").innerHTML = lnShown ? lightningCardHTML(S.ln.view, nowSec()) : "";
-    const callout = pendingCallout(S.recent, livePhase());
+    const callout = pendingCallout(S.recent, livePhase(), S.live.view?.error);
     const box = $("pending-callout");
     box.hidden = !callout;
     box.className = `callout${callout ? " t-" + callout.tone : ""}`;
@@ -125,6 +127,7 @@
   }
 
   function recentHTML() {
+    if (S.recent.error) return `<p class="msg">Couldn't load recent activity: ${esc(S.recent.error)}</p>`;
     if (!S.recent.loaded) return `<p class="msg">Loading…</p>`;
     const rows = S.recent.pending.map(t => ({ ...t, pendingRow: true }))
       .concat(S.recent.items).slice(0, RECENT);
