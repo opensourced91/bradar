@@ -116,4 +116,6 @@ Settings saves one section at a time. The page remembers unit and hide only opti
   fresh answer is still awaited.
 - **2027-01-01 — D32.** On a window at most 760 px wide or 500 px high, the top bar scrolls
   away with the page; on larger windows it stays sticky, and the page keeps the scroll padding
-  at the bar's real height so a focused control stops below it.
+  at the bar's real height so a focused control stops below it. Text fields' borders use
+  `--lv-note` (≥ 3:1 on `--bg` and `--panel`) on the dashboard and the setup and unlock pages;
+  buttons, selects and the orange focus ring stay as they are.

@@ -25,7 +25,7 @@
   --origin-unk-line:  #6f6250;
   --gain:    #7cc6c0;   /* teal: privacy gained — not amber, not red, not --ok */
   --lv-caution: #a8823a;
-  --lv-note:    #807057;   /* >= 3:1 on --bg and --panel, like every bar shade */
+  --lv-note:    #807057;   /* >= 3:1 on --bg and --panel: note bar and text-field borders */
   --sans: system-ui, -apple-system, "Helvetica Neue", sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
   --target: 2.75rem;    /* 44 px: the minimum size of anything clickable */
@@ -75,7 +75,7 @@ select { font-size: .9rem; background: var(--panel); border: 1px solid var(--lin
          background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23a5967d' stroke-width='1.5'/%3E%3C/svg%3E");
          background-repeat: no-repeat; background-position: right .75rem center; background-size: .7rem; }
 input[type="text"], input[type="number"], input[type="password"], input[type="search"] {
-  font-size: .9rem; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+  font-size: .9rem; background: var(--bg); border: 1px solid var(--lv-note); border-radius: 8px;
   padding: .55rem .7rem; width: 100%; min-height: var(--target); }
 input.mono { font-family: var(--mono); font-size: .84rem; }
 a { color: var(--btc); }
@@ -885,7 +885,7 @@ pre.cmd { font-family: var(--mono); font-size: .8rem; background: var(--bg); bor
 .ln-warn { margin: 1rem 0 0; font-size: .88rem; }
 .ln-link-note:empty { display: none; }
 .ln-link-note { margin: .6rem 0 0; }
-textarea { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+textarea { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--lv-note); border-radius: 8px;
            padding: .55rem .7rem; width: 100%; resize: vertical; }
 textarea.mono { font-family: var(--mono); font-size: .78rem; }
 

@@ -464,9 +464,10 @@
             "Lock in the old tab leaves the newer tab's key in place");
     }
 
-    // ---- 21. small windows: the top bar scrolls away with the page ----
+    // ---- 21. small windows: the top bar scrolls away and text-field borders show ----
     {
       const CSS = readFile(`${root}/src/web/app.css`);
+      const AUTH = readFile(`${root}/src/web/auth.css`);
       const bare = text => text.replace(/\/\*[\s\S]*?\*\//g, "");
       // The rules of a stylesheet (or of a block), top-level @media blocks skipped.
       const rules = text => {
@@ -526,4 +527,36 @@
       check(small !== "" && /position:\s*static/.test(declsOf(smallRules, ".topbar")) &&
             /scroll-padding-top:\s*1rem/.test(declsOf(smallRules, "html")),
             "at most 760 px wide or 500 px high: the bar scrolls away with the page");
+
+      const colorOf = (text, name) => {
+        const m = new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})`).exec(bare(text));
+        return m ? m[1] : null;
+      };
+      const luminance = hex => {
+        const n = parseInt(hex.slice(1), 16);
+        const c = v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+        return 0.2126 * c((n >> 16) & 255) + 0.7152 * c((n >> 8) & 255) + 0.0722 * c(n & 255);
+      };
+      const contrast = (a, b) => {
+        const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+        return (hi + 0.05) / (lo + 0.05);
+      };
+      const borderContrast = (text, list, selector) => {
+        const m = /border:\s*1px solid var\((--[a-z0-9-]+)\)/.exec(declsOf(list, selector));
+        if (!m) return null;
+        const col = colorOf(text, m[1]);
+        const bg = colorOf(text, "--bg"), panel = colorOf(text, "--panel");
+        return col && bg && panel ? [contrast(col, bg), contrast(col, panel)] : null;
+      };
+      const visibleBorder = pair => !!pair && pair.every(r => r >= 3);
+      const inputSel = 'input[type="text"]';
+      check(visibleBorder(borderContrast(CSS, appRules, inputSel)), "an empty text field's border has at least 3:1 on the page and on cards");
+      check(visibleBorder(borderContrast(CSS, appRules, "textarea")), "…and so does a text area's border");
+      const authRules = rules(AUTH);
+      check(colorOf(AUTH, "--lv-note") && visibleBorder(borderContrast(AUTH, authRules, "input")),
+            "…on the setup and unlock pages too");
+      check(/border:\s*1px solid var\(--line\)/.test(declsOf(appRules, "button")) &&
+            /border:\s*1px solid var\(--line\)/.test(declsOf(appRules, "select")) &&
+            /outline:\s*2px solid var\(--btc\)/.test(declsOf(appRules, ":focus-visible")),
+            "buttons, selects and the orange focus ring stay as they are");
     }
