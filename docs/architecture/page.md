@@ -84,7 +84,9 @@ when that section and its form are shown; it is at the top of Settings when the 
 settings hide the form, when a Lightning node removal is refused, or when the user has moved to
 another section. Any other 409 (an old-format vault) shows the server's own text. It never
 sends the save again by itself, and an ordinary save after the reload sends the new revision.
-A wallet's editor
+A changed wallet draft is marked **not saved** on its row and beside **Save wallets**
+(`walletUnsaved`); a removed wallet shows only the line. Both go when the draft matches the
+stored wallets again, after a save or when the edited values are put back. A wallet's editor
 shows its optional **Source** field only when its Origin is KYC (D67 §1, §6): the label
 editor's name rule and `GET /api/labels/sources` suggestions (which include wallet defaults),
 checked by the field and sent as `origin_source`; changing it starts no rescan and re-reads the

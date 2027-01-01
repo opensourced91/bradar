@@ -132,8 +132,17 @@
       </div>`;
   }
 
+  // Does this draft row differ from the wallet in force (pure)? Done only closes the editor.
+  function walletUnsaved(server, r) {
+    const w = r.orig && (server?.wallets || []).find(x => x.id === r.id);
+    const source = x => walletOrigin(x.origin) === "kyc" ? walletSource(x.origin_source) : "";
+    return !w || r.name.trim() !== w.name || r.descriptor.trim() !== w.descriptor.trim() ||
+      walletOrigin(r.origin) !== walletOrigin(w.origin) || source(r) !== source(w);
+  }
   function renderWalletRows() {
     const rows = S.cfg.draft;
+    const pending = rows.length !== (S.cfg.server?.wallets || []).length || rows.some(r => walletUnsaved(S.cfg.server, r));
+    $("w-unsaved").hidden = !pending;
     $("w-list").innerHTML = rows.length ? rows.map((w, i) => {
       if (w.editing) {
         return `
@@ -156,7 +165,7 @@
           (w.multisig ? ` <span class="warn-inline">verify it on your coordinator</span>` : "") + `</div>` : "";
       return `
         <div class="wrow">
-          <div class="wrow-head"><span class="wname">${esc(walletLabel(w.name, i))}${w.source === "node" && !changed ? ` <span class="tag">Lightning node</span>` : ""}</span>${w.kind && !changed ? `<span class="kind">${esc(w.kind)}</span>` : ""}</div>
+          <div class="wrow-head"><span class="wname">${esc(walletLabel(w.name, i))}${walletUnsaved(S.cfg.server, w) ? ` <span class="tag pend">not saved</span>` : ""}${w.source === "node" && !changed ? ` <span class="tag">Lightning node</span>` : ""}</span>${w.kind && !changed ? `<span class="kind">${esc(w.kind)}</span>` : ""}</div>
           <div class="wrow-line"><code class="desc" title="${esc(w.descriptor)}">${esc(w.descriptor.length > 72 ? `${w.descriptor.slice(0, 48)}…${w.descriptor.slice(-20)}` : w.descriptor)}</code></div>
           ${first}
           ${w.origin ? `<div class="wrow-line"><span class="muted">Origin</span> ${ORIGIN_NAMES[w.origin]}${w.origin === "kyc" && w.origin_source ? ` · <span class="muted">Source</span> ${esc(w.origin_source)}` : ""}</div>` : ""}

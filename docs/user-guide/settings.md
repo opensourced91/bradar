@@ -79,6 +79,10 @@ inline before anything happens.
 - **Edit** opens a wallet's editor: rename it, change its descriptor, set its **Origin** and —
   with KYC chosen — its optional **Source**; **Done** closes it. **Add wallet** adds one. Then
   **Save wallets** and your passphrase.
+- **Done is not a save.** A wallet whose draft differs from the stored one carries a **not saved**
+  tag on its row, and beside **Save wallets** the line *Changes not saved yet: press Save wallets
+  to keep them.* says so. A removed wallet shows that line alone. Both go when you save, or when
+  the wallet is back to its stored values. A reload or lock drops the unsaved changes.
 - **Remove** is at the bottom of a wallet's editor: **Remove wallet…** asks *Remove 'Spending'?
   When you save, its stored history and its labels are deleted from this device.* — **Remove**
   takes it out of the list, **Cancel** or **Escape** keeps it. Nothing is deleted until you save.

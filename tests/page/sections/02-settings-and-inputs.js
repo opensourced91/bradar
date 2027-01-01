@@ -596,3 +596,64 @@
       check(!!BT.S.cfg.ask, "a dust threshold above u32 but in u64 opens the ask (its range is the server's)");
       $("p-ask-no").click(); await settle();
     }
+
+    // ---- a change in the wallet list says "not saved" until saved or put back ----
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      const wHtml = () => $("w-list").innerHTML;
+      const wBtn = (act, i) => targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === act && a["data-i"] === String(i))[0]);
+      const idxHtml = readFile(`${root}/src/web/index.html`);
+      check(/id="w-unsaved"[^>]*hidden>Changes not saved yet: press Save wallets to keep them\.<\/span>/.test(idxHtml),
+            "the Save wallets line says that changes are not saved yet");
+      check($("w-unsaved").hidden && !wHtml().includes("not saved"), "wallets as stored: no not-saved mark");
+      // Done with a change: the row and the Save line say it is not saved yet.
+      $("w-list").click(wBtn("w-edit", 1)); await settle();
+      $("w-origin-1").value = "non_kyc";
+      $("w-list").click(wBtn("w-done", 1)); await settle();
+      check(!$("w-unsaved").hidden && wHtml().includes('<span class="tag pend">not saved</span>'),
+            "Done with a change: the row and the Save wallets line say it is not saved");
+      // Saving another section leaves the draft and its mark alone.
+      routes.unshift(["/config", [200, ""]]);
+      await saveWith("s-save", "s", "pw");
+      check(!$("w-unsaved").hidden && wHtml().includes("not saved"), "saving another section keeps the not-saved mark");
+      // Back to the stored value: both marks go.
+      $("w-list").click(wBtn("w-edit", 1)); await settle();
+      $("w-origin-1").value = "";
+      $("w-list").click(wBtn("w-done", 1)); await settle();
+      check($("w-unsaved").hidden && !wHtml().includes("not saved"), "back to the stored value: the not-saved marks go");
+      // A rename, undone the same way; then an added wallet, removed again.
+      $("w-list").click(wBtn("w-edit", 1)); await settle();
+      $("w-name-1").value = "Daily";
+      $("w-list").click(wBtn("w-done", 1)); await settle();
+      check(!$("w-unsaved").hidden && wHtml().includes("not saved"), "a renamed wallet is marked not saved too");
+      $("w-add").click(); await settle();
+      $("w-name-3").value = "Spare";
+      $("w-list").click(wBtn("w-done", 3)); await settle();
+      check(!$("w-unsaved").hidden && (wHtml().match(/not saved/g) || []).length === 2, "a new wallet is marked not saved beside the changed one");
+      $("w-list").click(wBtn("w-edit", 3)); await settle();
+      $("w-list").click(targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === "w-remove-ask")[0])); await settle();
+      $("w-list").click(targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === "w-remove")[0])); await settle();
+      check(!$("w-unsaved").hidden && (wHtml().match(/not saved/g) || []).length === 1, "a removed new wallet leaves the renamed one marked");
+      // Saving wallets: the marks go with the saved values.
+      $("w-list").click(wBtn("w-edit", 1)); await settle();
+      $("w-name-1").value = "Taproot";
+      $("w-list").click(wBtn("w-done", 1)); await settle();
+      check($("w-unsaved").hidden, "the rename undone: no mark");
+      $("w-list").click(wBtn("w-edit", 1)); await settle();
+      $("w-origin-1").value = "non_kyc";
+      $("w-list").click(wBtn("w-done", 1)); await settle();
+      const savedCfg = JSON.parse(JSON.stringify(config));
+      savedCfg.wallets[1].origin = "non_kyc";
+      savedCfg.revision = 1;
+      routes.unshift(["/config", [200, ""]]);
+      routes.unshift(["/api/config", [200, savedCfg]]);
+      await saveWith("w-save", "w", "pw");
+      check($("w-unsaved").hidden && !wHtml().includes("not saved") && wHtml().includes("Origin</span> non-KYC"),
+            "saved: the stored value shows without a not-saved mark");
+      // A removed wallet shows the Save line only: no row is left to tag.
+      BT = boot({ hash: "#settings" }); await settle();
+      $("w-list").click(wBtn("w-edit", 2)); await settle();
+      $("w-list").click(targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === "w-remove-ask")[0])); await settle();
+      $("w-list").click(targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === "w-remove")[0])); await settle();
+      check(!$("w-unsaved").hidden && !wHtml().includes("not saved"), "a wallet removed from the list: the Save wallets line alone says not saved");
+    }
