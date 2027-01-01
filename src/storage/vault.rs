@@ -157,11 +157,13 @@ pub fn remove(path: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-// Test seam: observe or fail a directory sync on this thread without affecting parallel tests.
+// Test seams: fail a file sync or observe/fail a directory sync on this thread without affecting
+// parallel tests.
 #[cfg(test)]
 type DirectorySyncHook = fn(&Path) -> std::io::Result<()>;
 #[cfg(test)]
 thread_local! {
+    static FILE_SYNC_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static DIRECTORY_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DIRECTORY_SYNC_HOOK: std::cell::Cell<Option<DirectorySyncHook>> =
         const { std::cell::Cell::new(None) };
@@ -195,7 +197,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
     let result = (|| -> std::io::Result<()> {
         let mut file = opts.open(&tmp)?;
         file.write_all(bytes)?;
-        file.sync_all()?; // data on disk BEFORE the rename makes it visible
+        sync_file(&file)?; // data on disk BEFORE the rename makes it visible
         std::fs::rename(&tmp, path)?;
         if let Err(e) = sync_directory(directory) {
             eprintln!("vault saved, but its folder could not be synced: {e}");
@@ -206,6 +208,15 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
         let _ = std::fs::remove_file(&tmp); // best effort: don't leave a stray temp behind
     }
     Ok(result?)
+}
+
+/// Sync the new vault's own data. Tests can make it fail on their thread.
+fn sync_file(file: &std::fs::File) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FILE_SYNC_FAILS.with(|fails| fails.get()) {
+        return Err(std::io::Error::other("injected file-sync failure"));
+    }
+    file.sync_all()
 }
 
 /// Sync a replaced vault's containing directory. Tests can inject their own per-thread sync.

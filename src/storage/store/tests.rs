@@ -1250,3 +1250,16 @@ fn the_listing_leaves_other_schemas_to_the_version_check() {
         );
     }
 }
+
+// Each step commits together with its version number: a stop between the two would run the step
+// again at the next start. An unencrypted file, so SQLite's count of writes can be read from it.
+#[test]
+fn a_migration_step_and_its_version_are_one_write() {
+    let path = temp_path("one_write");
+    let conn = Connection::open(&*path).unwrap();
+    migrate(&conn).unwrap();
+    drop(conn);
+    let header = std::fs::read(&*path).unwrap();
+    let writes = u32::from_be_bytes(header[24..28].try_into().unwrap());
+    assert!(i64::from(writes) <= latest_version(), "{writes} writes");
+}

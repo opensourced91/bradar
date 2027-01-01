@@ -813,3 +813,25 @@ fn export_omits_unsettled_heights_and_unknown_tip() {
         "six confirmations: both settled"
     );
 }
+
+// Naming a frozen coin keeps it frozen: a save or an import without `spendable` leaves it.
+#[test]
+fn a_new_label_keeps_a_coins_frozen_mark() {
+    let path = TempPath::db("labels_frozen");
+    let (mut conn, _, _) = db(&path);
+    let coin = format!("{}:1", id(3));
+    let frozen = Record {
+        kind: LabelType::Output,
+        reference: coin.clone(),
+        label: Some("old".into()),
+        origin: None,
+        spendable: Some(false),
+    };
+    import(&mut conn, &config(), &[], &[frozen]).unwrap();
+    save(&mut conn, LabelType::Output, &coin, "new", None).unwrap();
+    let row = all(&conn).unwrap().remove(0);
+    assert_eq!(
+        (row.label.as_deref(), row.spendable),
+        (Some("new"), Some(false))
+    );
+}
