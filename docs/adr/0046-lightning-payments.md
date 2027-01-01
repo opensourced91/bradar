@@ -129,15 +129,11 @@ starts one index earlier so a retry that reused the index replaces the row; a mi
 payment whose hash is stored under a higher index becomes failed, and without that newer try it
 stays in flight. The reasons and sources are in D59's amendments of the same date.
 
-**2026-12-31 — Core Lightning keysend receipts are keysends with the sender's text.** The
-`keysend` plugin records a receipt as an invoice labelled `keysend-<seconds>.<nanoseconds>`
-(nine nanosecond digits) with description `keysend` or `keysend: <text>`
-([keysend.c](https://github.com/ElementsProject/lightning/blob/v26.06.10/plugins/keysend.c#L519)):
-an invoice with that exact label is marked keysend, and its description's text after
-`keysend: ` (none for a bare `keysend`) is kept as the cleaned memo without the prefix. The page
-shows *Keysend* followed by that text; LND rows still show *Keysend* alone. A keysend receipt is
-a *Received* row, never *Waiting to be paid*, and left out of the route-hint count. Stored rows
-change only after a rescan from scratch; no new request and no schema change.
+**2026-12-31 — Core Lightning keysend receipts show the sender's text.** D62's amendment of the
+same date records how Core Lightning's `keysend` plugin labels and describes the invoice of a
+receipt, and when stored receipts change. In the D46 list, a keysend receipt with the sender's
+text shows *Keysend* followed by that text; it is listed as *Received*, never as *Waiting to be
+paid*, and LND keysend rows still show *Keysend* alone.
 
 **2026-12-31 — a circular payment without an invoice is to yourself.** Classification's "to
 yourself" is a payment whose hash is one of this node's invoices **or whose destination is the
