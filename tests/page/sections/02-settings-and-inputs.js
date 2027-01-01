@@ -682,3 +682,29 @@
       check($("pw-saved").textContent === "" && $("pw-error").textContent.includes("at least 12"),
             "a new try clears the old confirmation");
     }
+
+    // ---- missing descriptor: name the wallet and focus its field; the gap limit is explained ----
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      $("w-add").click(); await settle();
+      $("w-save").click(); await settle();
+      check($("w-error").textContent === "Wallet 4 needs a descriptor." && document.activeElement === $("w-desc-3") && !BT.S.cfg.ask,
+            "Settings: a wallet with no descriptor is named and its field focused, before the passphrase");
+      $("w-name-3").value = "Spare";
+      $("w-save").click(); await settle();
+      check($("w-error").textContent === "Spare needs a descriptor." && document.activeElement === $("w-desc-3"),
+            "…a named wallet is called by its name");
+      BT = boot({ hash: "#settings" }); await settle();
+      $("w-list").click(targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-edit" && a["data-i"] === "0")[0])); await settle();
+      $("w-desc-0").value = "";
+      $("w-save").click(); await settle();
+      check($("w-error").textContent === "Segwit needs a descriptor." && document.activeElement === $("w-desc-0"),
+            "Settings: a stored wallet cleared of its descriptor: named, focus on its field");
+      const idxHtml = readFile(`${root}/src/web/index.html`);
+      const setupHtml = readFile(`${root}/src/web/setup.html`);
+      const gapHint = "How many unused addresses in a row the app looks past before it stops. Raise it only if your wallet skipped more than this: coins further on aren't found.";
+      check(/id="c-gap"[^>]*aria-describedby="c-gap-hint"/.test(idxHtml) && idxHtml.includes(`id="c-gap-hint">${gapHint}</span>`),
+            "Settings → Node: the gap limit field says what it does");
+      check(/id="cfg-gap"[^>]*aria-describedby="cfg-gap-hint"/.test(setupHtml) && setupHtml.includes(`id="cfg-gap-hint">${gapHint}</p>`),
+            "Setup: the gap limit field says what it does");
+    }

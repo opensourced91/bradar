@@ -208,7 +208,7 @@ With no vault yet, the browser shows **Set up your vault**.
 | **Tor proxy (on this machine)** | `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>`. Pre-filled with Tor's default `127.0.0.1:9050` (Tor Browser uses `127.0.0.1:9150`). |
 | **Electrum port** | The port behind your onion address, from `1` to `65535`. Pre-filled with `50001`. |
 | **Electrum onion address** | A **v3** onion: 56 letters and digits + `.onion`. No `http://`, no port. Case doesn't matter. |
-| **Gap limit** | How many **consecutive unused** addresses the app looks past before it stops. Default **20**, range **1–1000**. Raise it only if your wallet left long runs of unused addresses. An address the app has found stays watched, even if you lower the limit. |
+| **Gap limit** | How many **consecutive unused** addresses the app looks past before it stops. Default **20**, range **1–1000**. Raise it only if your wallet left long runs of unused addresses. An address the app has found stays watched, even if you lower the limit. The field carries the same explanation under it. |
 | **Vault passphrase** | **At least 12 characters.** A long phrase of several words is ideal. |
 
 Click **Create vault & unlock**. It takes a second or two: checking a passphrase is slow on
@@ -238,7 +238,8 @@ shows the progress, and the page fills in by itself.
   `84'`, with or without `#checksum`) is refused with *wallet 1 ('A') and wallet 2 ('B') are
   the same wallet*; two descriptors sharing addresses (e.g. `…/<0;1>/*` and `…/0/*` of one key)
   with *… share addresses …*.
-- The page itself asks for at least one wallet, a descriptor on every row, and a passphrase
+- The page itself asks for at least one wallet, a descriptor on every row (naming the wallet
+  with none and moving the focus to its field: *Wallet 2 needs a descriptor.*), and a passphrase
   of 12+ characters (*Choose a passphrase of at least 12 characters.*).
 - **Limits:** at most **50 wallets**; each descriptor at most **4,096 bytes**; the whole setup
   or settings-save request at most **256 KiB**. A larger one is refused and nothing is saved.

@@ -476,7 +476,12 @@
     let forgetting = [];
     if (section === "wallets") {
       if (!values.wallets.length) { err.textContent = "Add at least one wallet."; return; }
-      if (values.wallets.some(w => !w.descriptor)) { err.textContent = "Every wallet needs a descriptor."; return; }
+      const bare = values.wallets.findIndex(w => !w.descriptor);
+      if (bare >= 0) {
+        err.textContent = `${walletLabel(values.wallets[bare].name, bare)} needs a descriptor.`;
+        $(S.cfg.draft[bare].editing ? `w-desc-${bare}` : `w-edit-${bare}`)?.focus();
+        return;
+      }
       // A KYC wallet's optional source name follows the label editor's rule; a refused name
       // stays in its field with the reason and keeps the save closed (D67 §1, §6).
       syncDraft();

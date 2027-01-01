@@ -65,7 +65,11 @@
       $("cfg-pass").focus(); return;
     }
     if (!wallets.length) { err.textContent = "Add at least one wallet."; return; }
-    if (wallets.some(w => !w.descriptor)) { err.textContent = "Every wallet needs a descriptor."; return; }
+    const bare = wallets.findIndex(w => !w.descriptor);
+    if (bare >= 0) {
+      err.textContent = `${wallets[bare].name} needs a descriptor.`;
+      document.querySelectorAll("#cfg-wallets .w-desc")[bare]?.focus(); return;
+    }
     const body = {
       passphrase,
       wallets,

@@ -343,7 +343,8 @@
           </div>
           <div class="field">
             <label for="c-gap">Gap limit</label>
-            <input type="number" id="c-gap" min="1" max="1000" inputmode="numeric">
+            <input type="number" id="c-gap" min="1" max="1000" inputmode="numeric" aria-describedby="c-gap-hint">
+            <span class="hint field-hint" id="c-gap-hint">How many unused addresses in a row the app looks past before it stops. Raise it only if your wallet skipped more than this: coins further on aren't found.</span>
           </div>
         </div>
         <div class="actions">
