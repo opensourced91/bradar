@@ -105,8 +105,10 @@ refused import or confirm keeps its reason there, and the file input is emptied 
 read so the same file can be chosen again. Every Remove (a wallet, in its editor; the Lightning
 node) sits in a danger area at the bottom and asks inline. The Node section shows each
 connection as a summary line once it is set up, its form behind *Change*. Both gap-limit fields
-(Settings → Node and Setup) explain what the limit does beside the field; a wallet with no
-descriptor is named in the error, and the focus moves to its field.
+(Settings → Node and Setup) explain what the limit does beside the field; the page also refuses
+numbers the server could not read on both pages before sending (Settings before the passphrase
+ask, Setup before the request); a wallet with no descriptor is named in the error, and the
+focus moves to its field.
 
 ### Structure of `app.js`
 
