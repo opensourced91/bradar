@@ -1242,3 +1242,19 @@ async fn a_rebuilt_lnd_node_stops_both_lists_before_canceling_anything() {
         "the open invoice is not canceled on a rebuilt node"
     );
 }
+
+/// A settled invoice counts what was paid (`amt_paid_msat`), also when that is more than the
+/// `value_msat` asked; an open invoice shows the ask.
+#[tokio::test]
+async fn a_settled_invoice_reads_what_was_paid_and_an_open_invoice_the_ask() {
+    let fake = FakeLnd::start(Mode::Normal).await;
+    let mut paid =
+        fake_lnd::invoice_json(1, "SETTLED", 1_000, "overpaid", 1_700_000_000, 60, 1, false);
+    paid["amt_paid_msat"] = json!("1500");
+    let open = fake_lnd::invoice_json(2, "OPEN", 2_000, "open", 1_700_000_000, 60, 2, false);
+    fake.ledger().invoices = vec![paid, open];
+    let read = lnd(&fake, None).invoices(page(0, 10, false)).await.unwrap();
+    assert_eq!(read.len(), 2);
+    assert_eq!(read[0].amount_msat, 1_500, "settled: what was paid");
+    assert_eq!(read[1].amount_msat, 2_000, "open: the ask");
+}

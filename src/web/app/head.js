@@ -39,10 +39,17 @@
   // The second credential next to the session cookie: /unlock and /setup hand it to their page,
   // which keeps it here. localStorage belongs to this origin only (scheme, host AND port), so
   // another local web server — which does get the cookie — never sees it; every tab of this
-  // origin shares it. It changes with every unlock and is forgotten on Lock and on any 401.
+  // origin shares it. It changes with every unlock; a page forgets its own key on Lock and on
+  // any 401, leaving a newer key another tab stored after a new unlock in place.
   const KEY_ITEM = "bradar.key";
   const pageKey = prefs.read(KEY_ITEM);
-  const forgetKey = () => { try { window.localStorage.removeItem(KEY_ITEM); } catch (_) { /* gone */ } };
+  // Only this page's own key: another tab may have unlocked again and stored a new one.
+  const forgetKey = () => {
+    try {
+      if (window.localStorage.getItem(KEY_ITEM) !== pageKey) return;
+      window.localStorage.removeItem(KEY_ITEM);
+    } catch (_) { /* gone */ }
+  };
   // Every request to the app: the page key in its header (the browser adds the cookie).
   // THE RULE (D51): every request this page makes to a gated route goes through api() — never
   // an <img src>, a link, a form or a bare fetch, which send the cookie but not the header and
@@ -95,7 +102,7 @@
       sources: [],         // the report's KYC source names linked to unspent coins (null = Source not named), by index
       sourceInfo: [],      // aligned with `sources`: { source, first, last } — tagged withdrawal/deposit block times (D67 §4)
       spentSources: [],    // sources linked only to spent coins: { source, first, last } (D67 §4)
-      coins: null,         // Map "txid:vout" → the coin's notes, level, origin, linked coins, sources
+      coins: null,         // Map "txid:vout" → the coin's notes, level, origin, sources
       groups: [],          // the groups an observer could link, named ones first
       advice: [],          // what you can do, most serious first
       wallets: [],         // each wallet's fingerprint across its spends

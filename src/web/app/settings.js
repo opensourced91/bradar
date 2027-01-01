@@ -10,27 +10,42 @@
     if (name === "node" || name === "wallets") renderLightningSettings();
   }
 
-  async function loadConfig() {
+  // A config's wallets as editable draft rows (pure).
+  function draftWallets(list) {
+    return (list || []).map(w => ({
+      id: w.id ?? "", name: w.name, descriptor: w.descriptor, origin: walletOrigin(w.origin),
+      origin_source: walletOrigin(w.origin) === "kyc" && typeof w.origin_source === "string" ? w.origin_source : "",
+      kind: w.kind, source: w.source ?? null, chain: w.chain ?? null,
+      multisig: !!w.multisig, first_address: w.first_address, orig: { name: w.name, descriptor: w.descriptor }, editing: false,
+    }));
+  }
+
+  // `saved`: the section just saved — only its form takes the stored values, so unsaved typing
+  // in the others stays; without it (the first load, or a 409 reload) every form does.
+  async function loadConfig(saved = null) {
+    const fill = (...sections) => saved === null || sections.includes(saved);
     S.stale.cfg = false;
     try {
       const r = await api("/api/config");
       if (r.status === 401) return goHome();
       if (!r.ok) throw new Error((await r.text()) || `error ${r.status}`);
+      const prev = S.cfg.server;
       const c = await r.json();
       S.cfg.server = c;
-      S.cfg.draft = (c.wallets || []).map(w => ({
-        id: w.id ?? "", name: w.name, descriptor: w.descriptor, origin: walletOrigin(w.origin),
-        origin_source: walletOrigin(w.origin) === "kyc" && typeof w.origin_source === "string" ? w.origin_source : "",
-        kind: w.kind, source: w.source ?? null, chain: w.chain ?? null,
-        multisig: !!w.multisig, first_address: w.first_address, orig: { name: w.name, descriptor: w.descriptor }, editing: false,
-      }));
-      fillConnectionForm(c);
-      $("s-autolock").value = c.auto_lock_minutes ?? 15;
-      $("p-dust").value = c.dust_threshold_sats ?? 1000;
-      $("p-next").checked = c.check_next_spends !== false;
-      fillLightningForm(c);
+      if (saved === null || saved === "wallets") S.cfg.draft = draftWallets(c.wallets);
+      else if (saved === "lnacc") {
+        syncDraft(); // typing still in an open editor is a pending change too
+        S.cfg.draft = mergeWalletDraft(S.cfg.draft, prev?.wallets || [], c.wallets || []);
+      }
+      if (fill("connection")) fillConnectionForm(c);
+      if (fill("security")) $("s-autolock").value = c.auto_lock_minutes ?? 15;
+      if (fill("privacy")) {
+        $("p-dust").value = c.dust_threshold_sats ?? 1000;
+        $("p-next").checked = c.check_next_spends !== false;
+      }
+      if (fill("lightning")) fillLightningForm(c);
       showError("cfg-load-error", "");
-      renderWalletRows();
+      if (fill("wallets", "lnacc")) renderWalletRows();
       renderLightningSettings();
     } catch (e) {
       S.stale.cfg = true;
@@ -127,8 +142,34 @@
       </div>`;
   }
 
+  // Does this draft row differ from the wallet in force (pure)? Done only closes the editor.
+  function walletUnsaved(server, r) {
+    const w = r.orig && (server?.wallets || []).find(x => x.id === r.id);
+    const source = x => walletOrigin(x.origin) === "kyc" ? walletSource(x.origin_source) : "";
+    return !w || r.name.trim() !== w.name || r.descriptor.trim() !== w.descriptor.trim() ||
+      walletOrigin(r.origin) !== walletOrigin(w.origin) || source(r) !== source(w);
+  }
+  // The draft after saving the node's wallets (pure): unchanged rows take the stored wallets,
+  // a changed row keeps its edits and takes the stored markers (`source`, `chain`), removed and
+  // added rows stay, and the wallets the save added appear at the end.
+  function mergeWalletDraft(draft, before, after) {
+    const oldIds = new Set((before || []).map(w => w.id));
+    const stored = new Map((after || []).map(w => [w.id, w]));
+    const rows = draft.map(r => {
+      const w = r.id ? stored.get(r.id) : null;
+      if (!w) return r; // an added, unsaved row; a removed wallet has no row to reach here
+      if (!walletUnsaved({ wallets: after }, r)) return draftWallets([w])[0];
+      return { ...r, kind: w.kind, source: w.source ?? null, chain: w.chain ?? null,
+               multisig: !!w.multisig, first_address: w.first_address };
+    });
+    const kept = new Set(rows.map(r => r.id).filter(Boolean));
+    for (const w of after || []) if (!oldIds.has(w.id) && !kept.has(w.id)) rows.push(draftWallets([w])[0]);
+    return rows;
+  }
   function renderWalletRows() {
     const rows = S.cfg.draft;
+    const pending = rows.length !== (S.cfg.server?.wallets || []).length || rows.some(r => walletUnsaved(S.cfg.server, r));
+    $("w-unsaved").hidden = !pending;
     $("w-list").innerHTML = rows.length ? rows.map((w, i) => {
       if (w.editing) {
         return `
@@ -151,7 +192,7 @@
           (w.multisig ? ` <span class="warn-inline">verify it on your coordinator</span>` : "") + `</div>` : "";
       return `
         <div class="wrow">
-          <div class="wrow-head"><span class="wname">${esc(walletLabel(w.name, i))}${w.source === "node" && !changed ? ` <span class="tag">Lightning node</span>` : ""}</span>${w.kind && !changed ? `<span class="kind">${esc(w.kind)}</span>` : ""}</div>
+          <div class="wrow-head"><span class="wname">${esc(walletLabel(w.name, i))}${walletUnsaved(S.cfg.server, w) ? ` <span class="tag pend">not saved</span>` : ""}${w.source === "node" && !changed ? ` <span class="tag">Lightning node</span>` : ""}</span>${w.kind && !changed ? `<span class="kind">${esc(w.kind)}</span>` : ""}</div>
           <div class="wrow-line"><code class="desc" title="${esc(w.descriptor)}">${esc(w.descriptor.length > 72 ? `${w.descriptor.slice(0, 48)}…${w.descriptor.slice(-20)}` : w.descriptor)}</code></div>
           ${first}
           ${w.origin ? `<div class="wrow-line"><span class="muted">Origin</span> ${ORIGIN_NAMES[w.origin]}${w.origin === "kyc" && w.origin_source ? ` · <span class="muted">Source</span> ${esc(w.origin_source)}` : ""}</div>` : ""}
@@ -411,6 +452,20 @@
     return `Save auto-lock: lock after ${plural(values.auto_lock_minutes, "minute", "minutes")} without activity.`;
   }
 
+  // The refused number field and its sentence (pure): null when the server can read them all.
+  // A fraction, a negative, a port past 65535, or a value past its type's maximum; the ranges
+  // themselves are the server's to refuse, in its own words.
+  function numberError(section, v) {
+    const odd = (n, max = 4294967296) => !(Number.isInteger(n) && n >= 0 && n < max);
+    const portText = "The port must be a whole number from 1 to 65535.";
+    if (section === "connection" && odd(v.electrum_port, 65536)) return { id: "c-port", text: portText };
+    if (section === "connection" && odd(v.gap_limit)) return { id: "c-gap", text: "The gap limit must be a whole number from 1 to 1000." };
+    if (section === "security" && odd(v.auto_lock_minutes)) return { id: "s-autolock", text: "Auto-lock must be a whole number of minutes from 1 to 720." };
+    if (section === "privacy" && odd(v.dust_threshold_sats, 2 ** 64)) return { id: "p-dust", text: "The dust threshold must be a whole number of sats from 1 to 100,000." };
+    if (section === "lightning" && !v.lightning.remove && odd(v.lightning.port, 65536)) return { id: "ln-port", text: portText };
+    return null;
+  }
+
   // Save one section: check what can be checked here, then ask for the passphrase. `preset`:
   // the values (the node's wallets, a removal) instead of the form's; `key`: another ask than
   // the section's own (the removal of the Lightning node).
@@ -442,11 +497,25 @@
         return;
       }
     }
+    const bad = numberError(section, values);
+    if (bad) { err.textContent = bad.text; $(bad.id)?.focus(); return; }
     let okLabel = section === "lightning" && values.lightning.remove ? "Remove" : "Save";
     let forgetting = [];
     if (section === "wallets") {
       if (!values.wallets.length) { err.textContent = "Add at least one wallet."; return; }
-      if (values.wallets.some(w => !w.descriptor)) { err.textContent = "Every wallet needs a descriptor."; return; }
+      const bare = values.wallets.findIndex(w => !w.descriptor);
+      if (bare >= 0) {
+        const row = S.cfg.draft[bare];
+        err.textContent = `${walletLabel(values.wallets[bare].name, bare)} needs a descriptor.`;
+        if (!row.editing) {
+          row.editing = true;
+          row.removeAsk = false;
+          if (walletOrigin(row.origin) === "kyc") loadLabelSources(true);
+          renderWalletRows();
+        }
+        $(`w-desc-${bare}`)?.focus();
+        return;
+      }
       // A KYC wallet's optional source name follows the label editor's rule; a refused name
       // stays in its field with the reason and keeps the save closed (D67 §1, §6).
       syncDraft();
@@ -535,7 +604,7 @@
     if (section === "lnacc") { S.ln.acc = { loading: false, data: null, error: "", ticked: new Set() }; renderAccounts(); }
     S.recv = { wallet: S.recv.wallet, data: null, error: "", gen: S.recv.gen + 1, editing: false,
                checked: false, paid: false, pendingCheck: false, stale: true, req: null, recheckAfter: false };
-    await loadConfig();
+    await loadConfig(section);
     await loadPortfolio();
     return "";
   }
@@ -723,6 +792,7 @@
   async function changePassphrase() {
     const err = $("pw-error");
     err.textContent = "";
+    $("pw-saved").textContent = "";
     const current = $("pw-current").value;
     const next = $("pw-new").value;
     if (!current) { err.textContent = "Enter your current passphrase."; $("pw-current").focus(); return; }
@@ -744,7 +814,7 @@
       });
       if (r.status === 200) {
         for (const id of ["pw-current", "pw-new", "pw-confirm"]) $(id).value = "";
-        toast("Passphrase changed — use the new one next time you unlock");
+        $("pw-saved").innerHTML = `<span aria-hidden="true">✓</span> Passphrase changed — use the new one next time you unlock.`;
       } else if (r.status === 401) {
         goHome();
       } else {

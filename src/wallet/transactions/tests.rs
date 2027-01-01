@@ -1249,3 +1249,37 @@ fn a_label_search_pages_from_its_matches_across_distributions_and_live_inserts()
     .unwrap();
     assert!(second.items.iter().all(|i| i.height < 9_000));
 }
+
+// A label search under a wallet filter shows that wallet's own amount, and its pages lose no
+// match when several share one block.
+#[test]
+fn a_label_search_keeps_the_wallets_net_and_pages_within_a_block() {
+    let mut d = db("search_net_and_ties");
+    // One tx pays both wallets; four more sit in the same block.
+    let outs = vec![out(0, 1_000, "a_recv"), out(1, 7_000, "b_recv")];
+    put(&mut d, &id(1), 100, Vec::new(), outs);
+    for n in 2..=5 {
+        let outs = vec![out(0, i64::from(n), "a_recv")];
+        put(&mut d, &id(n), 100, Vec::new(), outs);
+    }
+    let only: HashSet<String> = (1..=5).map(id).collect();
+    for limit in 1..=3 {
+        let (mut got, mut before) = (Vec::new(), None);
+        loop {
+            let q = ListQuery {
+                wallet: Some("A".into()),
+                tx_type: None,
+                before: before.take(),
+                limit,
+            };
+            let page = list(&d.conn, &known(), &q, &LabelIndex::default(), Some(&only)).unwrap();
+            got.extend(page.items.into_iter().map(|i| (i.txid, i.net)));
+            match page.next_cursor {
+                Some(c) => before = Some(Cursor::parse(&c).unwrap()),
+                None => break,
+            }
+        }
+        let expected = [(5, 5), (4, 4), (3, 3), (2, 2), (1, 1_000)];
+        assert_eq!(got, expected.map(|(n, net)| (id(n), net)), "limit {limit}");
+    }
+}

@@ -175,6 +175,8 @@
       : `<span class="nolvl">No notes</span>`;
     return `${level}${keyMark(c)}`;
   }
+  // The coins of coin `ref`'s group, itself included; [] when it is in none.
+  const groupCoins = ref => S.privacy.groups[S.privacy.groupOf.get(ref)]?.coins ?? [];
   // The letter of coin `ref`'s group ("B"), or "" when it is linked to no other coin.
   function groupLetter(ref) {
     const g = S.privacy.groups[S.privacy.groupOf.get(ref)];
@@ -238,7 +240,7 @@
     ];
     let linkLine = "";
     if (c) {
-      const linked = Array.isArray(c.linked) ? c.linked.length : 0;
+      const linked = Math.max(0, groupCoins(ref).length - 1);
       const letter = groupLetter(ref);
       linkLine = linked
         ? `<button type="button" class="btn-link" data-pv-group="${esc(ref)}">${esc(`${letter ? `Group ${letter} · linked` : "Linked"} with ${fmtNum(linked)} other coin${linked === 1 ? "" : "s"}`)}</button>`
@@ -394,7 +396,7 @@
   function showCoinGroup(ref) {
     const c = S.privacy.coins?.get(ref);
     if (!c) return;
-    S.coins.group = { ref, refs: new Set([ref, ...(Array.isArray(c.linked) ? c.linked : [])]) };
+    S.coins.group = { ref, refs: new Set([ref, ...groupCoins(ref)]) };
     renderCoins();
     $("coins-group-clear").focus();
   }

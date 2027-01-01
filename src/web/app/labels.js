@@ -295,11 +295,13 @@
     renderLabelsSection();
   }
   async function chooseImport() {
+    $("lbl-imported").textContent = "";
     const f = $("lbl-file").files && $("lbl-file").files[0];
     showError("lbl-import-error", "");
     if (!f) return;
     if (f.size > IMPORT_MAX) { resetImport(); showError("lbl-import-error", "This file is larger than 64 MB."); return; }
     const buf = await f.arrayBuffer();
+    $("lbl-file").value = ""; // so choosing the same file again, once corrected, is a change
     Object.assign(S.labels, { file: buf, fileName: f.name, age: isAge(buf), preview: null });
     renderLabelsSection();
     if (S.labels.age) $("lbl-import-pass").focus();
@@ -367,8 +369,8 @@
     $("lbl-preview").hidden = !p;
     $("lbl-preview").innerHTML = p ? previewHTML(p) : "";
   }
-  // The confirm's toast (pure): what was written, and what was dropped because it no longer
-  // matches your wallets (one was removed, a pending transaction left the mempool…).
+  // The confirm's result line (pure): what was written, and what was dropped because it no
+  // longer matches your wallets (one was removed, a pending transaction left the mempool…).
   function importedText(j) {
     const dropped = j.dropped ? ` · ${fmtNum(j.dropped)} no longer match your wallets` : "";
     return `Imported ${plural(j.imported, "label", "labels")}${dropped}`;
@@ -388,7 +390,7 @@
         const j = await r.json();
         resetImport();
         if (focusIdle()) $("lbl-choose").focus({ preventScroll: true });
-        toast(importedText(j));
+        $("lbl-imported").textContent = importedText(j);
         loadLabelCounts();
         afterLabelsChanged();
       } else if (r.status === 429) {

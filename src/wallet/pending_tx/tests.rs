@@ -322,3 +322,47 @@ fn depths_follow_unconfirmed_chains_and_saturate() {
     assert_eq!((of(&chain[25]), of(&chain[30])), (26, 26)); // saturated
     assert_eq!(of(&orphan), 2);
 }
+
+// Under a wallet filter a pending row shows that wallet's amount, not the net of all wallets.
+#[test]
+fn a_filtered_pending_row_shows_that_wallets_net() {
+    let two = |address: &str| match address {
+        A => Some(("W".to_string(), 0, 0)),
+        X => Some(("V".to_string(), 0, 1)),
+        _ => None,
+    };
+    let t = tx(&[foreign()], &[(A, 5_000), (X, 900)], Sequence::MAX);
+    let p = assemble(&t, 0, 1, 140, &HashMap::new(), &two).unwrap();
+    let order = ["W".to_string(), "V".to_string()];
+    let net = |wallet| {
+        summaries(
+            std::slice::from_ref(&p),
+            &order,
+            wallet,
+            None,
+            &HashMap::new(),
+        )
+        .unwrap()[0]
+            .net
+    };
+    assert_eq!(
+        (net(None), net(Some("W")), net(Some("V"))),
+        (5_900, 5_000, 900)
+    );
+}
+
+// The fee is known only when every input is: a partly known sum is not a fee. Zero is a fee.
+#[test]
+fn a_partly_known_input_sum_is_no_fee_and_zero_is_one() {
+    let coin = foreign();
+    let other = OutPoint::new(coin.txid, 8);
+    let known: HashMap<Outpoint, SpentOutput> =
+        [(sync::outpoint_key(&coin), (10_000, Some(A.to_string())))].into();
+    let t = tx(&[coin, other], &[(X, 6_000)], Sequence::MAX);
+    assert_eq!(assemble(&t, 0, 1, 140, &known, &owner).unwrap().fee, None);
+    let free = tx(&[coin], &[(X, 10_000)], Sequence::MAX);
+    assert_eq!(
+        assemble(&free, 0, 1, 140, &known, &owner).unwrap().fee,
+        Some(0)
+    );
+}

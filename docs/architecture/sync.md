@@ -535,8 +535,8 @@ any same-origin GET.
   banner "New transactions · Show" appears instead (Show = reload).
 - Every reconnection after the first sets `reloadAll`, so the first state it delivers triggers
   exactly one full reload.
-- On `locked` → forget the page key, `/`. On an error the page asks `GET /api/live`: 401 → the
-  same; otherwise it lets the
+- On `locked` → forget this page's key if it is still the stored one, `/`. On an error the page
+  asks `GET /api/live`: 401 → the same; otherwise it lets the
   browser retry (every 3 s, the `retry:` field), or opens a new `EventSource` if the browser gave
   up.
 - **The pill** is `pillModel(view, now, down)` (pure): text per phase — *Connecting to your

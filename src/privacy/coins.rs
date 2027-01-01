@@ -14,11 +14,11 @@
 //!   KYC itself — the origin from a label tag, else its wallet's default
 //!   ([`HistoryIndex::coin_origin`]); it carries the named sources linked to it when there are
 //!   any (D67 §5);
-//! - its **level** (the most serious note; `None` without notes), the other unspent coins of
-//!   its group (`linked`), its effective origin, whether its group holds a coin known to a KYC
-//!   source (a KYC coin or one spent in a deposit, D67 §2), the indexes in the report's source
-//!   list of the sources linked to it (D67 §3), and the report's sources with their tagged
-//!   dates and the sources linked only to spent coins (D67 §4);
+//! - its **level** (the most serious note; `None` without notes), its effective origin, whether
+//!   its group holds a coin known to a KYC source (a KYC coin or one spent in a deposit, D67
+//!   §2), the indexes in the report's source list of the sources linked to it (D67 §3), and the
+//!   report's sources with their tagged dates and the sources linked only to spent coins (D67
+//!   §4);
 //! - whether its **public key is visible on the blockchain** (D66) — a separate fact, not a
 //!   privacy note and never part of its level: a Taproot output key is always in the output; a
 //!   hashed address (`P2pkh`, `P2wpkh`, `P2sh`, `P2wsh`) shows its key or script if a spend from
@@ -28,7 +28,7 @@
 use super::graph::Graph;
 use super::sources::{self, Knows, ReportSources, SourceInfo, SourceTable};
 use super::{Coin, FindingKind, HistoryIndex, HistoryTx, Level, ScriptType, Settings};
-use crate::labels::{Origin, OriginFrom, outpoint_ref};
+use crate::labels::{Origin, OriginFrom};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -65,9 +65,10 @@ pub enum KeyVisible {
 }
 
 /// The privacy of one unspent coin. Serialized e.g. `{"txid": "…", "vout": 1, "level":
-/// "caution", "notes": [{"kind": "peel_chain", "length": 3, "level": "caution"}], "linked":
-/// ["…:0"], "origin": "unknown", "origin_default": false, "kyc_linked": false,
-/// "sources": [0], "key_visible": "taproot"}`.
+/// "caution", "notes": [{"kind": "peel_chain", "length": 3, "level": "caution"}],
+/// "origin": "unknown", "origin_default": false, "kyc_linked": false,
+/// "sources": [0], "key_visible": "taproot"}`. Its group, and with it the other unspent coins
+/// linked to it, is the report's `groups`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoinPrivacy {
     /// The tx that created the coin.
@@ -78,8 +79,6 @@ pub struct CoinPrivacy {
     pub level: Option<Level>,
     /// Its notes, most serious first.
     pub notes: Vec<CoinNote>,
-    /// The other unspent coins of its group (`txid:vout`), in the order of [`analyze_with`]'s list.
-    pub linked: Vec<String>,
     /// Its effective origin: from your label tags, else its wallet's default.
     pub origin: Origin,
     /// The origin is its wallet's default (Settings → Wallets): no label tag decided it.
@@ -195,20 +194,10 @@ pub fn analyze_with(
         }
     }
 
-    // Unspent coins per group, for `linked`.
+    // Which group each unspent coin belongs to.
     let group_of = |t: usize, o: usize| -> Option<usize> {
         txs[t].view.outputs[o].address.and_then(|a| graph.group(a))
     };
-    let mut members: HashMap<usize, Vec<String>> = HashMap::new();
-    for &(t, o) in coins {
-        if let Some(group) = group_of(t, o) {
-            let n = txs[t].view.outputs[o].n;
-            members
-                .entry(group)
-                .or_default()
-                .push(outpoint_ref(txs[t].txid, n));
-        }
-    }
 
     // D66: the addresses spent from in your history (one pass over the inputs, only yours) and
     // how many unspent coins sit at each address — the data for `key_visible`. Borrowed from
@@ -297,7 +286,6 @@ pub fn analyze_with(
         .map(|(ci, &(t, o))| {
             let tx = &txs[t];
             let out = &tx.view.outputs[o];
-            let own = outpoint_ref(tx.txid, out.n);
             let group = group_of(t, o);
             let mut notes: Vec<CoinNote> = findings
                 .entry(t)
@@ -318,17 +306,12 @@ pub fn analyze_with(
                 .collect();
             notes.extend(kyc_note(origin.origin, kyc, named_sources));
             notes.sort_by_key(|n| Reverse(n.level));
-            let linked = group
-                .and_then(|g| members.get(&g))
-                .map(|m| m.iter().filter(|c| **c != own).cloned().collect())
-                .unwrap_or_default();
             let key_visible = key_visible(out, &spent_from, &unspent_at);
             CoinPrivacy {
                 txid: tx.txid.to_string(),
                 vout: out.n,
                 level: notes.iter().map(|n| n.level).max(),
                 notes,
-                linked,
                 origin: origin.origin,
                 origin_default: origin.wallet_default,
                 origin_from: origin.tag_from,

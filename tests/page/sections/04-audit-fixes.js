@@ -41,8 +41,8 @@
     check($("lbl-import-error").textContent.includes("blocked") && !$("lbl-import-error").textContent.includes("doesn't open"),
           "Import: blocked, not 'this passphrase doesn't open the file'");
     // On the page: the confirm says what no longer matched; a 429 keeps the preview.
-    eq(BT.importedText({ imported: 12, dropped: 3 }), "Imported 12 labels · 3 no longer match your wallets", "toast: imported · dropped");
-    eq(BT.importedText({ imported: 1, dropped: 0 }), "Imported 1 label", "toast: nothing dropped, nothing said");
+    eq(BT.importedText({ imported: 12, dropped: 3 }), "Imported 12 labels · 3 no longer match your wallets", "imported · dropped");
+    eq(BT.importedText({ imported: 1, dropped: 0 }), "Imported 1 label", "nothing dropped, nothing said");
     routes.unshift(["/api/labels/import", [200, { ...preview, token: "u".repeat(64) }]]);
     $("lbl-file").dispatch("change"); await settle();
     routes.unshift(["/api/labels/import/confirm", [429, "busy — try again in a moment"]]);
@@ -50,7 +50,7 @@
     check(!$("lbl-preview").hidden && $("lbl-import-error").textContent.startsWith("Busy"), "a busy confirm keeps the preview");
     routes.unshift(["/api/labels/import/confirm", [200, { imported: 2, dropped: 3 }]]);
     $("lbl-preview").click(targetFor(tagsIn($("lbl-preview").innerHTML, (n, a) => n === "button" && a["data-import"] === "yes")[0])); await settle();
-    eq($("toast").textContent, "Imported 2 labels · 3 no longer match your wallets", "the confirm's toast counts the dropped records");
+    eq($("lbl-imported").textContent, "Imported 2 labels · 3 no longer match your wallets", "the confirm's result counts the dropped records");
     // A saved config drops a waiting import on the page too (the server already did).
     $("lbl-file").dispatch("change"); await settle();
     check(!$("lbl-preview").hidden, "(a preview is waiting)");
@@ -396,4 +396,70 @@
       $("act-type").value = "sent"; $("act-type").dispatch("change"); await settle();
       check(BT.S.edit === null && !$("lbl-edit-input").isConnected,
             "a failed new filter closes the label editor its rows held");
+    }
+
+    // ---- 20. the page key: a late tab leaves a newer tab's key in place ----
+    {
+      const NEW_KEY = "n".repeat(64);
+      // Two pages share the storage. This page loaded with PAGE_KEY; another page unlocked
+      // again and stored NEW_KEY. A late 401 here must not remove the newer key.
+      BT = boot({ hash: "#overview" }); await settle();
+      storage["bradar.key"] = NEW_KEY;
+      routes.unshift(["/api/portfolio/stored", [401, "locked"]]);
+      sources[0].emit("state", { ...liveState, version: liveState.version + 1 }); await settle();
+      eq([storage["bradar.key"], G.location.href], [NEW_KEY, "/"],
+         "a late 401 in a tab with an old key leaves the newer tab's key in place");
+      // Reloading the newer tab still finds its key and sends it.
+      BT = boot({ hash: "#overview", keepStorage: true }); await settle();
+      check(fetchLog.length > 0 && fetchLog.every(f => f.headers["X-BT-Key"] === NEW_KEY) &&
+            sources[0].url === `/api/events?k=${NEW_KEY}`,
+            "the newer tab reloads with its key still stored");
+
+      // The suspended tab's stream delivers `locked` after the new unlock stored its key.
+      BT = boot({ hash: "#overview" }); await settle();
+      storage["bradar.key"] = NEW_KEY;
+      sources[0].emit("locked", {}); await settle();
+      eq([storage["bradar.key"], G.location.href], [NEW_KEY, "/"],
+         "a late locked event in an old tab leaves the newer key in place");
+
+      // The stream broke and GET /api/live answers 401: the other 401 path to goHome.
+      BT = boot({ hash: "#overview" }); await settle();
+      storage["bradar.key"] = NEW_KEY;
+      routes.unshift(["/api/live", [401, "locked"]]);
+      sources[0].emit("error", {}); await settle();
+      eq([storage["bradar.key"], G.location.href], [NEW_KEY, "/"],
+         "a 401 on /api/live in an old tab leaves the newer key in place");
+
+      // The same key: an ended session's own key is still removed.
+      BT = boot({ hash: "#overview" }); await settle();
+      routes.unshift(["/api/portfolio/stored", [401, "locked"]]);
+      sources[0].emit("state", { ...liveState, version: liveState.version + 1 }); await settle();
+      check(!("bradar.key" in storage) && G.location.href === "/",
+            "a 401 with this page's own key still removes it");
+
+      // No stored key (another tab already forgot it): nothing is removed or recreated.
+      BT = boot({ hash: "#overview" }); await settle();
+      delete storage["bradar.key"];
+      routes.unshift(["/api/portfolio/stored", [401, "locked"]]);
+      sources[0].emit("state", { ...liveState, version: liveState.version + 1 }); await settle();
+      check(!("bradar.key" in storage) && G.location.href === "/",
+            "a 401 with no stored key leaves storage without one");
+
+      // Lock in the newer tab sends its key and removes it.
+      storage["bradar.key"] = NEW_KEY;
+      BT = boot({ hash: "#overview", keepStorage: true }); await settle();
+      routes.unshift(["/logout", [303, ""]]);
+      $("lock").click(); await settle();
+      check(fetchLog.some(f => f.url === "/logout" && f.headers["X-BT-Key"] === NEW_KEY) &&
+            !("bradar.key" in storage) && G.location.href === "/",
+            "Lock in the newer tab sends its key and removes it");
+
+      // Lock in the old tab (its key no longer matches the session) leaves the newer key.
+      BT = boot({ hash: "#overview" }); await settle();
+      storage["bradar.key"] = NEW_KEY;
+      routes.unshift(["/logout", [303, ""]]);
+      $("lock").click(); await settle();
+      check(fetchLog.some(f => f.url === "/logout" && f.headers["X-BT-Key"] === PAGE_KEY) &&
+            storage["bradar.key"] === NEW_KEY && G.location.href === "/",
+            "Lock in the old tab leaves the newer tab's key in place");
     }

@@ -193,6 +193,8 @@
     routes.unshift(["/api/config", [200, newerCfg]]);
     fetchLog.length = 0;
     $("s-autolock").value = "30";
+    $("c-gap").value = "55";
+    $("p-dust").value = "4321";
     await saveWith("s-save", "s", "pw");
     const stalePosts = fetchLog.filter(c => c.url === "/config");
     const stalePostAt = fetchLog.findIndex(c => c.url === "/config");
@@ -208,6 +210,8 @@
           "on 409 the confirm closes and the message says what happened and that typing may be lost");
     eq([$("s-autolock").value, BT.S.cfg.server.revision, JSON.parse(stalePosts[0].body).revision],
        [45, 7, 0], "the page shows the current settings; the refused save carried the old revision");
+    eq([String($("c-gap").value), String($("p-dust").value)], ["20", "1000"],
+       "on 409 the full reload still refills every section, not only the saved one");
     routes.unshift(["/config", [200, ""]]);
     routes.unshift(["/api/config", [200, newerCfg]]);
     fetchLog.length = 0;
@@ -496,3 +500,312 @@
     const setupPage = readFile(`${root}/src/web/setup.html`).replace(/\s+/g, " ");
     check(setupPage.includes("if you forget it, you re-enter your descriptors, and your labels come back only from a labels export or older copies of vault.age and history.db, if you still know the passphrase that opens them."),
           "the Setup page says labels come back only from a labels export or older copies of the old files, which need a passphrase you still know");
+
+    // ---- saving one section leaves the typing in the other sections alone ----
+    {
+      const wHtml = () => $("w-list").innerHTML;
+      const wBtn = (act, i) => targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === act && a["data-i"] === String(i))[0]);
+      const typedIn = async () => {
+        $("c-tor").value = "127.0.0.1:9150";
+        $("c-onion").value = "x".repeat(56) + ".onion";
+        $("c-port").value = "50002";
+        $("c-gap").value = "55";
+        $("s-autolock").value = "30";
+        $("p-dust").value = "4321";
+        $("p-next").checked = false;
+        $("ln-onion").value = "y".repeat(56) + ".onion";
+        $("ln-port").value = "8080";
+        $("ln-mac-hex").value = "00";
+        $("w-list").click(wBtn("w-edit", 1)); await settle();
+        $("w-name-1").value = "Typed name";
+        $("w-list").click(wBtn("w-done", 1)); await settle();
+      };
+      const TYPED = { "c-gap": "55", "s-autolock": "30", "p-dust": "4321", "ln-onion": "y".repeat(56) + ".onion", "ln-port": "8080" };
+      const SAVE_ONE = [
+        { section: "connection", k: "c", save: "c-save", own: ["c-gap"], settled: () => String($("c-gap").value) === "20" },
+        { section: "security", k: "s", save: "s-save", own: ["s-autolock"], settled: () => String($("s-autolock").value) === "15" },
+        { section: "privacy", k: "p", save: "p-save", own: ["p-dust"], settled: () => String($("p-dust").value) === "1000" && $("p-next").checked === true },
+        { section: "lightning", k: "ln", save: "ln-save", own: ["ln-onion", "ln-port"],
+          settled: () => $("ln-onion").value === "" && $("ln-port").value === "" },
+        { section: "wallets", k: "w", save: "w-save", own: ["w-name-1"],
+          settled: () => !wHtml().includes("Typed name") },
+      ];
+      for (const c of SAVE_ONE) {
+        BT = boot({ hash: "#settings" }); await settle();
+        BT.showSection(c.section === "connection" || c.section === "lightning" ? "node" : c.section); await settle();
+        await typedIn();
+        routes.unshift(["/config", [200, ""]]);
+        await saveWith(c.save, c.k, "pw");
+        const fieldsOk = Object.entries(TYPED).every(([id, v]) => c.own.includes(id) || $(id).value === v);
+        const nextOk = c.section === "privacy" ? $("p-next").checked === true : $("p-next").checked === false;
+        const walletOk = c.section === "wallets" ? !wHtml().includes("Typed name") : wHtml().includes("Typed name");
+        check(fieldsOk && nextOk && walletOk, `saving ${c.section} leaves typing in every other section and the changed wallet alone`);
+        check(c.settled(), `saving ${c.section} refills its own fields from the stored settings`);
+      }
+      // Typing in an open wallet editor survives a save in another section too.
+      BT = boot({ hash: "#settings" }); await settle();
+      $("w-list").click(wBtn("w-edit", 1)); await settle();
+      $("w-name-1").value = "Still typing";
+      $("c-gap").value = "55";
+      routes.unshift(["/config", [200, ""]]);
+      await saveWith("s-save", "s", "pw");
+      check($("w-name-1").value === "Still typing" && wHtml().includes('id="w-name-1"') && $("c-gap").value === "55",
+            "saving another section keeps the open wallet editor and its typing");
+    }
+
+    // ---- the page refuses a number the server cannot read, before the passphrase ----
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      BT.showSection("node"); await settle();
+      const base = { "c-port": "50001", "c-gap": "20", "s-autolock": "15", "p-dust": "1000", "ln-port": "8080" };
+      const setBase = () => { for (const [id, v] of Object.entries(base)) $(id).value = v; };
+      $("ln-onion").value = "a".repeat(56) + ".onion";
+      $("ln-mac-hex").value = "00";
+      const refuses = async (saveId, field, value, errId, sentence) => {
+        setBase();
+        $(field).value = value;
+        $(saveId).click(); await settle();
+        check($(errId).textContent === sentence && document.activeElement === $(field) && !BT.S.cfg.ask &&
+              fetchLog.every(c => c.url !== "/config"),
+              `${field} = ${value}: refused beside Save before the passphrase, focus on the field — ${sentence}`);
+      };
+      await refuses("c-save", "c-port", "70000", "c-error", "The port must be a whole number from 1 to 65535.");
+      await refuses("c-save", "c-port", "50001.5", "c-error", "The port must be a whole number from 1 to 65535.");
+      await refuses("c-save", "c-port", "-1", "c-error", "The port must be a whole number from 1 to 65535.");
+      await refuses("c-save", "c-gap", "1.5", "c-error", "The gap limit must be a whole number from 1 to 1000.");
+      await refuses("c-save", "c-gap", "-5", "c-error", "The gap limit must be a whole number from 1 to 1000.");
+      await refuses("c-save", "c-gap", "4294967296", "c-error", "The gap limit must be a whole number from 1 to 1000.");
+      await refuses("s-save", "s-autolock", "15.5", "s-error", "Auto-lock must be a whole number of minutes from 1 to 720.");
+      await refuses("s-save", "s-autolock", "-1", "s-error", "Auto-lock must be a whole number of minutes from 1 to 720.");
+      await refuses("s-save", "s-autolock", "4294967296", "s-error", "Auto-lock must be a whole number of minutes from 1 to 720.");
+      await refuses("p-save", "p-dust", "1000.5", "p-error", "The dust threshold must be a whole number of sats from 1 to 100,000.");
+      await refuses("p-save", "p-dust", "-100", "p-error", "The dust threshold must be a whole number of sats from 1 to 100,000.");
+      await refuses("p-save", "p-dust", String(2 ** 64), "p-error", "The dust threshold must be a whole number of sats from 1 to 100,000.");
+      await refuses("ln-save", "ln-port", "70000", "ln-error", "The port must be a whole number from 1 to 65535.");
+      // What the server can read stays its own to refuse: a range or an empty field opens the ask.
+      setBase();
+      $("c-gap").value = "5000";
+      $("c-save").click(); await settle();
+      check(!!BT.S.cfg.ask && $("c-error").textContent === "", "a range the server owns (gap limit 5000) still opens the passphrase ask");
+      $("c-ask-no").click(); await settle();
+      setBase();
+      $("c-port").value = "";
+      $("c-save").click(); await settle();
+      check(!!BT.S.cfg.ask, "an empty port still opens the ask (the server's range message says why)");
+      $("c-ask-no").click(); await settle();
+      // Also for the dust threshold: above u32 it is still readable by the server.
+      setBase();
+      $("p-dust").value = "5000000000";
+      $("p-save").click(); await settle();
+      check(!!BT.S.cfg.ask, "a dust threshold above u32 but in u64 opens the ask (its range is the server's)");
+      $("p-ask-no").click(); await settle();
+    }
+
+    // ---- a change in the wallet list says "not saved" until saved or put back ----
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      const wHtml = () => $("w-list").innerHTML;
+      const wBtn = (act, i) => targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === act && a["data-i"] === String(i))[0]);
+      const idxHtml = readFile(`${root}/src/web/index.html`);
+      check(/id="w-unsaved"[^>]*hidden>Changes not saved yet: press Save wallets to keep them\.<\/span>/.test(idxHtml),
+            "the Save wallets line says that changes are not saved yet");
+      check($("w-unsaved").hidden && !wHtml().includes("not saved"), "wallets as stored: no not-saved mark");
+      // Done with a change: the row and the Save line say it is not saved yet.
+      $("w-list").click(wBtn("w-edit", 1)); await settle();
+      $("w-origin-1").value = "non_kyc";
+      $("w-list").click(wBtn("w-done", 1)); await settle();
+      check(!$("w-unsaved").hidden && wHtml().includes('<span class="tag pend">not saved</span>'),
+            "Done with a change: the row and the Save wallets line say it is not saved");
+      // Saving another section leaves the draft and its mark alone.
+      routes.unshift(["/config", [200, ""]]);
+      await saveWith("s-save", "s", "pw");
+      check(!$("w-unsaved").hidden && wHtml().includes("not saved"), "saving another section keeps the not-saved mark");
+      // Back to the stored value: both marks go.
+      $("w-list").click(wBtn("w-edit", 1)); await settle();
+      $("w-origin-1").value = "";
+      $("w-list").click(wBtn("w-done", 1)); await settle();
+      check($("w-unsaved").hidden && !wHtml().includes("not saved"), "back to the stored value: the not-saved marks go");
+      // A rename, undone the same way; then an added wallet, removed again.
+      $("w-list").click(wBtn("w-edit", 1)); await settle();
+      $("w-name-1").value = "Daily";
+      $("w-list").click(wBtn("w-done", 1)); await settle();
+      check(!$("w-unsaved").hidden && wHtml().includes("not saved"), "a renamed wallet is marked not saved too");
+      $("w-add").click(); await settle();
+      $("w-name-3").value = "Spare";
+      $("w-list").click(wBtn("w-done", 3)); await settle();
+      check(!$("w-unsaved").hidden && (wHtml().match(/not saved/g) || []).length === 2, "a new wallet is marked not saved beside the changed one");
+      $("w-list").click(wBtn("w-edit", 3)); await settle();
+      $("w-list").click(targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === "w-remove-ask")[0])); await settle();
+      $("w-list").click(targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === "w-remove")[0])); await settle();
+      check(!$("w-unsaved").hidden && (wHtml().match(/not saved/g) || []).length === 1, "a removed new wallet leaves the renamed one marked");
+      // Saving wallets: the marks go with the saved values.
+      $("w-list").click(wBtn("w-edit", 1)); await settle();
+      $("w-name-1").value = "Taproot";
+      $("w-list").click(wBtn("w-done", 1)); await settle();
+      check($("w-unsaved").hidden, "the rename undone: no mark");
+      $("w-list").click(wBtn("w-edit", 1)); await settle();
+      $("w-origin-1").value = "non_kyc";
+      $("w-list").click(wBtn("w-done", 1)); await settle();
+      const savedCfg = JSON.parse(JSON.stringify(config));
+      savedCfg.wallets[1].origin = "non_kyc";
+      savedCfg.revision = 1;
+      routes.unshift(["/config", [200, ""]]);
+      routes.unshift(["/api/config", [200, savedCfg]]);
+      await saveWith("w-save", "w", "pw");
+      check($("w-unsaved").hidden && !wHtml().includes("not saved") && wHtml().includes("Origin</span> non-KYC"),
+            "saved: the stored value shows without a not-saved mark");
+      // A removed wallet shows the Save line only: no row is left to tag.
+      BT = boot({ hash: "#settings" }); await settle();
+      $("w-list").click(wBtn("w-edit", 2)); await settle();
+      $("w-list").click(targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === "w-remove-ask")[0])); await settle();
+      $("w-list").click(targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === "w-remove")[0])); await settle();
+      check(!$("w-unsaved").hidden && !wHtml().includes("not saved"), "a wallet removed from the list: the Save wallets line alone says not saved");
+    }
+
+    // ---- change passphrase: the result stays beside the button ----
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      BT.showSection("security"); await settle();
+      const idxHtml = readFile(`${root}/src/web/index.html`);
+      check(idxHtml.includes('<span class="saved" id="pw-saved" role="status" aria-live="polite"></span>'),
+            "Change passphrase has its own status line beside the button");
+      routes.unshift(["/passphrase", [200, ""]]);
+      $("pw-current").value = "old passphrase words";
+      $("pw-new").value = "new passphrase words";
+      $("pw-confirm").value = "new passphrase words";
+      $("pw-change").click(); await settle();
+      check($("pw-saved").textContent === "✓ Passphrase changed — use the new one next time you unlock." &&
+            $("pw-saved").innerHTML.startsWith('<span aria-hidden="true">✓</span>') &&
+            $("toast").textContent !== "Passphrase changed — use the new one next time you unlock",
+            "Change passphrase: the confirmation stays beside the button, not in a toast");
+      eq([$("pw-current").value, $("pw-new").value, $("pw-confirm").value], ["", "", ""], "…the fields are emptied");
+      BT.renderAll(); await settle();
+      check($("pw-saved").textContent.includes("Passphrase changed"), "…and stays after a redraw");
+      $("pw-current").value = "old passphrase words"; $("pw-new").value = $("pw-confirm").value = "short";
+      $("pw-change").click(); await settle();
+      check($("pw-saved").textContent === "" && $("pw-error").textContent.includes("at least 12"),
+            "a new try clears the old confirmation");
+    }
+
+    // ---- missing descriptor: name the wallet and focus its field; the gap limit is explained ----
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      $("w-add").click(); await settle();
+      $("w-save").click(); await settle();
+      check($("w-error").textContent === "Wallet 4 needs a descriptor." && document.activeElement === $("w-desc-3") && !BT.S.cfg.ask,
+            "Settings: a wallet with no descriptor is named and its field focused, before the passphrase");
+      $("w-name-3").value = "Spare";
+      $("w-save").click(); await settle();
+      check($("w-error").textContent === "Spare needs a descriptor." && document.activeElement === $("w-desc-3"),
+            "…a named wallet is called by its name");
+      BT = boot({ hash: "#settings" }); await settle();
+      $("w-list").click(targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-edit" && a["data-i"] === "0")[0])); await settle();
+      $("w-desc-0").value = "";
+      $("w-save").click(); await settle();
+      check($("w-error").textContent === "Segwit needs a descriptor." && document.activeElement === $("w-desc-0"),
+            "Settings: a stored wallet cleared of its descriptor: named, focus on its field");
+      BT = boot({ hash: "#settings" }); await settle();
+      $("w-list").click(targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-edit" && a["data-i"] === "0")[0])); await settle();
+      $("w-desc-0").value = "";
+      $("w-list").click(targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-done" && a["data-i"] === "0")[0])); await settle();
+      $("w-save").click(); await settle();
+      check($("w-error").textContent === "Segwit needs a descriptor." && $("w-list").innerHTML.includes('id="w-desc-0"') &&
+            document.activeElement === $("w-desc-0") && !BT.S.cfg.ask,
+            "Settings: a stored wallet with its editor closed and no descriptor: its editor opens, the field focused");
+      const idxHtml = readFile(`${root}/src/web/index.html`);
+      const setupHtml = readFile(`${root}/src/web/setup.html`);
+      const gapHint = "How many unused addresses in a row the app looks past before it stops. Raise it only if your wallet skipped more than this: coins further on aren't found.";
+      check(/id="c-gap"[^>]*aria-describedby="c-gap-hint"/.test(idxHtml) && idxHtml.includes(`id="c-gap-hint">${gapHint}</span>`),
+            "Settings → Node: the gap limit field says what it does");
+      check(/id="cfg-gap"[^>]*aria-describedby="cfg-gap-hint"/.test(setupHtml) && setupHtml.includes(`id="cfg-gap-hint">${gapHint}</p>`),
+            "Setup: the gap limit field says what it does");
+    }
+
+    // ---- watching the node's wallets merges into the wallet draft ----
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      const wHtml = () => $("w-list").innerHTML;
+      const wBtn = (act, i) => targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === act && a["data-i"] === String(i))[0]);
+      // Pending: rename + origin + source on Taproot (descriptor unchanged); Vault removed; Spare added.
+      $("w-list").click(wBtn("w-edit", 1)); await settle();
+      $("w-name-1").value = "Renamed";
+      $("w-origin-1").value = "kyc"; $("w-list").dispatch("change", { target: $("w-origin-1") }); await settle();
+      $("w-source-1").value = "Exchange-A"; $("w-list").dispatch("change", { target: $("w-source-1") }); await settle();
+      $("w-list").click(wBtn("w-done", 1)); await settle();
+      $("w-list").click(wBtn("w-edit", 2)); await settle();
+      $("w-list").click(targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === "w-remove-ask")[0])); await settle();
+      $("w-list").click(targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === "w-remove")[0])); await settle();
+      $("w-add").click(); await settle();
+      $("w-name-2").value = "Spare"; $("w-desc-2").value = "wpkh(spare)";
+      $("w-list").click(wBtn("w-done", 2)); await settle();
+      check(BT.S.cfg.draft.length === 3 && !BT.S.cfg.draft.some(w => w.id === "sg6uwpvu") && !$("w-unsaved").hidden,
+            "(before the node save: the draft holds a change, a removal and an added wallet)");
+      // The server after the node-wallet save: Segwit and Taproot marked as node wallets (Taproot
+      // with a change chain), Vault still stored, and a new node wallet added.
+      const after = JSON.parse(JSON.stringify(config));
+      after.revision = 1;
+      after.wallets[0].source = "node";
+      after.wallets[1].source = "node"; after.wallets[1].chain = "change";
+      after.wallets.push({ name: "Node wallet", descriptor: "wpkh(node)", id: "nodewallet", kind: "Native SegWit",
+        multisig: false, first_address: null, origin: null, source: "node", chain: null });
+      const sentWallets = after.wallets.map(w => ({ name: w.name, descriptor: w.descriptor, origin: w.origin ?? null,
+        origin_source: w.origin_source ?? null, source: w.source ?? null, chain: w.chain ?? null }));
+      routes.unshift(["/api/config", [200, after]]);
+      routes.unshift(["/config", [200, ""]]);
+      fetchLog.length = 0;
+      BT.saveSection("lnacc", { wallets: sentWallets, changes: 1 }); await settle();
+      $("lnacc-pass").value = "pw"; $("lnacc-ok").click(); await settle();
+      const posted = JSON.parse(fetchLog.find(f => f.url === "/config").body);
+      check(!posted.wallets.some(w => w.name === "Renamed"), "(the node save sends the stored wallets, not the draft)");
+      const draft = BT.S.cfg.draft;
+      eq(draft.map(w => [w.id, w.name]), [["3r0wrtd9", "Segwit"], ["8vjeplfv", "Renamed"], ["", "Spare"], ["nodewallet", "Node wallet"]],
+         "the node save adds its new wallet and keeps the draft's changed, added and removed rows");
+      eq([draft[0].source, draft[0].chain], ["node", null], "an unchanged row takes the stored values (the new node marker)");
+      eq([draft[1].name, draft[1].descriptor === config.wallets[1].descriptor, draft[1].origin, draft[1].origin_source,
+          draft[1].source, draft[1].chain],
+         ["Renamed", true, "kyc", "exchange-a", "node", "change"],
+         "a changed row keeps its name, descriptor, origin and source name and takes the stored source and chain");
+      check(!draft.some(w => w.id === "sg6uwpvu") && BT.walletChanges(after, draft).includes("'Vault <b>2-of-3</b>' removed"),
+            "a wallet removed in the draft stays removed and pending");
+      check(draft[2].id === "" && draft[2].orig === null && draft[2].name === "Spare", "an added, unsaved row stays");
+      check(!$("w-unsaved").hidden && (wHtml().match(/not saved/g) || []).length === 2 &&
+            wHtml().includes('<span class="tag">Lightning node</span>'),
+            "the new wallet and unchanged row are not marked; the changed and added rows stay marked; the node marker shows");
+      // The next Save wallets keeps the node's markers and the draft's edits.
+      routes.unshift(["/config", [200, ""]]);
+      routes.unshift(["/api/config", [200, after]]);
+      routes.unshift(["/api/wallet-id", [200, { id: "spareid" }]]);
+      routes.unshift([/^\/api\/labels\/forget-preview/, [200, { transactions: 0, labels: 0 }]]);
+      fetchLog.length = 0;
+      $("w-save").click(); await settle();
+      $("w-pass").value = "pw"; $("w-ok").click(); await settle();
+      const next = JSON.parse(fetchLog.filter(f => f.url === "/config").pop().body);
+      eq(next.wallets.map(w => [w.name, w.origin ?? null, w.origin_source ?? null, w.source, w.chain]),
+         [["Segwit", "kyc", null, "node", null],
+          ["Renamed", "kyc", "exchange-a", "node", "change"],
+          ["Spare", null, null, null, null],
+          ["Node wallet", null, null, "node", null]],
+         "the next Save wallets keeps the stored node markers on the changed row and the new wallet");
+    }
+
+    // ---- typing in an open wallet editor survives saving the node's wallets ----
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      const wHtml = () => $("w-list").innerHTML;
+      $("w-list").click(targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === "w-edit" && a["data-i"] === "1")[0])); await settle();
+      $("w-name-1").value = "Typed, no Done";
+      const after = JSON.parse(JSON.stringify(config));
+      after.revision = 1;
+      after.wallets.push({ name: "Node wallet", descriptor: "wpkh(node)", id: "nodewallet", kind: "Native SegWit",
+        multisig: false, first_address: null, origin: null, source: "node", chain: null });
+      const sent = after.wallets.map(w => ({ name: w.name, descriptor: w.descriptor, origin: w.origin ?? null,
+        origin_source: w.origin_source ?? null, source: w.source ?? null, chain: w.chain ?? null }));
+      routes.unshift(["/api/config", [200, after]]);
+      routes.unshift(["/config", [200, ""]]);
+      BT.saveSection("lnacc", { wallets: sent, changes: 1 }); await settle();
+      $("lnacc-pass").value = "pw"; $("lnacc-ok").click(); await settle();
+      check(BT.S.cfg.draft.length === 4 && BT.S.cfg.draft[1].name === "Typed, no Done" && BT.S.cfg.draft[1].editing === true,
+            "saving the node's wallets keeps a name typed in an open wallet editor (no Done pressed)");
+      check(wHtml().includes('id="w-name-1"') && wHtml().includes('value="Typed, no Done"') && !$("w-unsaved").hidden,
+            "…the open editor and its typed value are redrawn, and the not-saved line shows");
+    }

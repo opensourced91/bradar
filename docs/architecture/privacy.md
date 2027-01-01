@@ -91,8 +91,8 @@ other sections.
 Rationale: [D40](../adr/0040-per-coin-privacy.md).
 
 **What and where.** `GET /api/privacy` gives every **unspent coin** (stored, and created by a
-pending tx while the engine is Live) its privacy: the notes, their highest level, the other
-unspent coins of its group, its origin — in its `coins`, beside the Privacy tab's `groups` and
+pending tx while the engine is Live) its privacy: the notes, their highest level, its origin —
+in its `coins`, beside the Privacy tab's `groups` and
 `advice` ([The Privacy tab](#the-privacy-tab-privacy-d41)). Only Coins and Privacy fetch it — the
 portfolio and the live updates never wait for it. Computed **on request**, nothing persisted, no
 network request.
@@ -108,7 +108,7 @@ flowchart LR
   cfg["config<br/>(Wallet.origin)"] --> cix
   views --> graph["graph::build<br/>union-find + peel chains<br/>+ why (links kept)"]
   cix --> graph
-  graph --> coins["coins::analyze_with<br/>notes · level · linked · origin<br/>· kyc_linked · sources (D67) · key_visible (D66)<br/>· SourceInfo dates · spent-only sources (D67 §4)"]
+  graph --> coins["coins::analyze_with<br/>notes · level · origin<br/>· kyc_linked · sources (D67) · key_visible (D66)<br/>· SourceInfo dates · spent-only sources (D67 §4)"]
   cix --> coins
   graph --> groups["groups::build<br/>letters · order · links"]
   cix --> groups
@@ -188,7 +188,7 @@ flowchart LR
             "notes": [{"kind": "change_identifiable", "reasons": ["round_payment"], "level": "caution"},
                       {"kind": "peel_chain", "length": 3, "level": "caution"},
                       {"kind": "kyc_link", "kyc_coins": 2, "level": "caution"}],
-            "linked": ["…:0", "…:0"], "origin": "unknown", "origin_default": false,
+            "origin": "unknown", "origin_default": false,
             "kyc_linked": true, "sources": [0], "key_visible": "taproot"}]}
 // a coin whose origin a label tag decided also has "origin_from": "coin" | "address" | "transaction"
 ```
@@ -308,7 +308,8 @@ anywhere on it (not on a control or selected text), or its last cell's `<button 
 aria-controls>` (the keyboard's way in: Enter, Space), opens `coinDetailHTML` in a row below —
 the whole address, the path, the origin (with *Set origin: KYC* where it is offered), when it
 was received, *Group B · linked with N other coins* (the Privacy tab's letter, from the report's
-`groups`) → `S.coins.group` (a visible, clearable filter), its **Linked to:** row when it has
+`groups`, and the group's coin count minus one) → `S.coins.group` (a visible, clearable filter
+over the group's `coins`), its **Linked to:** row when it has
 sources — each source (escaped user text; `null` is *Source not named*) with its reason, the
 path rendered by the Privacy tab's `linkStepsHTML` so it reads the same, sources folded with
 `foldMore` — the notes through the Activity
