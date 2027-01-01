@@ -452,18 +452,18 @@
     return `Save auto-lock: lock after ${plural(values.auto_lock_minutes, "minute", "minutes")} without activity.`;
   }
 
-  // A number the server could not even read (pure): a fraction, a negative, a port past 65535,
-  // or a value past its type's maximum. "" when it can read it; the ranges themselves are the
-  // server's to refuse, in its own words.
+  // The refused number field and its sentence (pure): null when the server can read them all.
+  // A fraction, a negative, a port past 65535, or a value past its type's maximum; the ranges
+  // themselves are the server's to refuse, in its own words.
   function numberError(section, v) {
     const odd = (n, max = 4294967296) => !(Number.isInteger(n) && n >= 0 && n < max);
-    const port = "The port must be a whole number from 1 to 65535.";
-    if (section === "connection" && odd(v.electrum_port, 65536)) return port;
-    if (section === "connection" && odd(v.gap_limit)) return "The gap limit must be a whole number from 1 to 1000.";
-    if (section === "security" && odd(v.auto_lock_minutes)) return "Auto-lock must be a whole number of minutes from 1 to 720.";
-    if (section === "privacy" && odd(v.dust_threshold_sats, 2 ** 64)) return "The dust threshold must be a whole number of sats from 1 to 100,000.";
-    if (section === "lightning" && !v.lightning.remove && odd(v.lightning.port, 65536)) return port;
-    return "";
+    const portText = "The port must be a whole number from 1 to 65535.";
+    if (section === "connection" && odd(v.electrum_port, 65536)) return { id: "c-port", text: portText };
+    if (section === "connection" && odd(v.gap_limit)) return { id: "c-gap", text: "The gap limit must be a whole number from 1 to 1000." };
+    if (section === "security" && odd(v.auto_lock_minutes)) return { id: "s-autolock", text: "Auto-lock must be a whole number of minutes from 1 to 720." };
+    if (section === "privacy" && odd(v.dust_threshold_sats, 2 ** 64)) return { id: "p-dust", text: "The dust threshold must be a whole number of sats from 1 to 100,000." };
+    if (section === "lightning" && !v.lightning.remove && odd(v.lightning.port, 65536)) return { id: "ln-port", text: portText };
+    return null;
   }
 
   // Save one section: check what can be checked here, then ask for the passphrase. `preset`:
@@ -498,7 +498,7 @@
       }
     }
     const bad = numberError(section, values);
-    if (bad) { err.textContent = bad; return; }
+    if (bad) { err.textContent = bad.text; $(bad.id)?.focus(); return; }
     let okLabel = section === "lightning" && values.lightning.remove ? "Remove" : "Save";
     let forgetting = [];
     if (section === "wallets") {

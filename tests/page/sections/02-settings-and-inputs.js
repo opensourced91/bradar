@@ -565,8 +565,9 @@
         setBase();
         $(field).value = value;
         $(saveId).click(); await settle();
-        check($(errId).textContent === sentence && !BT.S.cfg.ask && fetchLog.every(c => c.url !== "/config"),
-              `${field} = ${value}: refused beside Save before the passphrase — ${sentence}`);
+        check($(errId).textContent === sentence && document.activeElement === $(field) && !BT.S.cfg.ask &&
+              fetchLog.every(c => c.url !== "/config"),
+              `${field} = ${value}: refused beside Save before the passphrase, focus on the field — ${sentence}`);
       };
       await refuses("c-save", "c-port", "70000", "c-error", "The port must be a whole number from 1 to 65535.");
       await refuses("c-save", "c-port", "50001.5", "c-error", "The port must be a whole number from 1 to 65535.");
