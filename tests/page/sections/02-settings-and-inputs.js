@@ -786,3 +786,25 @@
           ["Node wallet", null, null, "node", null]],
          "the next Save wallets keeps the stored node markers on the changed row and the new wallet");
     }
+
+    // ---- typing in an open wallet editor survives saving the node's wallets ----
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      const wHtml = () => $("w-list").innerHTML;
+      $("w-list").click(targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === "w-edit" && a["data-i"] === "1")[0])); await settle();
+      $("w-name-1").value = "Typed, no Done";
+      const after = JSON.parse(JSON.stringify(config));
+      after.revision = 1;
+      after.wallets.push({ name: "Node wallet", descriptor: "wpkh(node)", id: "nodewallet", kind: "Native SegWit",
+        multisig: false, first_address: null, origin: null, source: "node", chain: null });
+      const sent = after.wallets.map(w => ({ name: w.name, descriptor: w.descriptor, origin: w.origin ?? null,
+        origin_source: w.origin_source ?? null, source: w.source ?? null, chain: w.chain ?? null }));
+      routes.unshift(["/api/config", [200, after]]);
+      routes.unshift(["/config", [200, ""]]);
+      BT.saveSection("lnacc", { wallets: sent, changes: 1 }); await settle();
+      $("lnacc-pass").value = "pw"; $("lnacc-ok").click(); await settle();
+      check(BT.S.cfg.draft.length === 4 && BT.S.cfg.draft[1].name === "Typed, no Done" && BT.S.cfg.draft[1].editing === true,
+            "saving the node's wallets keeps a name typed in an open wallet editor (no Done pressed)");
+      check(wHtml().includes('id="w-name-1"') && wHtml().includes('value="Typed, no Done"') && !$("w-unsaved").hidden,
+            "…the open editor and its typed value are redrawn, and the not-saved line shows");
+    }
