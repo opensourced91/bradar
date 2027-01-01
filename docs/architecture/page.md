@@ -86,7 +86,11 @@ another section. Any other 409 (an old-format vault) shows the server's own text
 sends the save again by itself, and an ordinary save after the reload sends the new revision.
 A changed wallet draft is marked **not saved** on its row and beside **Save wallets**
 (`walletUnsaved`); a removed wallet shows only the line. Both go when the draft matches the
-stored wallets again, after a save or when the edited values are put back. A wallet's editor
+stored wallets again, after a save or when the edited values are put back. Saving the node's
+wallets (`lnacc`) merges into the draft (`mergeWalletDraft`): unchanged rows take the stored
+values (`draftWallets`), a changed row keeps its name, descriptor, origin and source name and
+takes the stored `source` and `chain` markers, removed and added rows stay, and the wallets the
+save added are appended (that save sends the stored wallets, not the draft). A wallet's editor
 shows its optional **Source** field only when its Origin is KYC (D67 §1, §6): the label
 editor's name rule and `GET /api/labels/sources` suggestions (which include wallet defaults),
 checked by the field and sent as `origin_source`; changing it starts no rescan and re-reads the

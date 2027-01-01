@@ -10,6 +10,16 @@
     if (name === "node" || name === "wallets") renderLightningSettings();
   }
 
+  // A config's wallets as editable draft rows (pure).
+  function draftWallets(list) {
+    return (list || []).map(w => ({
+      id: w.id ?? "", name: w.name, descriptor: w.descriptor, origin: walletOrigin(w.origin),
+      origin_source: walletOrigin(w.origin) === "kyc" && typeof w.origin_source === "string" ? w.origin_source : "",
+      kind: w.kind, source: w.source ?? null, chain: w.chain ?? null,
+      multisig: !!w.multisig, first_address: w.first_address, orig: { name: w.name, descriptor: w.descriptor }, editing: false,
+    }));
+  }
+
   // `saved`: the section just saved — only its form takes the stored values, so unsaved typing
   // in the others stays; without it (the first load, or a 409 reload) every form does.
   async function loadConfig(saved = null) {
@@ -19,14 +29,14 @@
       const r = await api("/api/config");
       if (r.status === 401) return goHome();
       if (!r.ok) throw new Error((await r.text()) || `error ${r.status}`);
+      const prev = S.cfg.server;
       const c = await r.json();
       S.cfg.server = c;
-      if (fill("wallets", "lnacc")) S.cfg.draft = (c.wallets || []).map(w => ({
-        id: w.id ?? "", name: w.name, descriptor: w.descriptor, origin: walletOrigin(w.origin),
-        origin_source: walletOrigin(w.origin) === "kyc" && typeof w.origin_source === "string" ? w.origin_source : "",
-        kind: w.kind, source: w.source ?? null, chain: w.chain ?? null,
-        multisig: !!w.multisig, first_address: w.first_address, orig: { name: w.name, descriptor: w.descriptor }, editing: false,
-      }));
+      if (saved === null || saved === "wallets") S.cfg.draft = draftWallets(c.wallets);
+      else if (saved === "lnacc") {
+        syncDraft(); // typing still in an open editor is a pending change too
+        S.cfg.draft = mergeWalletDraft(S.cfg.draft, prev?.wallets || [], c.wallets || []);
+      }
       if (fill("connection")) fillConnectionForm(c);
       if (fill("security")) $("s-autolock").value = c.auto_lock_minutes ?? 15;
       if (fill("privacy")) {
@@ -138,6 +148,23 @@
     const source = x => walletOrigin(x.origin) === "kyc" ? walletSource(x.origin_source) : "";
     return !w || r.name.trim() !== w.name || r.descriptor.trim() !== w.descriptor.trim() ||
       walletOrigin(r.origin) !== walletOrigin(w.origin) || source(r) !== source(w);
+  }
+  // The draft after saving the node's wallets (pure): unchanged rows take the stored wallets,
+  // a changed row keeps its edits and takes the stored markers (`source`, `chain`), removed and
+  // added rows stay, and the wallets the save added appear at the end.
+  function mergeWalletDraft(draft, before, after) {
+    const oldIds = new Set((before || []).map(w => w.id));
+    const stored = new Map((after || []).map(w => [w.id, w]));
+    const rows = draft.map(r => {
+      const w = r.id ? stored.get(r.id) : null;
+      if (!w) return r; // an added, unsaved row; a removed wallet has no row to reach here
+      if (!walletUnsaved({ wallets: after }, r)) return draftWallets([w])[0];
+      return { ...r, kind: w.kind, source: w.source ?? null, chain: w.chain ?? null,
+               multisig: !!w.multisig, first_address: w.first_address };
+    });
+    const kept = new Set(rows.map(r => r.id).filter(Boolean));
+    for (const w of after || []) if (!oldIds.has(w.id) && !kept.has(w.id)) rows.push(draftWallets([w])[0]);
+    return rows;
   }
   function renderWalletRows() {
     const rows = S.cfg.draft;

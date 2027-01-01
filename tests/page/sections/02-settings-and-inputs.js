@@ -708,3 +708,70 @@
       check(/id="cfg-gap"[^>]*aria-describedby="cfg-gap-hint"/.test(setupHtml) && setupHtml.includes(`id="cfg-gap-hint">${gapHint}</p>`),
             "Setup: the gap limit field says what it does");
     }
+
+    // ---- watching the node's wallets merges into the wallet draft ----
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      const wHtml = () => $("w-list").innerHTML;
+      const wBtn = (act, i) => targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === act && a["data-i"] === String(i))[0]);
+      // Pending: rename + origin + source on Taproot (descriptor unchanged); Vault removed; Spare added.
+      $("w-list").click(wBtn("w-edit", 1)); await settle();
+      $("w-name-1").value = "Renamed";
+      $("w-origin-1").value = "kyc"; $("w-list").dispatch("change", { target: $("w-origin-1") }); await settle();
+      $("w-source-1").value = "Exchange-A"; $("w-list").dispatch("change", { target: $("w-source-1") }); await settle();
+      $("w-list").click(wBtn("w-done", 1)); await settle();
+      $("w-list").click(wBtn("w-edit", 2)); await settle();
+      $("w-list").click(targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === "w-remove-ask")[0])); await settle();
+      $("w-list").click(targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === "w-remove")[0])); await settle();
+      $("w-add").click(); await settle();
+      $("w-name-2").value = "Spare"; $("w-desc-2").value = "wpkh(spare)";
+      $("w-list").click(wBtn("w-done", 2)); await settle();
+      check(BT.S.cfg.draft.length === 3 && !BT.S.cfg.draft.some(w => w.id === "sg6uwpvu") && !$("w-unsaved").hidden,
+            "(before the node save: the draft holds a change, a removal and an added wallet)");
+      // The server after the node-wallet save: Segwit and Taproot marked as node wallets (Taproot
+      // with a change chain), Vault still stored, and a new node wallet added.
+      const after = JSON.parse(JSON.stringify(config));
+      after.revision = 1;
+      after.wallets[0].source = "node";
+      after.wallets[1].source = "node"; after.wallets[1].chain = "change";
+      after.wallets.push({ name: "Node wallet", descriptor: "wpkh(node)", id: "nodewallet", kind: "Native SegWit",
+        multisig: false, first_address: null, origin: null, source: "node", chain: null });
+      const sentWallets = after.wallets.map(w => ({ name: w.name, descriptor: w.descriptor, origin: w.origin ?? null,
+        origin_source: w.origin_source ?? null, source: w.source ?? null, chain: w.chain ?? null }));
+      routes.unshift(["/api/config", [200, after]]);
+      routes.unshift(["/config", [200, ""]]);
+      fetchLog.length = 0;
+      BT.saveSection("lnacc", { wallets: sentWallets, changes: 1 }); await settle();
+      $("lnacc-pass").value = "pw"; $("lnacc-ok").click(); await settle();
+      const posted = JSON.parse(fetchLog.find(f => f.url === "/config").body);
+      check(!posted.wallets.some(w => w.name === "Renamed"), "(the node save sends the stored wallets, not the draft)");
+      const draft = BT.S.cfg.draft;
+      eq(draft.map(w => [w.id, w.name]), [["3r0wrtd9", "Segwit"], ["8vjeplfv", "Renamed"], ["", "Spare"], ["nodewallet", "Node wallet"]],
+         "the node save adds its new wallet and keeps the draft's changed, added and removed rows");
+      eq([draft[0].source, draft[0].chain], ["node", null], "an unchanged row takes the stored values (the new node marker)");
+      eq([draft[1].name, draft[1].descriptor === config.wallets[1].descriptor, draft[1].origin, draft[1].origin_source,
+          draft[1].source, draft[1].chain],
+         ["Renamed", true, "kyc", "exchange-a", "node", "change"],
+         "a changed row keeps its name, descriptor, origin and source name and takes the stored source and chain");
+      check(!draft.some(w => w.id === "sg6uwpvu") && BT.walletChanges(after, draft).includes("'Vault <b>2-of-3</b>' removed"),
+            "a wallet removed in the draft stays removed and pending");
+      check(draft[2].id === "" && draft[2].orig === null && draft[2].name === "Spare", "an added, unsaved row stays");
+      check(!$("w-unsaved").hidden && (wHtml().match(/not saved/g) || []).length === 2 &&
+            wHtml().includes('<span class="tag">Lightning node</span>'),
+            "the new wallet and unchanged row are not marked; the changed and added rows stay marked; the node marker shows");
+      // The next Save wallets keeps the node's markers and the draft's edits.
+      routes.unshift(["/config", [200, ""]]);
+      routes.unshift(["/api/config", [200, after]]);
+      routes.unshift(["/api/wallet-id", [200, { id: "spareid" }]]);
+      routes.unshift([/^\/api\/labels\/forget-preview/, [200, { transactions: 0, labels: 0 }]]);
+      fetchLog.length = 0;
+      $("w-save").click(); await settle();
+      $("w-pass").value = "pw"; $("w-ok").click(); await settle();
+      const next = JSON.parse(fetchLog.filter(f => f.url === "/config").pop().body);
+      eq(next.wallets.map(w => [w.name, w.origin ?? null, w.origin_source ?? null, w.source, w.chain]),
+         [["Segwit", "kyc", null, "node", null],
+          ["Renamed", "kyc", "exchange-a", "node", "change"],
+          ["Spare", null, null, null, null],
+          ["Node wallet", null, null, "node", null]],
+         "the next Save wallets keeps the stored node markers on the changed row and the new wallet");
+    }

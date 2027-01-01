@@ -170,7 +170,10 @@ Nothing is imported or changed; your other wallets stay as they are.
 3. Untick what you don't want, click **Watch the ticked wallets** and confirm with your
    passphrase. They are saved like any wallet (*✓ Saved*), marked as your node's (the
    **Lightning node** tag), and the app catches up with them. Rename them, or give them a
-   default origin, like any other wallet. Nothing is added or marked until you save.
+   default origin, like any other wallet. Nothing is added or marked until you save. Saving
+   these keeps what is not saved yet in this section: edits, added and removed wallets stay in
+   the list as pending, and the newly watched wallets (and the **Lightning node** marks on ones
+   already in the list) appear beside them.
 
 **The gap limit.** Your node may have handed out many addresses nobody paid yet. If it used
 more than the app's [gap limit](#settings--node) can reach, the list says so — *Your node
