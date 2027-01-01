@@ -322,3 +322,31 @@ fn depths_follow_unconfirmed_chains_and_saturate() {
     assert_eq!((of(&chain[25]), of(&chain[30])), (26, 26)); // saturated
     assert_eq!(of(&orphan), 2);
 }
+
+// Under a wallet filter a pending row shows that wallet's amount, not the net of all wallets.
+#[test]
+fn a_filtered_pending_row_shows_that_wallets_net() {
+    let two = |address: &str| match address {
+        A => Some(("W".to_string(), 0, 0)),
+        X => Some(("V".to_string(), 0, 1)),
+        _ => None,
+    };
+    let t = tx(&[foreign()], &[(A, 5_000), (X, 900)], Sequence::MAX);
+    let p = assemble(&t, 0, 1, 140, &HashMap::new(), &two).unwrap();
+    let order = ["W".to_string(), "V".to_string()];
+    let net = |wallet| {
+        summaries(
+            std::slice::from_ref(&p),
+            &order,
+            wallet,
+            None,
+            &HashMap::new(),
+        )
+        .unwrap()[0]
+            .net
+    };
+    assert_eq!(
+        (net(None), net(Some("W")), net(Some("V"))),
+        (5_900, 5_000, 900)
+    );
+}
