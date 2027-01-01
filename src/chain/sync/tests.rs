@@ -519,3 +519,55 @@ fn ten_thousand_distinct_and_shared_parent_inputs_resolve_in_batches() {
         "the batch parent needed no request"
     );
 }
+
+// One tx pays two addresses; in one round the node lists it as confirmed for the first and not
+// yet for the second. It stays stored.
+#[test]
+fn a_tx_one_address_still_sees_confirmed_is_not_deleted() {
+    use crate::testing::fake_electrum::{self as fake, FakeChain, FakeElectrum};
+
+    let seg = fake::segwit_descriptor();
+    let addresses = [0, 1].map(|i| fake::address(&seg, 0, i));
+    let mut chain = FakeChain::new(200);
+    let coin = chain.fund(&fake::foreign_address(1), 9_000, 150);
+    let txid = chain.spend(
+        &[coin],
+        &[(&addresses[0], 3_000), (&addresses[1], 5_000)],
+        151,
+    );
+    let node = FakeElectrum::start(chain).unwrap();
+    let mut client = ElectrumClient::connect(&node.proxy(), fake::FAKE_ONION, 50001).unwrap();
+    client.identify().unwrap();
+    let path = TempPath::db("sync_lagging_address");
+    let mut conn = store::open(&path, &crate::storage::db_key::DbKey::test()).unwrap();
+    let owned = |i: usize| store::OwnedAddress {
+        address: addresses[i].to_string(),
+        wallet_id: "W".into(),
+        chain: 0,
+        index: i as u32,
+    };
+    store::record_addresses(&mut conn, &[owned(0), owned(1)]).unwrap();
+    let db = Mutex::new(conn);
+    let seen = vec![(txid.to_string(), 151)];
+    for second in [seen.clone(), Vec::new()] {
+        let items = [(0, seen.clone()), (1, second)].map(|(i, history)| AddressHistory {
+            address: addresses[i].to_string(),
+            history,
+            status: Some("a status".into()),
+        });
+        let mut budget = ReplyBudget::catch_up();
+        let gate = &|| Ok(());
+        apply_histories(
+            &mut client,
+            &db,
+            &items,
+            false,
+            &mut budget,
+            gate,
+            &|_, _| {},
+        )
+        .unwrap();
+        let kept = store::stored_heights(&locked(&db), &[txid.to_string()]).unwrap();
+        assert_eq!(kept.get(&txid.to_string()), Some(&151));
+    }
+}

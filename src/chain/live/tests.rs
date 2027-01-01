@@ -233,7 +233,8 @@ fn backoff_doubles_with_jitter_up_to_the_cap_and_resets() {
     };
     let mut b = Backoff::new(&t);
     let mut base = 5.0;
-    for _ in 0..10 {
+    // Long past the cap: 100 tries is a node away for hours.
+    for _ in 0..100 {
         let d = b.next().as_secs_f64();
         assert!(
             d >= base * 0.8 - 1e-9 && d <= (base * 1.2f64).min(300.0) + 1e-9,
@@ -307,7 +308,15 @@ fn the_version_grows_on_every_change_only() {
         ("too_many_addresses", Some("y"), Some(7))
     );
     assert!(s.overlay().is_none());
-    assert!(s.overlay().is_none());
+    s.set_phase(Phase::Offline {
+        retry_at: Instant::now(),
+        retry_unix: 0,
+        error: "z".into(),
+    });
+    assert!(
+        s.overlay().is_none(),
+        "offline: the last pending figures are not used"
+    );
 }
 
 #[test]
@@ -2730,5 +2739,28 @@ fn too_many_pending_txs_is_misbehaving() {
         engine.view()
     );
     assert!(engine.pending_reader().snapshot().is_none());
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// Reaching Live resets the delay: nineteen short outages in a row never add up to a long wait
+// (without the reset the last wait would be 2^18 ms, over four minutes).
+#[test]
+fn reaching_live_resets_the_delay() {
+    let node = FakeElectrum::start(fake::demo_chain()).unwrap();
+    let path = TempPath::db("live_backoff_resets");
+    let db = open_db(&path);
+    let t = Timing {
+        backoff_min: Duration::from_millis(1),
+        backoff_max: Duration::from_secs(3_600),
+        ..timing()
+    };
+    let engine = start(&node, &db, t);
+    live(&engine);
+    for round in 2..=20 {
+        node.drop_clients();
+        engine.wait_for("live again", |v| {
+            v.phase == "live" && node.requests_of(HEADERS) >= round
+        });
+    }
     assert!(engine.stop(Duration::from_secs(5)));
 }
