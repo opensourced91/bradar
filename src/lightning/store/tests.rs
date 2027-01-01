@@ -1697,3 +1697,20 @@ fn a_reread_takes_the_final_fee_and_amounts() {
     let got: Vec<_> = rows.iter().map(|r| (r.amount_msat, r.fee_msat)).collect();
     assert_eq!(got, [(Some(2_500), None), (Some(999), Some(42))]);
 }
+
+// A failed attempt to pay one's own invoice does not hide the money someone else then paid.
+#[test]
+fn a_failed_self_payment_keeps_the_received_invoice() {
+    let (_p, mut conn) = open("failed_self");
+    let t = 1_700_000_000;
+    put(
+        &mut conn,
+        Batch::Payments(vec![payment(1, t, PaymentStatus::Failed, 500)]),
+    );
+    put(
+        &mut conn,
+        Batch::Invoices(vec![invoice(1, t + 9, InvoiceStatus::Settled, 500)]),
+    );
+    let rows = kinds(&list(&conn, NODE, &query(Filter::Received, None, 50, false)).unwrap());
+    assert_eq!(rows, ["r1"]);
+}
