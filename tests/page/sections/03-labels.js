@@ -499,3 +499,27 @@
             $("tx-list").innerHTML.includes('<span class="error" id="lbl-edit-error" role="alert">database is locked</span>'),
             "showing amounts again shows the typed label and the failed-save error line");
     }
+
+    // ---- a refused import can choose the same file again ----
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      BT.showSection("data"); await settle();
+      const importCalls = () => fetchLog.filter(c => c.url === "/api/labels/import").length;
+      const plain = new Uint8Array([...'{"type":"tx"}'].map(c => c.charCodeAt(0))).buffer;
+      const file = { name: "labels.jsonl", size: 13, arrayBuffer: async () => plain };
+      const pickSame = async () => {
+        $("lbl-file").value = "C:\\fakepath\\labels.jsonl"; // what the browser's picker leaves in the field
+        $("lbl-file").files = [file];
+        $("lbl-file").dispatch("change"); await settle();
+      };
+      routes.unshift(["/api/labels/import", [400, "line 3: not valid JSON"]]);
+      const before = importCalls();
+      await pickSame();
+      check($("lbl-import-error").textContent === "line 3: not valid JSON" && importCalls() === before + 1,
+            "a refused import shows the file's reason");
+      check($("lbl-file").value === "", "…and the file field is emptied once the file is read, so the same file can be chosen again");
+      routes.unshift(["/api/labels/import", [200, { ...preview, token: "v".repeat(64) }]]);
+      await pickSame();
+      check(importCalls() === before + 2 && !$("lbl-preview").hidden && $("lbl-import-error").textContent === "",
+            "choosing the same file again after fixing it asks for a fresh preview");
+    }

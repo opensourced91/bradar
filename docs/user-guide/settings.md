@@ -434,7 +434,9 @@ be yours: the app hasn't finished syncing, so import this file again once the ap
 the preview. Each record is checked against your wallets once more when you confirm: if you
 removed a wallet in between, its labels are not written, and the toast says so — *Imported 3
 labels · 2 no longer match your wallets*. If nothing would change, the page says *Nothing to import: these labels are already
-here, or not for your wallets.*
+here, or not for your wallets.* A refused file leaves its reason beside the import; fix it and
+choose the same file again (the file field is emptied once the file is read, so choosing the
+same file works).
 
 <details>
 <summary><b>Export and import details and limits</b></summary>

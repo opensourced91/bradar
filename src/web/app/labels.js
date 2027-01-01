@@ -300,6 +300,7 @@
     if (!f) return;
     if (f.size > IMPORT_MAX) { resetImport(); showError("lbl-import-error", "This file is larger than 64 MB."); return; }
     const buf = await f.arrayBuffer();
+    $("lbl-file").value = ""; // so choosing the same file again, once corrected, is a change
     Object.assign(S.labels, { file: buf, fileName: f.name, age: isAge(buf), preview: null });
     renderLabelsSection();
     if (S.labels.age) $("lbl-import-pass").focus();
