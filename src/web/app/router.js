@@ -344,13 +344,13 @@
       if (r.status === 401) return goHome();
       if (!r.ok) throw new Error((await r.text()) || `error ${r.status}`);
       const page = await r.json();
-      S.recent = { loaded: true, items: page.items || [], pending: page.pending || [],
+      S.recent = { loaded: true, error: "", items: page.items || [], pending: page.pending || [],
                    available: page.pending_available !== false };
       draw("overview");
     } catch (e) {
       S.stale.recent = true;
-      $("recent").replaceChildren(Object.assign(document.createElement("p"),
-        { className: "msg", textContent: `Couldn't load recent activity: ${e.message}` }));
+      S.recent.error = e.message;
+      draw("overview");
     }
   }
   const loadRecent = oneAtATime(fetchRecent);

@@ -503,6 +503,59 @@ fn the_list_classifies_filters_and_hides_failed() {
     );
 }
 
+/// A payment whose destination is your own node is "to yourself" even when no invoice of
+/// yours has its hash (a circular rebalance); a missing destination stays "sent" (`IS`, not
+/// `=`), in rows, filters and counts.
+#[test]
+fn a_payment_to_the_nodes_own_key_is_to_yourself_and_unknown_destinations_stay_sent() {
+    let (_p, mut conn) = open("self_destination");
+    let t = 1_700_000_000;
+    let other = format!("03{}", "b".repeat(64));
+    let mut own = payment(1, t + 10, PaymentStatus::Succeeded, 101);
+    own.destination = Some(NODE.to_string());
+    let mut to_other = payment(2, t + 20, PaymentStatus::Succeeded, 102);
+    to_other.destination = Some(other);
+    let mut unknown = payment(3, t + 30, PaymentStatus::Succeeded, 103);
+    unknown.destination = None;
+    let mut failed_unknown = payment(4, t + 40, PaymentStatus::Failed, 104);
+    failed_unknown.destination = None;
+    let mut pending_unknown = payment(5, t + 50, PaymentStatus::InFlight, 105);
+    pending_unknown.destination = None;
+    put(
+        &mut conn,
+        Batch::Payments(vec![
+            own,
+            to_other,
+            unknown,
+            failed_unknown,
+            pending_unknown,
+        ]),
+    );
+    let all = list(&conn, NODE, &query(Filter::All, None, 50, true)).unwrap();
+    assert_eq!(kinds(&all), ["s5", "s4", "s3", "s2", "s1"]);
+    assert_eq!(
+        all.rows.iter().map(|r| r.kind).collect::<Vec<_>>(),
+        ["sent", "sent", "sent", "sent", "self"],
+        "own destination is self; other and missing stay sent"
+    );
+    assert_eq!(all.rows[4].destination.as_deref(), Some(NODE));
+    assert_eq!(all.failed_count, 1, "the failed sent payment is counted");
+
+    let sent = list(&conn, NODE, &query(Filter::Sent, None, 50, true)).unwrap();
+    assert_eq!(kinds(&sent), ["s5", "s4", "s3", "s2"]);
+    assert_eq!(sent.failed_count, 1);
+    assert!(
+        sent.rows.iter().any(|r| r.cursor.ends_with(":p:3")),
+        "a missing destination stays under Sent, never vanishes"
+    );
+
+    let me = list(&conn, NODE, &query(Filter::ToYourself, None, 50, true)).unwrap();
+    assert_eq!((kinds(&me), me.failed_count), (vec!["s1".to_string()], 0));
+
+    let received = list(&conn, NODE, &query(Filter::Received, None, 50, true)).unwrap();
+    assert!(received.rows.is_empty());
+}
+
 /// Paging over both tables: every row exactly once, in order, at every page size.
 // D59: the Overview's latest rows are the same page without the failed count.
 #[test]

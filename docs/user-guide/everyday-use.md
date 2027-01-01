@@ -87,7 +87,8 @@ doesn't see colours: ↙ received, ↗ sent, ⇄ to yourself or between your wal
   with a Lightning node, your Lightning payments, pending ones first. Confirmed transactions and
   Lightning payments carry their year in their dates, and a Lightning payment still on its way
   says **In flight** before its date. Click a transaction to open it in Activity, a Lightning
-  payment for Activity's Lightning payments; **View all activity** opens the full list.
+  payment for Activity's Lightning payments; **View all activity** opens the full list. If the
+  list can't be read, the error says why there (*Couldn't load recent activity: …*).
 
 **What you can do**
 
@@ -106,9 +107,10 @@ doesn't see colours: ↙ received, ↗ sent, ⇄ to yourself or between your wal
 > addresses up to block N, or *from the history stored here · not fully checked with your node
 > yet* when it hasn't. While it is reading your histories, the line says *still reading your
 > history · this total can still change*. The pending box says *Pending transactions unavailable
-> while offline.*
+> while offline.* followed by the reason (also printed in **Settings → Node** and in the pill's
+> tooltip).
 >
-> ![The Overview while offline: the pill reads "Offline — retrying in a few seconds", the total shows the on-chain amount with "Lightning not included: its balance isn't known" and the stored-history line, the chart is "On-chain balance over time", and the pending box says "Pending transactions unavailable while offline."](../images/overview-offline.png)
+> ![The Overview while offline: the pill reads "Offline — retrying in a few seconds", the total shows the on-chain amount with "Lightning not included: its balance isn't known" and the stored-history line, the chart is "On-chain balance over time", and the pending box says "Pending transactions unavailable while offline." followed by the reason the connection failed.](../images/overview-offline.png)
 
 <a id="wallet-types"></a>
 
@@ -174,7 +176,10 @@ nobody has paid yet.
 
 - **Filter** with **Search labels**, **Wallet** (*All wallets* or one) and **Type** (*All*,
   *Received*, *Sent*, *Internal*). A search says how many match, e.g. *3 transactions match
-  “rent”*.
+  “rent”*. If a filter's load fails, the error says so under the list (*Couldn't load activity:
+  …*) and the previous filter's rows leave the screen; a failed refresh of the same filter keeps
+  its rows. Opening Activity again, or the next change from your node, reads a failed filter
+  again.
 - **All · On-chain · Lightning** (shown with a Lightning node) chooses what is listed. The
   address bar keeps it (`#activity?source=lightning`), so a bookmark or the Lightning tab's
   *Payments and invoices → Activity* opens the list that way. For Lightning payments, **Type** reads
@@ -360,8 +365,10 @@ minus the fee.
   transaction can also simply be evicted from the mempool and leave the list.
 - **Pending transactions unavailable while offline.** The pending list lives only in memory
   (never in your history file), and is known only while the pill says **Live**. While offline
-  (or while sync is stopped) the list says so instead of pretending nothing is pending; while
-  the app is still connecting or catching up it says *Checking pending transactions…*.
+  (or while sync is stopped) Activity's Pending group says *Pending transactions unavailable
+  while offline.*; Overview's pending box and **Settings → Node** also print the reason the
+  connection failed. While the app is still connecting or catching up the list says *Checking
+  pending transactions…*.
 
 </details>
 

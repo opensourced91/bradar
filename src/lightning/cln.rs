@@ -1428,6 +1428,7 @@ struct RawClnInvoices {
 #[serde(default)]
 struct RawClnInvoice {
     created_index: u64,
+    label: String,
     payment_hash: String,
     status: String,
     amount_msat: Option<u64>,
@@ -1459,10 +1460,24 @@ fn invalid_invoice(e: String) -> NodeError {
     ))
 }
 
+/// Whether `label` is the label Core Lightning's `keysend` plugin gives the invoice it records
+/// for a received keysend: `keysend-<seconds>.<nanoseconds>`, with the nanoseconds always nine
+/// digits (`%09lu`). A user invoice whose label merely resembles the form is not keysend.
+fn is_keysend_label(label: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    label
+        .strip_prefix("keysend-")
+        .and_then(|rest| rest.split_once('.'))
+        .is_some_and(|(secs, nanos)| digits(secs) && nanos.len() == 9 && digits(nanos))
+}
+
 /// One invoice from CLN's JSON with its checked creation time and route-hint count (from
 /// `decode` or remembered metadata), every value checked (D62 §3 and §5): paid → settled with
-/// `paid_at` and `amount_received_msat`, unpaid → open, expired → canceled, unknown → open;
-/// `keysend` is false (spontaneous keysend has no `listinvoices` entry).
+/// `paid_at` and `amount_received_msat`, unpaid → open, expired → canceled, unknown → open. An
+/// invoice whose `label` has the `keysend` plugin's form (`keysend-<seconds>.<nanoseconds>`,
+/// nine nanosecond digits) is a keysend receipt: `keysend` is true, and its `description`
+/// (`keysend`, or `keysend: <text>`) gives the sender's text without the plugin's prefix,
+/// cleaned like any memo (`None` when there is none).
 fn cln_invoice_with(
     raw: &RawClnInvoice,
     created: i64,
@@ -1495,7 +1510,19 @@ fn cln_invoice_with(
     let expiry = i64::try_from(expires_at.saturating_sub(created_raw))
         .unwrap_or(i64::MAX)
         .min(MAX_EXPIRY);
-    let memo = history::clean_memo(&raw.description);
+    let keysend = is_keysend_label(&raw.label);
+    // The keysend plugin writes `keysend` alone when the sender gave no text and
+    // `keysend: <text>` otherwise; any other description under such a label is kept as the text.
+    let description = if keysend {
+        match raw.description.strip_prefix("keysend: ") {
+            Some(text) => text,
+            None if raw.description == "keysend" => "",
+            None => raw.description.as_str(),
+        }
+    } else {
+        raw.description.as_str()
+    };
+    let memo = history::clean_memo(description);
     Ok(Invoice {
         index: history::check_index(raw.created_index)?,
         hash: history::check_hash(&raw.payment_hash)?,
@@ -1505,7 +1532,7 @@ fn cln_invoice_with(
         settled,
         expires: created + expiry,
         memo: (!memo.is_empty()).then_some(memo),
-        keysend: false,
+        keysend,
         route_hints,
     })
 }

@@ -86,8 +86,8 @@ states the limit plainly and does not guess:
   node card shows synced with the chain only.
 - **Peer names** — `listpeerchannels` has no peer alias, so channels show the shortened peer key,
   not a name; the app does not make an extra per-peer lookup for it.
-- **Spontaneous keysend / AMP receipts** — they have no invoice in Core Lightning's
-  `listinvoices`, so only invoiced receipts are listed.
+- **Spontaneous AMP receipts** — they have no invoice in Core Lightning's `listinvoices`,
+  so only receipts that have one are listed.
 - **Payments without an exact amount** — a raw `sendonion` entry has no exact amount or fee, so
   it isn't listed; the page says *some payments have no exact amount and aren't listed*.
 - **Deleted invoices** — Core Lightning can delete a paid, unpaid or expired invoice, so an open
@@ -120,7 +120,8 @@ several parts is one row with the summed amount and fee:
 ![Activity with Lightning chosen and a Core Lightning node: Pending, an invoice "Invoice 43 — design work" waiting to be paid; when shown, "1 failed Lightning payment · hide"; the months with a sent payment, a payment to yourself with its memo and fee in sats, payments to shortened node keys, and received invoices "Podcast donation" and "Coffee beans — November" — every amount in BTC](../images/activity-lightning-cln.png)
 
 - **Received** (green, `+`) — an invoice of yours that was paid: its description (the *memo*
-  you gave it), or **Keysend** when someone paid without an invoice.
+  you gave it), or **Keysend** when someone paid without an invoice, followed by the sender's
+  text when there is one (Core Lightning).
 - **Sent** (`−`) — a payment you made: the amount the payee got, the **fee** you paid for the
   route under it marked with a `+` (`+ fee 15.410 sats`), and the node it went to — your channel
   peer's name when it is one, else its shortened key. A payment still on its way says **In
@@ -128,8 +129,9 @@ several parts is one row with the summed amount and fee:
   date, and dates there carry their year. With Core Lightning, a payment in flight shows the sum
   of its pending parts, without failed attempts; when the node gives no amount (a failed payment,
   or an all-failed one not yet known to be final), the amount is left blank, not 0.
-- **To yourself** — a payment from your node to one of your own invoices (for example to move
-  funds between your channels): one row, with your invoice's memo; only the fee is a cost.
+- **To yourself** — a payment from your node to itself: one of your own invoices, or a
+  circular payment made without an invoice (for example a rebalancing tool moving funds between
+  your channels): one row, with your invoice's memo when there is one; only the fee is a cost.
 - **Amounts follow the BTC / sats switch**, like every amount in Activity (the Lightning tab
   itself is always in sats): a payment with a
   fraction of a sat shows it as three more decimals — `0.00 001 234 567 BTC`, `1,234.567 sats`.
@@ -137,7 +139,8 @@ several parts is one row with the summed amount and fee:
 - **Failed payments are hidden.** *N failed Lightning payments · show* lists them (muted, no
   sign: no money moved); **hide** hides them again.
 - **Waiting to be paid** — your invoices nobody has paid yet, in the **Pending** group, with
-  when each expires. An invoice paid, expired or removed from your node leaves this group.
+  when each expires. An invoice paid, expired or removed from your node leaves this group. A
+  Core Lightning keysend receipt's own invoice is never listed here.
 - **Deleted on the node · final state unknown** — with Core Lightning, an invoice deleted on the
   node while it was still open is listed in Activity (with the default *All* filter) at the time
   it was made, marked *Deleted on the node · final state unknown*, never as canceled: its final

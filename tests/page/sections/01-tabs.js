@@ -990,3 +990,61 @@
       check(document.activeElement === plink && plink.isConnected && $("pending-callout").textContent.includes("5 pending transactions"),
             "a pending count change keeps the focus on the pending line");
     }
+
+    // ---- 12. the reason an offline or stopped engine gives is printed as text ----
+    {
+      const stopped = (phase, error, extra = {}) => ({ ...liveState, phase, tip: null, checked_tip: null, retry_at: 1, error, ...extra });
+      const cases = [
+        ["offline", stopped("offline", "could not reach the tor proxy at 127.0.0.1:9050: Connection refused")],
+        ["stopped", stopped("failed", "internal error: <b>boom</b>")],
+        ["paused", stopped("too_many_addresses", "your wallets need more watched addresses than this app supports (20,000)", { address_limit: 20000 })],
+      ];
+      const count = (s, what) => s.split(what).length - 1;
+      BT = boot({ hash: "#overview", recent: { ...fx("tx_recent"), pending: [], pending_available: false } });
+      await settle();
+      for (const [name, st] of cases) {
+        sources[0].emit("state", st); await settle();
+        const callout = $("pending-callout");
+        check(!callout.hidden && callout.textContent.includes("Pending transactions unavailable while offline.") &&
+              count(callout.textContent, st.error) === 1,
+              `${name}: Overview prints the reason once under the pending line`);
+        check(!callout.innerHTML.includes("<b>boom</b>"), `${name}: the reason is escaped on Overview`);
+      }
+      G.location.hash = "#settings"; fire("hashchange"); await settle();
+      $("sub-node").click(); await settle();
+      for (const [name, st] of cases) {
+        sources[0].emit("state", st); await settle();
+        check(!$("c-reason").hidden && $("c-reason").textContent === st.error,
+              `${name}: Settings → Node prints the reason`);
+      }
+      sources[0].emit("state", liveState); await settle();
+      check($("c-reason").hidden && $("c-reason").textContent === "", "Live: the reason disappears from Settings → Node");
+      G.location.hash = "#overview"; fire("hashchange"); await settle();
+      check(!cases.some(([, st]) => $("pending-callout").textContent.includes(st.error)),
+            "Live: the reason disappears from Overview");
+      const INDEX = readFile(`${root}/src/web/index.html`);
+      const summary = INDEX.slice(INDEX.indexOf('id="c-summary-box"'), INDEX.indexOf('id="c-form"'));
+      check(summary.includes('id="c-change"') && summary.indexOf('id="c-reason"') > summary.indexOf('id="c-change"'),
+            "Settings → Node puts the reason after Change, so the button stays on the summary line");
+      const CSS = readFile(`${root}/src/web/app.css`);
+      check(/\.callout-note \{[^}]*overflow-wrap: anywhere/.test(CSS) &&
+            /\.summary \.hint \{[^}]*overflow-wrap: anywhere/.test(CSS),
+            "long unbroken reasons wrap in the pending callout and Settings → Node");
+    }
+
+    // ---- 13. the offline status and "ago" lines change in 10-second steps under a minute ----
+    {
+      const view = { phase: "offline", tip: null, retry_at: 1e9, last_contact: 1000 };
+      const texts = new Set();
+      for (let s = 1; s < 60; s++) texts.add(BT.pillModel(view, 1000 + s, false).text);
+      check(texts.size === 6, `the pill says ${texts.size} different texts in the first minute offline`);
+      const at = s => BT.pillModel(view, 1000 + s, false).text;
+      check(at(5).includes("last contact a few seconds ago") && at(12).includes("last contact 10 s ago") &&
+            at(47).includes("last contact 40 s ago") && at(60).includes("last contact 1 min ago"),
+            "the pill reads 'a few seconds ago', then 10-second steps, then minutes");
+      check(BT.pillModel({ ...view, last_contact: 1000 }, 1001, false).text ===
+            BT.pillModel({ ...view, last_contact: 1000 }, 1009, false).text,
+            "the status text stays the same in the first ten seconds");
+      const ln = BT.lnStatusModel({ state: "offline", retry_at: 1e9, last_contact: 1000 }, 1000 + 12);
+      check(ln.note.includes("last contact 10 s ago"), "the Lightning line shares the same 10-second steps");
+    }

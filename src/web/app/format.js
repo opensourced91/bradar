@@ -471,9 +471,12 @@
     return `${Math.floor(d / 365)} years`;
   }
   // "12 min ago" — `sec` seconds in the past (a clock running behind reads "just now").
+  // Under a minute: "a few seconds ago", then steps of 10 s (like fmtIn), so the live status
+  // isn't chatty.
   function fmtAgo(sec) {
     if (!(sec > 0)) return "just now";
-    if (sec < 60) return `${Math.floor(sec)} s ago`;
+    if (sec < 10) return "a few seconds ago";
+    if (sec < 60) return `${Math.floor(sec / 10) * 10} s ago`;
     if (sec < 3600) return `${Math.floor(sec / 60)} min ago`;
     if (sec < 86400) return `${Math.floor(sec / 3600)} h ago`;
     return `${Math.floor(sec / 86400)} d ago`;
