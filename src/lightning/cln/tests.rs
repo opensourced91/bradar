@@ -1628,6 +1628,322 @@ async fn reads_payments_and_invoices_forward_with_inclusive_starts_and_gaps() {
     );
 }
 
+/// A circular `sendpay` without an invoice: a completed payment whose destination is our own
+/// node is "To yourself" in rows and filters; a pending or failed one keeps no destination and
+/// stays "Sent". A payment whose destination is unknown also stays "Sent".
+#[tokio::test]
+async fn a_circular_payment_without_an_invoice_is_to_yourself() {
+    let (_path, db, writer) = history_setup("circular_payment");
+    let fake = FakeCln::start(Mode::Normal).await;
+    let now = i64::try_from(crate::chain::provider::unix_now()).unwrap() as u64;
+    let own = demo_pubkey();
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments.clear();
+        ledger.invoices.clear();
+        ledger.payments.push(payment_json(
+            1,
+            "complete",
+            0x31,
+            0,
+            0,
+            1_000_000_000,
+            50_000,
+            now - 3_600,
+            &own,
+        ));
+        ledger.payments.push(payment_json(
+            2,
+            "pending",
+            0x32,
+            0,
+            0,
+            500_000_000,
+            10_000,
+            now - 1_800,
+            &own,
+        ));
+        ledger.payments.push(payment_json(
+            3,
+            "failed",
+            0x33,
+            0,
+            0,
+            400_000_000,
+            5_000,
+            now - 1_200,
+            &own,
+        ));
+    }
+    let mut state = SyncState::default();
+    let mut synced = sync_cln(&fake, &writer, &mut state).await;
+    while synced.more {
+        synced = sync_cln(&fake, &writer, &mut state).await;
+    }
+    let conn = crate::util::locked(&db);
+    let query = |filter| store::ListQuery {
+        filter,
+        cursor: None,
+        limit: 10,
+        failed: true,
+    };
+    let all = store::list(&conn, &own, &query(store::Filter::All)).unwrap();
+    assert_eq!(all.rows.len(), 3, "{:?}", all.rows);
+    let completed = all
+        .rows
+        .iter()
+        .find(|r| r.cursor.ends_with(":p:1"))
+        .unwrap();
+    assert_eq!(
+        (completed.kind, completed.destination.as_deref()),
+        ("self", Some(own.as_str())),
+        "completed circular payment is to yourself"
+    );
+    for index in [2, 3] {
+        let row = all
+            .rows
+            .iter()
+            .find(|r| r.cursor.ends_with(&format!(":p:{index}")))
+            .unwrap();
+        assert_eq!(
+            (row.kind, row.destination.as_deref()),
+            ("sent", None),
+            "pending and failed circular payments stay Sent"
+        );
+    }
+    assert_eq!(all.failed_count, 1);
+
+    let sent = store::list(&conn, &own, &query(store::Filter::Sent)).unwrap();
+    assert_eq!(
+        sent.rows.iter().map(|r| r.kind).collect::<Vec<_>>(),
+        ["sent", "sent"],
+        "Sent keeps the pending and failed ones only"
+    );
+    assert_eq!(sent.failed_count, 1);
+
+    let me = store::list(&conn, &own, &query(store::Filter::ToYourself)).unwrap();
+    assert_eq!(me.rows.len(), 1);
+    assert_eq!(me.rows[0].cursor.rsplit(':').next(), Some("1"));
+    assert_eq!(me.failed_count, 0);
+}
+
+/// A Core Lightning keysend receipt is the invoice its `keysend` plugin records: the plugin's
+/// label marks it keysend, its description gives the sender's text (without the plugin's
+/// `keysend: ` prefix, cleaned like any memo), and a bare `keysend` description has none. A
+/// user label that only resembles the plugin's form stays an ordinary invoice.
+#[tokio::test]
+async fn a_core_lightning_keysend_receipt_is_a_keysend_with_the_senders_text() {
+    let (_path, db, writer) = history_setup("keysend_receipt");
+    let fake = FakeCln::start(Mode::Normal).await;
+    let now = i64::try_from(crate::chain::provider::unix_now()).unwrap() as u64;
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments.clear();
+        ledger.invoices.clear();
+        let invoice = |index: u64, description: &str, label: &str| {
+            let mut entry = invoice_json(
+                index,
+                "paid",
+                Some(1_000_000),
+                description,
+                now - 3_600 + index * 60,
+                604_800,
+                0x51 + index as u8,
+                false,
+                0,
+            );
+            entry["label"] = json!(label);
+            entry
+        };
+        ledger.invoices.push(invoice(
+            1,
+            "keysend: Coffee for the show",
+            &format!("keysend-{}.000000123", now - 3_540),
+        ));
+        ledger.invoices.push(invoice(
+            2,
+            "keysend",
+            &format!("keysend-{}.000000456", now - 3_480),
+        ));
+        ledger.invoices.push(invoice(
+            3,
+            "keysend: \u{202E} hi there ",
+            &format!("keysend-{}.000000789", now - 3_420),
+        ));
+        // Labels that only resemble the plugin's form are ordinary invoices, memo untouched.
+        ledger.invoices.push(invoice(
+            4,
+            "keysend: short fraction",
+            &format!("keysend-{}.00000000", now - 3_300),
+        ));
+        ledger.invoices.push(invoice(
+            5,
+            "keysend: no fraction",
+            &format!("keysend-{}", now - 3_240),
+        ));
+        ledger
+            .invoices
+            .push(invoice(6, "keysend: letters", "keysend-abc.000000000"));
+    }
+    let mut state = SyncState::default();
+    let mut synced = sync_cln(&fake, &writer, &mut state).await;
+    while synced.more {
+        synced = sync_cln(&fake, &writer, &mut state).await;
+    }
+    let conn = crate::util::locked(&db);
+    let own = demo_pubkey();
+    let rows = |filter| {
+        store::list(
+            &conn,
+            &own,
+            &store::ListQuery {
+                filter,
+                cursor: None,
+                limit: 20,
+                failed: true,
+            },
+        )
+        .unwrap()
+    };
+    let all = rows(store::Filter::All);
+    let by_index = |index: u64| {
+        all.rows
+            .iter()
+            .find(|r| r.cursor.ends_with(&format!(":i:{index}")))
+            .unwrap()
+    };
+    assert_eq!(
+        (all.rows.len(), all.failed_count),
+        (6, 0),
+        "every paid invoice is a received row"
+    );
+    for row in &all.rows {
+        assert_eq!(row.kind, "received");
+    }
+    assert_eq!(
+        (by_index(1).keysend, by_index(1).memo.as_deref()),
+        (true, Some("Coffee for the show")),
+        "the sender's text, without the plugin's prefix"
+    );
+    assert_eq!(
+        (by_index(2).keysend, by_index(2).memo.as_deref()),
+        (true, None),
+        "a keysend without text has no memo"
+    );
+    assert_eq!(
+        (by_index(3).keysend, by_index(3).memo.as_deref()),
+        (true, Some("hi there")),
+        "the sender's text is cleaned like any memo"
+    );
+    for (index, memo) in [
+        (4, "keysend: short fraction"),
+        (5, "keysend: no fraction"),
+        (6, "keysend: letters"),
+    ] {
+        assert_eq!(
+            (by_index(index).keysend, by_index(index).memo.as_deref()),
+            (false, Some(memo)),
+            "a user label that only resembles the form stays an ordinary invoice"
+        );
+    }
+    assert!(rows(store::Filter::Sent).rows.is_empty());
+    assert_eq!(rows(store::Filter::Received).rows.len(), 6);
+    assert!(rows(store::Filter::ToYourself).rows.is_empty());
+}
+
+/// A leftover Core Lightning keysend invoice is never listed as waiting to be paid, and a
+/// keysend receipt is never counted as an invoice you issued with route hints; an ordinary
+/// open invoice is still waiting and its hints still counted.
+#[tokio::test]
+async fn a_leftover_keysend_invoice_is_never_waiting_and_keysend_hints_are_not_counted() {
+    let (_path, db, writer) = history_setup("keysend_leftover");
+    let fake = FakeCln::start(Mode::Normal).await;
+    let now = i64::try_from(crate::chain::provider::unix_now()).unwrap() as u64;
+    {
+        let mut ledger = fake.ledger();
+        ledger.payments.clear();
+        ledger.invoices.clear();
+        let mut leftover = invoice_json(
+            1,
+            "unpaid",
+            None,
+            "keysend",
+            now - 100,
+            3_600,
+            0x61,
+            false,
+            1,
+        );
+        leftover["label"] = json!(format!("keysend-{}.000000001", now - 100));
+        ledger.invoices.push(leftover);
+        let mut paid = invoice_json(
+            2,
+            "paid",
+            Some(2_000_000),
+            "keysend: tip",
+            now - 200,
+            3_600,
+            0x62,
+            false,
+            2,
+        );
+        paid["label"] = json!(format!("keysend-{}.000000002", now - 200));
+        ledger.invoices.push(paid);
+        ledger.invoices.push(invoice_json(
+            3,
+            "unpaid",
+            Some(5_000_000),
+            "Podcast donation",
+            now - 300,
+            3_600,
+            0x63,
+            false,
+            1,
+        ));
+    }
+    let mut state = SyncState::default();
+    let mut synced = sync_cln(&fake, &writer, &mut state).await;
+    while synced.more {
+        synced = sync_cln(&fake, &writer, &mut state).await;
+    }
+    let conn = crate::util::locked(&db);
+    let own = demo_pubkey();
+    let waiting = store::waiting(&conn, &own, i64::try_from(now).unwrap()).unwrap();
+    assert_eq!(
+        waiting.len(),
+        1,
+        "only the ordinary invoice waits: {waiting:?}"
+    );
+    assert_eq!(waiting[0].memo.as_deref(), Some("Podcast donation"));
+    let hints = store::invoice_hints(&conn, &own).unwrap();
+    assert_eq!(
+        (hints.with_hints, hints.unchecked),
+        (1, 0),
+        "keysend receipts' route hints are not counted"
+    );
+    let rows = store::list(
+        &conn,
+        &own,
+        &store::ListQuery {
+            filter: store::Filter::All,
+            cursor: None,
+            limit: 10,
+            failed: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        rows.rows.len(),
+        1,
+        "only the paid receipt is in the list: {:?}",
+        rows.rows
+    );
+    assert_eq!(
+        (rows.rows[0].keysend, rows.rows[0].memo.as_deref()),
+        (true, Some("tip"))
+    );
+}
+
 /// A raw sendonion entry without an exact amount or fee is skipped (never zero), the page
 /// still reads past it and reports the raw page size and highest index; an unknown future
 /// status stays conservative (in flight / open).

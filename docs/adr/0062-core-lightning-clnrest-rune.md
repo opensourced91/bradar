@@ -711,3 +711,15 @@ amendment, our force-closing channel shows no locked money once a non-HTLC chain
 `limbo` is 0, `blocks_til_maturity` is `None` and `approximate` is false. An HTLC spend
 (`htlc_timeout` / `htlc_fulfill`), an unknown tag or no recorded sweep leaves the locked money
 and wait shown. No new request and no schema change.
+
+**2026-12-31 — Core Lightning keysend receipts are recognized.** For §3, an entry of
+`listinvoices` is a keysend receipt when its `label` has the form the `keysend` plugin writes,
+`keysend-<seconds>.<nanoseconds>` with nine nanosecond digits
+([keysend.c](https://github.com/ElementsProject/lightning/blob/v26.06.10/plugins/keysend.c#L519)):
+`keysend` is true instead of false, and the plugin's `description` (`keysend`, or
+`keysend: <text>`) becomes the sender's text in `memo` without the `keysend: ` prefix, cleaned
+like any other memo (`None` for a bare `keysend`). A keysend receipt is therefore listed as
+received, never as waiting to be paid, and is left out of the route-hint count (§6). Spontaneous
+AMP receipts are still unavailable as §3 says; this replaces the earlier statements that
+spontaneous keysend receipts are unavailable. Stored keysend receipts change only after a rescan
+from scratch. No new request and no schema change.

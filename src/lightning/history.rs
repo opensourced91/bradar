@@ -333,9 +333,12 @@ pub struct Invoice {
     pub settled: Option<i64>,
     /// `created` + its expiry (cut to [`MAX_EXPIRY`]).
     pub expires: i64,
-    /// The invoice's text, cleaned ([`clean_memo`]); `None` for keysend / AMP.
+    /// The invoice's text, cleaned ([`clean_memo`]); `None` when there is none. LND keysend /
+    /// AMP receipts have none; a Core Lightning keysend receipt's is the sender's text.
     pub memo: Option<String>,
-    /// A keysend or AMP payment: no invoice was shown to anyone, so no memo.
+    /// A keysend or AMP receipt: no invoice was shown to anyone. Core Lightning's `keysend`
+    /// plugin records an invoice on the node for a receipt, whose `memo` may hold the sender's
+    /// text.
     pub keysend: bool,
     /// How many route hints it carried (D50): each names a private channel of yours to whoever
     /// is shown the invoice. 0 = none.

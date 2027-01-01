@@ -193,6 +193,7 @@
     check(ab.includes("To yourself") && ab.includes("Move to the savings channel") && ab.includes("+ fee 12 sats") &&
           !/class="tx-amt self"><span class="ln-amt"><span class="amt">[+−]/.test(ab), "to yourself: one row, the memo, no sign");
     check(ab.includes('<span class="tag pend">In flight</span>') && !ab.includes("fee 0 sats"), "in flight: an amber tag, no fee yet");
+    check(/class="tx-sub">Keysend · [A-Z][a-z]{2} \d/.test(ab), "a keysend receipt without sender text reads Keysend, then the time");
     check(ab.includes("1 failed Lightning payment · ") && ab.includes("data-ln-failed") && !ab.includes("Failed payment"), "failed: counted, hidden");
     check(!/class="[^"]*\bbad\b/.test(ab), "no error red in the list");
     // An unknown amount is blank, never 0; a real zero still shows 0.
@@ -285,6 +286,21 @@
     const eb = $("tx-list").innerHTML;
     check(!eb.includes("<img") && !eb.includes("<script") && eb.includes("&lt;img src=x") && !eb.includes("‮") &&
           eb.includes("x…</bdi>"), "memos are escaped, isolated, cut, and bidi controls stripped");
+    // A Core Lightning keysend receipt shows Keysend and the sender's text, escaped and cleaned.
+    const ks = JSON.parse(JSON.stringify(feedLn));
+    ks.items[1] = { ...ks.items[1], keysend: true, memo: `thanks <img src=x onerror=alert(1)>‮ ${"y".repeat(300)}` };
+    BT = boot({ hash: "#overview", ln: lnFx }); await settle();
+    routes.unshift([/^\/api\/transactions\?source=lightning$/, [200, ks]]);
+    await toLnActivity();
+    const ksb = $("tx-list").innerHTML;
+    check(ksb.includes('Keysend · <bdi class="ln-memo"') && ksb.includes("thanks &lt;img src=x onerror=alert(1)&gt;") &&
+          !ksb.includes("<img") && !ksb.includes("‮") && ksb.includes("y…</bdi>"),
+      "a keysend receipt shows Keysend, then the sender's text — escaped, isolated and cut");
+    $("hide-toggle").click(); await settle();
+    const kh = $("tx-list").innerHTML;
+    check(!kh.includes("thanks") && kh.includes('Keysend · <span class="ln-memo">') && kh.includes("label hidden"),
+      "Hide amounts masks the sender's keysend text too");
+    $("hide-toggle").click(); await settle();
     // A macaroon without the two calls: Activity says which, with the commands from the page.
     BT = boot({ hash: "#overview", ln: lnFx }); await settle();
     routes.unshift([/^\/api\/transactions\?source=lightning$/, [200, { items: [], next_cursor: null,

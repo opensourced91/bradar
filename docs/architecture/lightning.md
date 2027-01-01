@@ -249,9 +249,12 @@ unavailable with its `listclosedchannels + listchainmoves` reason.
   KiB) in memory only: BOLT11 `created_at`
   and `routes`, BOLT12 `invoice_created_at` and `invoice_paths`; the encoded text and preimage are
   never retained. Status maps paid → settled (`paid_at`, `amount_received_msat`), unpaid → open,
-  expired → canceled, unknown → open; an any-amount invoice stores 0; `keysend` is false
-  (spontaneous keysend/AMP receipts have no `listinvoices` entry and are unavailable). A reversed
-  request is refused locally without a request.
+  expired → canceled, unknown → open; an any-amount invoice stores 0. An invoice whose `label`
+  has the `keysend` plugin's form (`keysend-<seconds>.<nanoseconds>`, nine nanosecond digits) is
+  a keysend receipt: `keysend` is true, and its `description` (`keysend`, or `keysend: <text>`)
+  becomes the sender's text in `memo` without the plugin's prefix, cleaned like any other memo
+  (`None` when there is none). Spontaneous AMP receipts have no `listinvoices` entry and are
+  unavailable. A reversed request is refused locally without a request.
 
 ### The task and the snapshot
 
@@ -648,8 +651,8 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
 | Row | From | Rule |
 |---|---|---|
 | `sent` | `ln_payments` | not to yourself; `failed` only with `failed=1`; `not_stored` never listed |
-| `self` (to yourself) | `ln_payments` | one of your invoices has its hash — one row, your invoice's memo, its fee |
-| `received` | `ln_invoices` | `settled`, and no non-failed (or `not_stored`) payment of yours has its hash |
+| `self` (to yourself) | `ln_payments` | one of your invoices has its hash, or its destination is your own node — one row, your invoice's memo when there is one, its fee |
+| `received` | `ln_invoices` | `settled`, and no non-failed (or `not_stored`) payment of yours has its hash (a Core Lightning keysend receipt included) |
 | `invoice` | `ln_invoices` | `deleted_unknown`, `Filter::All` only: at its created time, the amount it asked, status `deleted_unknown` |
 
 A payment row's `amount_msat` is `null` when the node gives no amount rather than a real 0: a
@@ -789,7 +792,7 @@ unknown are not rewritten, and rows a channel list no longer names stay as histo
 | `ln_clearnet_address` (node) | an announced uri is an IPv4 or IPv6 address | Exposed |
 | `ln_hybrid` (node) | an onion **and** a clearnet IP (always with the one above) | Caution |
 | `ln_leaf_node` (node) | exactly one open channel, or ≥ 1 and all private (`ListChannels` read) | Caution |
-| `ln_invoice_hints` (node) | invoices you issued (keysend left out) carried route hints: count, newest | Caution |
+| `ln_invoice_hints` (node) | invoices you issued (keysend receipts left out) carried route hints: count, newest | Caution |
 | `ln_kyc_link` (node) | a public (or unknown → *maybe public*) channel whose funding tx spent a coin of yours of KYC origin (D40: a label tag, else the wallet's default) | Caution |
 | `ln_public_funding` (coin) | the coin is the change of a public / maybe-public channel's funding, or came out of such a channel's close or a sweep of it | Caution |
 | `ln_channel_close` (coin) | the coin came out of a **classic** channel's close: the funding output's script type as the close's input shows it (P2WSH classic, P2TR Taproot), else what the node said; unknown → nothing | Note |

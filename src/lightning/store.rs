@@ -40,8 +40,9 @@
 //! **What a row means** is decided here, in SQL, at read time:
 //! - *sent* — a payment (failed ones only when asked: `failed`);
 //! - *received* — a settled invoice, unless one of your own payments paid it;
-//! - *to yourself* — a payment whose hash is one of your invoices': one row, the invoice is not
-//!   listed again; its memo is your own invoice's.
+//! - *to yourself* — a payment whose hash is one of your invoices' or whose destination is your
+//!   own node: one row, your invoice's memo when there is one, and the invoice is not listed
+//!   again.
 //!
 //! **Paging** is newest first by `(time, kind, index)` — a payment's time is when it was made,
 //! a received invoice's when it was settled; at the same second a payment sorts before an
@@ -1569,8 +1570,8 @@ pub fn node(conn: &Connection) -> Result<Option<String>, Box<dyn Error>> {
 /// What your stored invoices tell about route hints (D50).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct InvoiceHints {
-    /// Invoices you issued that carried at least one route hint (keysend / AMP left out: no
-    /// invoice was shown).
+    /// Invoices you issued that carried at least one route hint (keysend / AMP receipts left
+    /// out: not an invoice you issued).
     pub with_hints: u32,
     /// When the newest of them was made (unix seconds).
     pub latest: Option<i64>,
@@ -1745,10 +1746,10 @@ pub struct Movement {
     pub fee_msat: Option<u64>,
     /// When it was made (payments) or settled (received), unix seconds.
     pub time: i64,
-    /// Received: the invoice's text; to yourself: your own invoice's. Untrusted text: the page
-    /// escapes it.
+    /// Received: the invoice's text (a Core Lightning keysend receipt's sender text); to
+    /// yourself: your own invoice's, when there is one. Untrusted text: the page escapes it.
     pub memo: Option<String>,
-    /// Received through keysend / AMP (no invoice, no memo).
+    /// Received through keysend / AMP (no invoice was shown to anyone).
     pub keysend: bool,
     /// Sent: the node it went to (the succeeded attempt's last hop), when known.
     pub destination: Option<String>,
@@ -1776,9 +1777,12 @@ pub struct Page {
     pub failed_count: u64,
 }
 
-/// "Is payment `p` to yourself?" — one of your invoices has its hash.
-const IS_SELF: &str = "EXISTS (SELECT 1 FROM ln_invoices s \
-     WHERE s.node_pubkey = p.node_pubkey AND s.payment_hash = p.payment_hash)";
+/// "Is payment `p` to yourself?" — one of your invoices has its hash, or the payment's
+/// destination is your own node (a circular rebalance paid without an invoice). `IS`, not `=`:
+/// a missing destination is unknown, and with `=` the `OR` would be NULL and drop the row from
+/// both Sent and To yourself.
+const IS_SELF: &str = "(p.destination IS p.node_pubkey OR EXISTS (SELECT 1 FROM ln_invoices s \
+     WHERE s.node_pubkey = p.node_pubkey AND s.payment_hash = p.payment_hash))";
 
 /// Whether payment `p`'s stored `amount_msat` is a real amount rather than the placeholder
 /// zero: LND always gives one; Core Lightning's head sums complete parts when succeeded, or
@@ -2000,8 +2004,9 @@ pub fn latest(conn: &Connection, pubkey: &str, n: u32) -> Result<Vec<Movement>, 
 }
 
 /// Your open invoices that haven't expired at `now`, newest first (at most [`MAX_WAITING`]);
-/// keysend / AMP ones are not invoices anyone was shown. Expiry filters this presentation only:
-/// synchronization keeps rereading expired open invoices until they reach a terminal status.
+/// keysend / AMP receipts are left out: they are not invoices you asked someone to pay. Expiry
+/// filters this presentation only: synchronization keeps rereading expired open invoices until
+/// they reach a terminal status.
 pub fn waiting(conn: &Connection, pubkey: &str, now: i64) -> Result<Vec<Waiting>, Box<dyn Error>> {
     let mut stmt = conn.prepare_cached(
         "SELECT amount_msat, memo, created, expires FROM ln_invoices
