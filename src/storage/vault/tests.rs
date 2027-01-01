@@ -102,6 +102,21 @@ fn a_directory_sync_failure_returns_ok_and_the_new_vault_reads_back() {
     assert_eq!(load(&path, "pass phrase 1").unwrap().db_key, DbKey::test());
 }
 
+// The new vault's data reaches the disk before the rename: if that fails, the old vault stays.
+#[test]
+fn a_file_sync_failure_keeps_the_old_vault() {
+    let dir = crate::util::TempPath::dir("vault_file_sync_failure");
+    let path = dir.join("vault.age");
+    std::fs::write(&path, b"old").unwrap();
+    FILE_SYNC_FAILS.with(|fails| fails.set(true));
+    let result = write_atomic(&path, b"new ciphertext");
+    FILE_SYNC_FAILS.with(|fails| fails.set(false));
+
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"old");
+    assert!(!dir.join("vault.age.tmp").exists());
+}
+
 #[test]
 fn wrong_passphrase_fails() {
     let ct = encrypt("the-right-one", b"secret").unwrap();
