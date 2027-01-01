@@ -459,9 +459,9 @@
     const odd = (n, max = 4294967296) => !(Number.isInteger(n) && n >= 0 && n < max);
     const port = "The port must be a whole number from 1 to 65535.";
     if (section === "connection" && odd(v.electrum_port, 65536)) return port;
-    if (section === "connection" && odd(v.gap_limit)) return "The gap limit must be a whole number.";
-    if (section === "security" && odd(v.auto_lock_minutes)) return "Auto-lock must be a whole number of minutes.";
-    if (section === "privacy" && odd(v.dust_threshold_sats, 2 ** 64)) return "The dust threshold must be a whole number of sats.";
+    if (section === "connection" && odd(v.gap_limit)) return "The gap limit must be a whole number from 1 to 1000.";
+    if (section === "security" && odd(v.auto_lock_minutes)) return "Auto-lock must be a whole number of minutes from 1 to 720.";
+    if (section === "privacy" && odd(v.dust_threshold_sats, 2 ** 64)) return "The dust threshold must be a whole number of sats from 1 to 100,000.";
     if (section === "lightning" && !v.lightning.remove && odd(v.lightning.port, 65536)) return port;
     return "";
   }

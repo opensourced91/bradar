@@ -571,12 +571,15 @@
       await refuses("c-save", "c-port", "70000", "c-error", "The port must be a whole number from 1 to 65535.");
       await refuses("c-save", "c-port", "50001.5", "c-error", "The port must be a whole number from 1 to 65535.");
       await refuses("c-save", "c-port", "-1", "c-error", "The port must be a whole number from 1 to 65535.");
-      await refuses("c-save", "c-gap", "1.5", "c-error", "The gap limit must be a whole number.");
-      await refuses("c-save", "c-gap", "-5", "c-error", "The gap limit must be a whole number.");
-      await refuses("s-save", "s-autolock", "15.5", "s-error", "Auto-lock must be a whole number of minutes.");
-      await refuses("s-save", "s-autolock", "-1", "s-error", "Auto-lock must be a whole number of minutes.");
-      await refuses("p-save", "p-dust", "1000.5", "p-error", "The dust threshold must be a whole number of sats.");
-      await refuses("p-save", "p-dust", "-100", "p-error", "The dust threshold must be a whole number of sats.");
+      await refuses("c-save", "c-gap", "1.5", "c-error", "The gap limit must be a whole number from 1 to 1000.");
+      await refuses("c-save", "c-gap", "-5", "c-error", "The gap limit must be a whole number from 1 to 1000.");
+      await refuses("c-save", "c-gap", "4294967296", "c-error", "The gap limit must be a whole number from 1 to 1000.");
+      await refuses("s-save", "s-autolock", "15.5", "s-error", "Auto-lock must be a whole number of minutes from 1 to 720.");
+      await refuses("s-save", "s-autolock", "-1", "s-error", "Auto-lock must be a whole number of minutes from 1 to 720.");
+      await refuses("s-save", "s-autolock", "4294967296", "s-error", "Auto-lock must be a whole number of minutes from 1 to 720.");
+      await refuses("p-save", "p-dust", "1000.5", "p-error", "The dust threshold must be a whole number of sats from 1 to 100,000.");
+      await refuses("p-save", "p-dust", "-100", "p-error", "The dust threshold must be a whole number of sats from 1 to 100,000.");
+      await refuses("p-save", "p-dust", String(2 ** 64), "p-error", "The dust threshold must be a whole number of sats from 1 to 100,000.");
       await refuses("ln-save", "ln-port", "70000", "ln-error", "The port must be a whole number from 1 to 65535.");
       // What the server can read stays its own to refuse: a range or an empty field opens the ask.
       setBase();
