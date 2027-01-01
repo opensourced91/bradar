@@ -1672,3 +1672,28 @@ fn a_deleted_unknown_invoice_is_listed_as_deleted_unknown_and_never_as_canceled(
         "Received does not claim it was paid"
     );
 }
+
+// The re-read of an unfinished entry takes its final figures too: a payment's fee is only known
+// once it succeeded, an invoice's amount is what was paid.
+#[test]
+fn a_reread_takes_the_final_fee_and_amounts() {
+    let (_p, mut conn) = open("final_figures");
+    let t = 1_700_000_000;
+    let mut p = payment(1, t, PaymentStatus::InFlight, 1);
+    p.fee_msat = 0;
+    let mut i = invoice(1, t, InvoiceStatus::Open, 2);
+    put(&mut conn, Batch::Payments(vec![p.clone()]));
+    put(&mut conn, Batch::Invoices(vec![i.clone()]));
+    (p.status, p.settled) = (PaymentStatus::Succeeded, Some(t + 1));
+    (p.fee_msat, p.amount_msat) = (42, 999);
+    (i.status, i.settled) = (InvoiceStatus::Settled, Some(t + 2));
+    i.amount_msat = 2_500;
+    for batch in [Batch::Payments(vec![p]), Batch::Invoices(vec![i])] {
+        store(&mut conn, NODE, &batch, Mark::Reread, CAP).unwrap();
+    }
+    let rows = list(&conn, NODE, &query(Filter::All, None, 50, false))
+        .unwrap()
+        .rows;
+    let got: Vec<_> = rows.iter().map(|r| (r.amount_msat, r.fee_msat)).collect();
+    assert_eq!(got, [(Some(2_500), None), (Some(999), Some(42))]);
+}
