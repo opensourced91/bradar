@@ -188,7 +188,9 @@ server the user opens while unlocked receives the cookie and could replay it fro
 (the guards stop browsers, not plain clients). The page key never leaves this origin:
 `localStorage` is scoped to scheme + host + **port** and shared by this origin's tabs, and a
 browser adds no custom header by itself. The key is minted per session (useless after Lock,
-auto-lock or a restart); the page forgets it on Lock, on the `locked` event and on any 401. A
+auto-lock or a restart); the page forgets it on Lock, on the `locked` event and on any 401, but
+only while the stored value is still the key that page loaded — a tab left on an earlier
+session leaves the newer key another tab stored after a new unlock in place. A
 dashboard without a key (storage cleared or blocked) goes to `GET /unlock`, which says so if the
 browser refuses to store it. The page's three keys — `key`, `unit`, `hide_amounts` — are
 `bradar.*`; a load copies each old `btc_tracker.*` one that is there and drops it (D60). The
@@ -322,8 +324,8 @@ text). The frontend renders the message text with
 (a passphrase change, for example) shows the server's text. A 409 on a save closes the confirm
 and reloads the settings: when its body is `SETTINGS_CHANGED` it shows the page's own message,
 any other 409 (such as an old-format vault) the server's text. A 401 on a data route
-(or on `/api/live` after the event stream failed) makes the page forget its page key and
-navigate to `/`.
+(or on `/api/live` after the event stream failed) makes the page forget its page key — if it is
+still the stored one — and navigate to `/`.
 
 **Two kinds of 403.** Inside a session a wrong passphrase is a 403 (a 401 would mean "locked"),
 and so is a request the guards refuse. The page tells them apart by the body: the Origin

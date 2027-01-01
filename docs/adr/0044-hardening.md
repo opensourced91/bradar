@@ -120,3 +120,10 @@ machine: another account could impersonate the Tor proxy or the dashboard's port
   the mark names and the mark is cleared when both succeed; `setup` keeps working since a fresh
   database has nothing to refuse. The mark lives in `history.db`, never the vault, so vault
   backups don't carry it and a wallet removed and later added again is not purged.
+- **2027-01-01 — the page forgets its key only while it is still the stored one.** With several
+  tabs of this origin open, a new unlock replaces the stored key; a tab left on the earlier
+  session (its event stream suspended or closed) could miss `locked` and answer a later 401 by
+  removing the newer session's key, sending the other tab back to the unlock page at its next
+  reload. `forgetKey` now removes `bradar.key` only when it equals the key the page loaded and
+  uses: Lock, the `locked` event, auto-lock and every 401 still remove the ended session's own
+  key, and a tab whose key no longer matches the session leaves the newer key in place.

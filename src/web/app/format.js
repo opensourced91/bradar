@@ -556,7 +556,8 @@
       toast("Couldn't copy — select the text instead");
     }
   }
-  // Locked (a 401, the stream's `locked`, Lock): forget the page key, back to the start page.
+  // Locked (a 401, the stream's `locked`, Lock): forget this page's key if it is still the
+  // stored one, back to the start page.
   const goHome = () => { dropQr(); forgetKey(); location.href = "/"; };
 
   // ---------- what a refused request says ----------
