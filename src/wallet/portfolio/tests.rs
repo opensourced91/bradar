@@ -99,7 +99,7 @@ fn the_live_overlay_adds_depth_pending_rows_and_spending_marks() {
     let mut kept = utxo(&id_wpkh, 700);
     kept.txid = "a".repeat(64);
     let mut spent = utxo(&id_wpkh, 300);
-    spent.txid = "b".repeat(64);
+    (spent.txid, spent.vout) = ("a".repeat(64), 1);
     let overlay = Overlay {
         tip: 109,
         pending: Pending {
@@ -116,7 +116,7 @@ fn the_live_overlay_adds_depth_pending_rows_and_spending_marks() {
                 value: 3_000,
                 change: false,
             }],
-            // bc1qx: the node still lists only the 'a' coin — so 'b' is being spent.
+            // bc1qx: the node still lists only output 0 of 'a' — so its output 1 is being spent.
             unspent: [("bc1qx".to_string(), [("a".repeat(64), 0)].into())]
                 .into_iter()
                 .collect(),

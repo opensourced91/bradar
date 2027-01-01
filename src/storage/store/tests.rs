@@ -458,11 +458,20 @@ fn storing_fills_the_v9_columns_and_storing_again_rewrites_them() {
     let path = temp_path("v9_store");
     let mut conn = open(&path, &DbKey::test()).unwrap();
     let mut rec = record("t", 100, "bc1qa", Some(("p", "bc1qb")));
+    rec.fee = Some(250);
     rec.version = 2;
     rec.locktime = 99;
     rec.inputs[0].sequence = 0xffff_fffd;
     rec.inputs[0].low_r = Some(true);
     insert_tx_atomic(&mut conn, &rec).unwrap();
+    let money = |conn: &Connection| -> (Option<i64>, Option<i64>, Option<String>) {
+        conn.query_row(
+            "SELECT t.fee, i.value, i.address FROM txs t JOIN inputs i ON i.txid = t.txid",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    };
     let read = |conn: &Connection| -> (Option<i32>, Option<u32>, Option<u32>, Option<bool>) {
         conn.query_row(
             "SELECT t.version, t.locktime, i.sequence, i.low_r FROM txs t \
@@ -476,14 +485,15 @@ fn storing_fills_the_v9_columns_and_storing_again_rewrites_them() {
         read(&conn),
         (Some(2), Some(99), Some(0xffff_fffd), Some(true))
     );
-    // As a pre-v9 row would be.
+    // As a pre-v9 row would be, with a wrong fee and an input that was never resolved.
     conn.execute_batch(
-        "UPDATE txs SET version = NULL, locktime = NULL;
-             UPDATE inputs SET sequence = NULL, low_r = NULL;",
+        "UPDATE txs SET version = NULL, locktime = NULL, fee = 999;
+             UPDATE inputs SET sequence = NULL, low_r = NULL, value = NULL, address = NULL;",
     )
     .unwrap();
     assert_eq!(read(&conn), (None, None, None, None));
     insert_tx_atomic(&mut conn, &rec).unwrap();
+    assert_eq!(money(&conn), (Some(250), Some(1_000), Some("bc1qb".into())));
     assert_eq!(
         read(&conn),
         (Some(2), Some(99), Some(0xffff_fffd), Some(true))
@@ -1003,6 +1013,29 @@ fn balance_history_aggregates_credits_and_spends_at_the_same_timestamp() {
         balance_over_time(&conn).unwrap(),
         [(1_700_000_000, 0)],
         "one net point, with no artificial intermediate balance"
+    );
+}
+
+// The chart debits exactly the output that was spent, not its siblings of the same tx.
+#[test]
+fn balance_history_debits_only_the_output_that_was_spent() {
+    let path = temp_path("balance_siblings");
+    let mut conn = open(&path, &DbKey::test()).unwrap();
+    record_addresses(&mut conn, &[own("bc1qa", "W"), own("bc1qb", "W")]).unwrap();
+    let mut fund = record("fund", 100, "bc1qa", None);
+    fund.outputs.push(OutputRow {
+        vout: 1,
+        value: 5_000,
+        address: Some("bc1qb".into()),
+    });
+    let mut spend = record("spend", 101, "elsewhere", Some(("fund", "bc1qa")));
+    spend.block_time += 600;
+    for r in [&fund, &spend] {
+        insert_tx_atomic(&mut conn, r).unwrap();
+    }
+    assert_eq!(
+        balance_over_time(&conn).unwrap(),
+        [(1_700_000_000, 6_000), (1_700_000_600, 5_000)]
     );
 }
 
