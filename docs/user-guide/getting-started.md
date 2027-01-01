@@ -241,11 +241,11 @@ shows the progress, and the page fills in by itself.
 - The page itself asks for at least one wallet, a descriptor on every row (naming the wallet
   with none and moving the focus to its field: *Wallet 2 needs a descriptor.*), and a passphrase
   of 12+ characters (*Choose a passphrase of at least 12 characters.*).
-- The Setup page refuses, before sending anything, a number it could not read: a fraction, a
-  negative number, a port above 65535, or a number too large to read. The message names the
-  field's range (*The port must be a whole number from 1 to 65535.*) and moves the focus to
-  that field. A number it can read but that is outside the allowed range is refused by the app
-  with its reason.
+- The Setup page refuses, before sending anything, a number the app could not read: a fraction,
+  a negative number, a port above 65535, or a number too large to read. The message names the
+  field's range (*The port must be a whole number from 1 to 65535.*) and the focus moves to
+  that field. A number the app can read but that is outside the allowed range is refused by
+  the app with its reason.
 - **Limits:** at most **50 wallets**; each descriptor at most **4,096 bytes**; the whole setup
   or settings-save request at most **256 KiB**. A larger one is refused and nothing is saved.
 - **Safety limit:** a scan never walks past address index **100,000** on a chain. If that is
