@@ -458,11 +458,20 @@ fn storing_fills_the_v9_columns_and_storing_again_rewrites_them() {
     let path = temp_path("v9_store");
     let mut conn = open(&path, &DbKey::test()).unwrap();
     let mut rec = record("t", 100, "bc1qa", Some(("p", "bc1qb")));
+    rec.fee = Some(250);
     rec.version = 2;
     rec.locktime = 99;
     rec.inputs[0].sequence = 0xffff_fffd;
     rec.inputs[0].low_r = Some(true);
     insert_tx_atomic(&mut conn, &rec).unwrap();
+    let money = |conn: &Connection| -> (Option<i64>, Option<i64>, Option<String>) {
+        conn.query_row(
+            "SELECT t.fee, i.value, i.address FROM txs t JOIN inputs i ON i.txid = t.txid",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    };
     let read = |conn: &Connection| -> (Option<i32>, Option<u32>, Option<u32>, Option<bool>) {
         conn.query_row(
             "SELECT t.version, t.locktime, i.sequence, i.low_r FROM txs t \
@@ -476,14 +485,15 @@ fn storing_fills_the_v9_columns_and_storing_again_rewrites_them() {
         read(&conn),
         (Some(2), Some(99), Some(0xffff_fffd), Some(true))
     );
-    // As a pre-v9 row would be.
+    // As a pre-v9 row would be, with a wrong fee and an input that was never resolved.
     conn.execute_batch(
-        "UPDATE txs SET version = NULL, locktime = NULL;
-             UPDATE inputs SET sequence = NULL, low_r = NULL;",
+        "UPDATE txs SET version = NULL, locktime = NULL, fee = 999;
+             UPDATE inputs SET sequence = NULL, low_r = NULL, value = NULL, address = NULL;",
     )
     .unwrap();
     assert_eq!(read(&conn), (None, None, None, None));
     insert_tx_atomic(&mut conn, &rec).unwrap();
+    assert_eq!(money(&conn), (Some(250), Some(1_000), Some("bc1qb".into())));
     assert_eq!(
         read(&conn),
         (Some(2), Some(99), Some(0xffff_fffd), Some(true))
