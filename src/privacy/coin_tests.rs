@@ -223,6 +223,18 @@ fn coin<'r>(report: &'r [CoinPrivacy], outpoint: &str) -> &'r CoinPrivacy {
         .unwrap_or_else(|| panic!("{outpoint} is not in the report"))
 }
 
+/// The coins of `outpoint`'s group in `report`, sorted; empty when it is in no group.
+fn group_coins(report: &Report, outpoint: &str) -> Vec<String> {
+    let mut coins = report
+        .groups
+        .iter()
+        .find(|g| g.coins.iter().any(|c| c == outpoint))
+        .map(|g| g.coins.clone())
+        .unwrap_or_default();
+    coins.sort_unstable();
+    coins
+}
+
 fn note_kinds(c: &CoinPrivacy) -> Vec<&FindingKind> {
     c.notes.iter().map(|n| &n.kind).collect()
 }
@@ -315,25 +327,26 @@ fn the_change_of_a_move_to_your_own_wallet_is_linked_like_a_payment() {
         let rows = [fund, spend];
         let mut labels = LabelIndex::default();
         labels.insert(LabelType::Tx, rows[0].txid.clone(), "#kyc".into());
-        let r = report(&rows, &labels);
-        let c = coin(&r, &rows[1].at(1));
+        let r = source_report(&rows, &labels);
+        let c = coin(&r.coins, &rows[1].at(1));
         let g = graph_of(&rows);
         seen.push((
             g.group(&input) == g.group(&change),
             c.level,
             c.notes.clone(),
-            c.linked.clone(),
+            group_coins(&r, &rows[1].at(1)),
             c.kyc_linked,
         ));
         if to.is_some() {
-            let arrived = coin(&r, &rows[1].at(0));
+            let arrived = coin(&r.coins, &rows[1].at(0));
             assert_eq!(
                 (arrived.level, &arrived.notes),
                 (None, &Vec::new()),
                 "the coin in your other wallet has no notes"
             );
-            assert!(
-                arrived.linked.is_empty(),
+            assert_eq!(
+                group_coins(&r, &rows[1].at(0)),
+                [rows[1].at(0)],
                 "the coin in your other wallet is not linked to the change"
             );
             assert!(
@@ -416,15 +429,15 @@ fn coinjoins_skip_merged_inputs_keep_mixed_outputs_apart_and_link_toxic_change()
         g.group(&a[6]),
         "toxic change stays with its input"
     );
-    let r = report(&rows, &LabelIndex::default());
-    let mixed = coin(&r, &rows[2].at(0));
+    let r = source_report(&rows, &LabelIndex::default());
+    let mixed = coin(&r.coins, &rows[2].at(0));
     assert_eq!(
-        (mixed.level, mixed.linked.len()),
-        (Some(Level::Note), 0),
+        (mixed.level, group_coins(&r, &rows[2].at(0))),
+        (Some(Level::Note), vec![rows[2].at(0)]),
         "mixed: a note, linked with nothing"
     );
     assert!(matches!(
-        note_kinds(coin(&r, &rows[4].at(4)))[..],
+        note_kinds(coin(&r.coins, &rows[4].at(4)))[..],
         [FindingKind::ToxicChange { .. }]
     ));
 }
@@ -1003,34 +1016,40 @@ fn kyc_links_are_exposed_for_non_kyc_coins_and_caution_for_unknown_ones() {
     labels.insert(LabelType::Output, tagged_non.at(0), "#nokyc meetup".into());
     labels.insert(LabelType::Addr, a[4].clone(), "#Kyc".into());
     let rows = [kyc_fund, non_fund, merge, tagged_non, lone_kyc, plain];
-    let r = report(&rows, &labels);
-    assert_eq!(r.len(), 4);
+    let r = source_report(&rows, &labels);
+    assert_eq!(r.coins.len(), 4);
     let link = |kyc_coins| FindingKind::KycLink {
         kyc_coins,
         sources: vec![],
     };
-    let swept = coin(&r, &rows[2].at(0));
+    let swept = coin(&r.coins, &rows[2].at(0));
     assert_eq!((swept.origin, swept.kyc_linked), (Origin::Unknown, true));
     assert!(swept.notes.contains(&coins::CoinNote {
         kind: link(1),
         level: Level::Caution
     }));
-    assert_eq!(swept.linked, [rows[3].at(0)]);
-    let non = coin(&r, &rows[3].at(0));
+    assert_eq!(
+        group_coins(&r, &rows[2].at(0)),
+        [rows[2].at(0), rows[3].at(0)]
+    );
+    let non = coin(&r.coins, &rows[3].at(0));
     assert_eq!(non.origin, Origin::NonKyc);
     assert!(non.notes.contains(&coins::CoinNote {
         kind: link(1),
         level: Level::Exposed
     }));
     assert_eq!(non.level, Some(Level::Exposed));
-    assert_eq!(non.linked, [rows[2].at(0)]);
-    let kyc = coin(&r, &rows[4].at(0));
+    assert_eq!(
+        group_coins(&r, &rows[3].at(0)),
+        [rows[2].at(0), rows[3].at(0)]
+    );
+    let kyc = coin(&r.coins, &rows[4].at(0));
     assert_eq!((kyc.origin, kyc.kyc_linked), (Origin::Kyc, true));
     assert!(
         kyc.notes.is_empty(),
         "a KYC coin isn't told it is linked to itself"
     );
-    let free = coin(&r, &rows[5].at(0));
+    let free = coin(&r.coins, &rows[5].at(0));
     assert_eq!(
         (free.origin, free.kyc_linked, free.level, free.notes.len()),
         (Origin::Unknown, false, None, 0)
@@ -1687,20 +1706,22 @@ fn unknown_values_and_addresses_never_make_a_note() {
     let mut labels = LabelIndex::default();
     labels.insert(LabelType::Tx, no_address.txid.clone(), "#kyc".into());
     let rows = [unresolved, no_address];
-    let r = report(&rows, &labels);
+    let r = source_report(&rows, &labels);
     // The tiny coin is dust (its own value is known); nothing else is said.
     assert!(matches!(
-        note_kinds(coin(&r, &rows[0].at(1)))[..],
+        note_kinds(coin(&r.coins, &rows[0].at(1)))[..],
         [FindingKind::Dust { value: 500 }]
     ));
-    let lost = coin(&r, &rows[1].at(0));
+    let lost = coin(&r.coins, &rows[1].at(0));
     assert_eq!(
         lost.origin,
         Origin::Kyc,
         "the tx's tag still names its origin"
     );
     assert!(
-        lost.notes.is_empty() && lost.linked.is_empty() && lost.kyc_linked,
+        lost.notes.is_empty()
+            && lost.kyc_linked
+            && group_coins(&r, &rows[1].at(0)) == [rows[1].at(0)],
         "its own tag links it to a source; with no address it is a group of its own"
     );
     assert_eq!(
@@ -1747,7 +1768,7 @@ fn the_unspent_set_matches_the_portfolio() {
 }
 
 #[test]
-fn a_coin_serializes_with_its_notes_level_links_and_origin() {
+fn a_coin_serializes_with_its_notes_level_and_origin() {
     let c = CoinPrivacy {
         txid: "ab".repeat(32),
         vout: 1,
@@ -1768,7 +1789,6 @@ fn a_coin_serializes_with_its_notes_level_links_and_origin() {
                 level: Level::Caution,
             },
         ],
-        linked: vec![format!("{}:0", "cd".repeat(32))],
         origin: Origin::NonKyc,
         origin_default: true,
         origin_from: None,
@@ -1782,7 +1802,6 @@ fn a_coin_serializes_with_its_notes_level_links_and_origin() {
                "notes": [{"kind": "kyc_link", "kyc_coins": 2, "level": "exposed"},
                          {"kind": "peel_chain", "length": 4, "whole_fee_rates": false,
                           "level": "caution"}],
-               "linked": [format!("{}:0", "cd".repeat(32))],
                "origin": "non_kyc", "origin_default": true, "kyc_linked": true,
                "sources": [0], "key_visible": "taproot"})
     );
@@ -1808,7 +1827,6 @@ fn a_coin_serializes_with_its_notes_level_links_and_origin() {
     let quiet = CoinPrivacy {
         level: None,
         notes: vec![],
-        linked: vec![],
         origin: Origin::Unknown,
         kyc_linked: false,
         sources: vec![],
@@ -2051,9 +2069,11 @@ fn the_coins_report_from_a_store_with_labels_and_a_pending_tx() {
     assert_eq!(ix.receives(&a1), Some(2));
     assert_eq!(ix.origin(&id(1), 0, Some(W)), Origin::Kyc);
     assert_eq!(ix.origin(&id(2), 0, Some(W)), Origin::NonKyc);
-    let r = coins::analyze(&txs, &ix, &settings());
-    assert_eq!(r.len(), 2, "the change and the pending coin");
-    let change = coin(&r, &format!("{}:1", id(3)));
+    let r = super::report(&txs, &ix, &settings());
+    assert_eq!(r.coins.len(), 2, "the change and the pending coin");
+    let change_ref = format!("{}:1", id(3));
+    let pending_ref = format!("{}:0", id(9));
+    let change = coin(&r.coins, &change_ref);
     assert_eq!(
         note_kinds(change),
         [
@@ -2067,11 +2087,11 @@ fn the_coins_report_from_a_store_with_labels_and_a_pending_tx() {
         ]
     );
     assert_eq!(
-        change.linked,
-        [format!("{}:0", id(9))],
+        group_coins(&r, &change_ref),
+        [change_ref, pending_ref],
         "linked through receive 1"
     );
-    let incoming = coin(&r, &format!("{}:0", id(9)));
+    let incoming = coin(&r.coins, &format!("{}:0", id(9)));
     assert_eq!(incoming.level, Some(Level::Exposed), "address reuse");
     // A pending tx that is also stored is taken once.
     let again = vec![PendingTx {
@@ -2525,5 +2545,33 @@ fn a_deposit_to_one_source_is_not_two_sources_together() {
             .iter()
             .all(|f| !matches!(f.kind, FindingKind::SourcesTogether { .. })),
         "{found:?}"
+    );
+}
+
+/// Many unspent coins at one reused address: the report grows with the coins, not with the
+/// square of their count — 600 coins at one address must not be far larger than 300.
+#[test]
+fn the_report_stays_proportional_with_many_coins_at_one_address() {
+    let json_len = |n: u32| {
+        let rows: Vec<Rows> = (0..n)
+            .map(|k| {
+                let mut t = tx_n(k + 1)
+                    .foreign(Some(60_000))
+                    .out(50_000, Some(addr('w', 1)), MINE);
+                t.ins[0].prev_txid = format!("{:064x}", k + 1_000_000);
+                t
+            })
+            .collect();
+        let txs = history(&rows);
+        let ix = history::coins_index(&txs, &LabelIndex::default(), &config(), &Default::default());
+        serde_json::to_vec(&super::report(&txs, &ix, &settings()))
+            .unwrap()
+            .len()
+    };
+    let small = json_len(300);
+    let large = json_len(600);
+    assert!(
+        large <= small * 5 / 2,
+        "600 coins at one address: {large} bytes against {small} for 300 (growth is not linear)"
     );
 }
