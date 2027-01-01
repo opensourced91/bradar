@@ -130,6 +130,7 @@
       this.hidden = false; this._html = ""; this.value = ""; this.disabled = false;
       this.className = ""; this.dataset = {}; this.style = {}; this.attrs = {};
       this.listeners = {}; this.title = ""; this.selectionStart = 0; this.selectionEnd = 0;
+      this.offsetHeight = 0;
       this._renderedIds = new Set(); this._parent = null; this._children = new Set();
       this._seq = ++nextBoxSeq; this._detached = false;
       const cls = new Set();
@@ -224,6 +225,7 @@
   }
   const document = {
     title: "", activeElement: null, body: new El(undefined, "body"),
+    documentElement: new El(undefined, "html"),
     getElementById(id) { return registry.get(id) || registry.set(id, new El(id)).get(id); },
     createElement: tag => new El(undefined, tag),
     createTextNode: t => ({ textContent: t }),
@@ -277,6 +279,17 @@
   const winListeners = {};
   G.addEventListener = (t, f) => { (winListeners[t] ||= []).push(f); };
   const fire = t => { for (const f of winListeners[t] || []) f({}); };
+  // Layout stubs: the harness has no CSS layout, so the top bar's computed position and height
+  // are what a test sets; a ResizeObserver runs its callbacks when the test fires it.
+  let barPosition = "sticky", resizers = [];
+  const fireResize = () => { for (const o of resizers) for (const t of o.targets) o.cb([{ target: t }], o); };
+  G.getComputedStyle = el => ({ position: el && el.id === "topbar" ? barPosition : "static" });
+  G.ResizeObserver = class {
+    constructor(cb) { this.cb = cb; this.targets = []; resizers.push(this); }
+    observe(el) { this.targets.push(el); }
+    unobserve(el) { this.targets = this.targets.filter(t => t !== el); }
+    disconnect() { this.targets = []; }
+  };
   Object.defineProperty(G, "localStorage", { configurable: true, get() {
     if (storageThrows) throw new Error("SecurityError: storage disabled");
     return { getItem: k => (k in storage ? storage[k] : null), setItem: (k, v) => { storage[k] = String(v); },
@@ -298,6 +311,9 @@
     activeBox = null;
     nextBoxSeq = 0;
     document.activeElement = null;
+    document.documentElement = new El(undefined, "html");
+    barPosition = "sticky";
+    resizers = [];
     for (const k of Object.keys(winListeners)) delete winListeners[k];
     fetchLog = []; clipboard = []; timers = []; sources = [];
     // A signed-in page: the page key the unlock page stored (D44).

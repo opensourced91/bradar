@@ -463,3 +463,67 @@
             storage["bradar.key"] === NEW_KEY && G.location.href === "/",
             "Lock in the old tab leaves the newer tab's key in place");
     }
+
+    // ---- 21. small windows: the top bar scrolls away with the page ----
+    {
+      const CSS = readFile(`${root}/src/web/app.css`);
+      const bare = text => text.replace(/\/\*[\s\S]*?\*\//g, "");
+      // The rules of a stylesheet (or of a block), top-level @media blocks skipped.
+      const rules = text => {
+        const css = bare(text);
+        const out = [];
+        for (let i = 0; i < css.length;) {
+          const open = css.indexOf("{", i);
+          if (open < 0) break;
+          const prelude = css.slice(i, open).trim();
+          let depth = 0, j = open;
+          for (; j < css.length; j++) {
+            if (css[j] === "{") depth++;
+            else if (css[j] === "}" && --depth === 0) break;
+          }
+          if (!prelude.startsWith("@")) out.push({ sel: prelude.split(",").map(s => s.trim()), decls: css.slice(open + 1, j) });
+          i = j + 1;
+        }
+        return out;
+      };
+      const declsOf = (list, selector) => list.filter(r => r.sel.includes(selector)).map(r => r.decls).join(";");
+      const mediaBlock = (css, at) => {
+        const s = bare(css);
+        const start = s.indexOf(at);
+        if (start < 0) return "";
+        const open = s.indexOf("{", start);
+        let depth = 0;
+        for (let j = open; j >= 0 && j < s.length; j++) {
+          if (s[j] === "{") depth++;
+          else if (s[j] === "}" && --depth === 0) return s.slice(open + 1, j);
+        }
+        return "";
+      };
+      const appRules = rules(CSS);
+      check(/position:\s*sticky/.test(declsOf(appRules, ".topbar")) && /top:\s*0/.test(declsOf(appRules, ".topbar")),
+            "larger windows: the top bar stays at the top");
+      check(/scroll-padding-top:\s*5rem/.test(declsOf(appRules, "html")),
+            "…with an initial scroll padding before the script runs");
+      // The padding follows the bar's real height while it is sticky (its status text can make
+      // it wrap) and goes when the bar is static (the stylesheet's 1rem applies then).
+      BT = boot({ hash: "#overview" }); await settle();
+      const bar = $("topbar");
+      bar.offsetHeight = 63; barPosition = "sticky"; fireResize();
+      const pad63 = document.documentElement.style.scrollPaddingTop;
+      check(parseFloat(pad63) >= 63, "the sticky bar's height sets the scroll padding (at least 63 px)");
+      bar.offsetHeight = 142; fireResize();
+      const pad142 = document.documentElement.style.scrollPaddingTop;
+      check(parseFloat(pad142) >= 142 && parseFloat(pad142) > parseFloat(pad63),
+            "…it grows with the bar when the status text wraps it (63 → 142 px)");
+      barPosition = "static"; fire("resize");
+      check(document.documentElement.style.scrollPaddingTop === "",
+            "…and is cleared when the bar is static on a small window");
+      barPosition = "sticky"; fire("resize");
+      check(parseFloat(document.documentElement.style.scrollPaddingTop) >= 142,
+            "…and comes back at the bar's height when a window resize makes it sticky again");
+      const small = mediaBlock(CSS, "@media (max-width: 760px), (max-height: 500px)");
+      const smallRules = rules(small);
+      check(small !== "" && /position:\s*static/.test(declsOf(smallRules, ".topbar")) &&
+            /scroll-padding-top:\s*1rem/.test(declsOf(smallRules, "html")),
+            "at most 760 px wide or 500 px high: the bar scrolls away with the page");
+    }

@@ -271,6 +271,18 @@
       if (S.live.view && disconnected(S.live.view.phase)) renderPill();
       if (S.tab === "lightning" && S.ln.view?.state === "offline") renderLnStatus();
     }, 1000);
+    // The top bar wraps to more lines as its status text or the window changes: keep the page's
+    // scroll padding at the bar's real height while it is sticky, so a focused control scrolled
+    // into view stops below it. On small windows the stylesheet makes the bar static; then the
+    // padding is cleared and the stylesheet's small-window value applies.
+    const bar = $("topbar");
+    const fitScrollPadding = () => {
+      document.documentElement.style.scrollPaddingTop =
+        getComputedStyle(bar).position === "sticky" ? `${bar.offsetHeight + 16}px` : "";
+    };
+    new ResizeObserver(fitScrollPadding).observe(bar);
+    window.addEventListener("resize", fitScrollPadding);
+    fitScrollPadding();
   }
 
   function boot() {

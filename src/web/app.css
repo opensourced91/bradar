@@ -96,6 +96,11 @@ button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible
 .seg-wide { flex-wrap: wrap; margin-bottom: 1.2rem; }
 .subnav { margin-bottom: 1.2rem; flex-wrap: wrap; }
 
+/* What the browser scrolls to (a focused control) stops under the sticky bar: the page's script
+   keeps this padding at the bar's real height while it is sticky; this is the value before it
+   runs. */
+html { scroll-padding-top: 5rem; }
+
 /* ---- top bar ---- */
 .topbar { display: flex; align-items: center; gap: .8rem 1.4rem; flex-wrap: wrap;
           padding: .55rem 1.5rem; border-bottom: 1px solid var(--line-2);
@@ -927,6 +932,9 @@ textarea.mono { font-family: var(--mono); font-size: .78rem; }
   .ln-totals { grid-template-columns: 1fr; }
   .ln-cap { margin-left: 0; }
 }
+
+/* A sticky bar that takes several lines, or most of a low window, scrolls away with the page. */
+@media (max-width: 760px), (max-height: 500px) { .topbar { position: static; } html { scroll-padding-top: 1rem; } }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
