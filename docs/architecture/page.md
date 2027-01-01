@@ -107,8 +107,8 @@ node) sits in a danger area at the bottom and asks inline. The Node section show
 connection as a summary line once it is set up, its form behind *Change*. Both gap-limit fields
 (Settings → Node and Setup) explain what the limit does beside the field; the page also refuses
 numbers the server could not read on both pages before sending (Settings before the passphrase
-ask, Setup before the request); a wallet with no descriptor is named in the error, and the
-focus moves to its field.
+ask, Setup before the request); a wallet with no descriptor is named in the error, its editor
+opens when closed, and the focus moves to the descriptor field.
 
 ### Structure of `app.js`
 

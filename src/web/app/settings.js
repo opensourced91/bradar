@@ -505,8 +505,15 @@
       if (!values.wallets.length) { err.textContent = "Add at least one wallet."; return; }
       const bare = values.wallets.findIndex(w => !w.descriptor);
       if (bare >= 0) {
+        const row = S.cfg.draft[bare];
         err.textContent = `${walletLabel(values.wallets[bare].name, bare)} needs a descriptor.`;
-        $(S.cfg.draft[bare].editing ? `w-desc-${bare}` : `w-edit-${bare}`)?.focus();
+        if (!row.editing) {
+          row.editing = true;
+          row.removeAsk = false;
+          if (walletOrigin(row.origin) === "kyc") loadLabelSources(true);
+          renderWalletRows();
+        }
+        $(`w-desc-${bare}`)?.focus();
         return;
       }
       // A KYC wallet's optional source name follows the label editor's rule; a refused name

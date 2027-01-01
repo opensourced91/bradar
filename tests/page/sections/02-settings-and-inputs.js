@@ -703,6 +703,14 @@
       $("w-save").click(); await settle();
       check($("w-error").textContent === "Segwit needs a descriptor." && document.activeElement === $("w-desc-0"),
             "Settings: a stored wallet cleared of its descriptor: named, focus on its field");
+      BT = boot({ hash: "#settings" }); await settle();
+      $("w-list").click(targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-edit" && a["data-i"] === "0")[0])); await settle();
+      $("w-desc-0").value = "";
+      $("w-list").click(targetFor(tagsIn($("w-list").innerHTML, (n, a) => n === "button" && a["data-act"] === "w-done" && a["data-i"] === "0")[0])); await settle();
+      $("w-save").click(); await settle();
+      check($("w-error").textContent === "Segwit needs a descriptor." && $("w-list").innerHTML.includes('id="w-desc-0"') &&
+            document.activeElement === $("w-desc-0") && !BT.S.cfg.ask,
+            "Settings: a stored wallet with its editor closed and no descriptor: its editor opens, the field focused");
       const idxHtml = readFile(`${root}/src/web/index.html`);
       const setupHtml = readFile(`${root}/src/web/setup.html`);
       const gapHint = "How many unused addresses in a row the app looks past before it stops. Raise it only if your wallet skipped more than this: coins further on aren't found.";
