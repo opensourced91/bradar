@@ -552,3 +552,47 @@
       check($("w-name-1").value === "Still typing" && wHtml().includes('id="w-name-1"') && $("c-gap").value === "55",
             "saving another section keeps the open wallet editor and its typing");
     }
+
+    // ---- the page refuses a number the server cannot read, before the passphrase ----
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      BT.showSection("node"); await settle();
+      const base = { "c-port": "50001", "c-gap": "20", "s-autolock": "15", "p-dust": "1000", "ln-port": "8080" };
+      const setBase = () => { for (const [id, v] of Object.entries(base)) $(id).value = v; };
+      $("ln-onion").value = "a".repeat(56) + ".onion";
+      $("ln-mac-hex").value = "00";
+      const refuses = async (saveId, field, value, errId, sentence) => {
+        setBase();
+        $(field).value = value;
+        $(saveId).click(); await settle();
+        check($(errId).textContent === sentence && !BT.S.cfg.ask && fetchLog.every(c => c.url !== "/config"),
+              `${field} = ${value}: refused beside Save before the passphrase — ${sentence}`);
+      };
+      await refuses("c-save", "c-port", "70000", "c-error", "The port must be a whole number from 1 to 65535.");
+      await refuses("c-save", "c-port", "50001.5", "c-error", "The port must be a whole number from 1 to 65535.");
+      await refuses("c-save", "c-port", "-1", "c-error", "The port must be a whole number from 1 to 65535.");
+      await refuses("c-save", "c-gap", "1.5", "c-error", "The gap limit must be a whole number.");
+      await refuses("c-save", "c-gap", "-5", "c-error", "The gap limit must be a whole number.");
+      await refuses("s-save", "s-autolock", "15.5", "s-error", "Auto-lock must be a whole number of minutes.");
+      await refuses("s-save", "s-autolock", "-1", "s-error", "Auto-lock must be a whole number of minutes.");
+      await refuses("p-save", "p-dust", "1000.5", "p-error", "The dust threshold must be a whole number of sats.");
+      await refuses("p-save", "p-dust", "-100", "p-error", "The dust threshold must be a whole number of sats.");
+      await refuses("ln-save", "ln-port", "70000", "ln-error", "The port must be a whole number from 1 to 65535.");
+      // What the server can read stays its own to refuse: a range or an empty field opens the ask.
+      setBase();
+      $("c-gap").value = "5000";
+      $("c-save").click(); await settle();
+      check(!!BT.S.cfg.ask && $("c-error").textContent === "", "a range the server owns (gap limit 5000) still opens the passphrase ask");
+      $("c-ask-no").click(); await settle();
+      setBase();
+      $("c-port").value = "";
+      $("c-save").click(); await settle();
+      check(!!BT.S.cfg.ask, "an empty port still opens the ask (the server's range message says why)");
+      $("c-ask-no").click(); await settle();
+      // Also for the dust threshold: above u32 it is still readable by the server.
+      setBase();
+      $("p-dust").value = "5000000000";
+      $("p-save").click(); await settle();
+      check(!!BT.S.cfg.ask, "a dust threshold above u32 but in u64 opens the ask (its range is the server's)");
+      $("p-ask-no").click(); await settle();
+    }

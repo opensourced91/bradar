@@ -39,6 +39,9 @@ inline before anything happens.
 
 - A save sends only that section's changes; unsaved typing elsewhere is never saved by accident
   and stays in its form. Only the saved section's fields take the stored values again.
+- The page refuses beside **Save**, before the passphrase is asked, a number the app could not
+  read: a fraction, a negative number, or a port above 65535. A number outside the allowed
+  range is refused by the app in the passphrase box, with its reason.
 - The app first checks the passphrase really opens the current vault (so a typo can't
   re-encrypt it under a passphrase you don't know). A wrong one shows **Wrong passphrase.**
   after the same pause as unlocking. *This request was blocked: reload the page from

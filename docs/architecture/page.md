@@ -73,9 +73,11 @@ save `loadConfig(section)` takes the stored values into that section's form only
 other sections and a changed wallet draft stay. `saveSection`
 captures the settings together with the values before any await, and `sectionPayload` sends
 that snapshot's `revision`: a reload while the confirm is open cannot pair old values with a
-new revision. When a save answers **409**, the page closes the passphrase box so its stale
-values can't be resent and loads the settings again (`loadConfig`) so every form shows the
-current values. For *settings changed meanwhile — reload* (the settings changed after the page
+new revision. Before the passphrase is asked, the page refuses a number the server could not
+read — a fraction, a negative number, a port above 65535, or a value past its type's maximum
+(`numberError`); ranges stay the server's. When a save answers **409**, the page closes the
+passphrase box so its stale values can't be resent and loads the settings again (`loadConfig`)
+so every form shows the current values. For *settings changed meanwhile — reload* (the settings changed after the page
 read them: another tab, or an earlier save whose answer was lost) it says that this save changed
 nothing and unsaved typing may have been lost. The message sits by the section's Save button
 when that section and its form are shown; it is at the top of Settings when the reloaded

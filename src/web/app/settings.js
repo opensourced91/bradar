@@ -416,6 +416,20 @@
     return `Save auto-lock: lock after ${plural(values.auto_lock_minutes, "minute", "minutes")} without activity.`;
   }
 
+  // A number the server could not even read (pure): a fraction, a negative, a port past 65535,
+  // or a value past its type's maximum. "" when it can read it; the ranges themselves are the
+  // server's to refuse, in its own words.
+  function numberError(section, v) {
+    const odd = (n, max = 4294967296) => !(Number.isInteger(n) && n >= 0 && n < max);
+    const port = "The port must be a whole number from 1 to 65535.";
+    if (section === "connection" && odd(v.electrum_port, 65536)) return port;
+    if (section === "connection" && odd(v.gap_limit)) return "The gap limit must be a whole number.";
+    if (section === "security" && odd(v.auto_lock_minutes)) return "Auto-lock must be a whole number of minutes.";
+    if (section === "privacy" && odd(v.dust_threshold_sats, 2 ** 64)) return "The dust threshold must be a whole number of sats.";
+    if (section === "lightning" && !v.lightning.remove && odd(v.lightning.port, 65536)) return port;
+    return "";
+  }
+
   // Save one section: check what can be checked here, then ask for the passphrase. `preset`:
   // the values (the node's wallets, a removal) instead of the form's; `key`: another ask than
   // the section's own (the removal of the Lightning node).
@@ -447,6 +461,8 @@
         return;
       }
     }
+    const bad = numberError(section, values);
+    if (bad) { err.textContent = bad; return; }
     let okLabel = section === "lightning" && values.lightning.remove ? "Remove" : "Save";
     let forgetting = [];
     if (section === "wallets") {
