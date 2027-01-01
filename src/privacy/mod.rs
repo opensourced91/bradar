@@ -24,7 +24,7 @@
 //! - [`history`] — the only part that reads the store: one tx's [`HistoryIndex`], the whole
 //!   history in one pass, the Lightning facts.
 //! - [`graph`] — which of your addresses an observer links, and why; peel chains (D40, D52).
-//! - [`coins`] — each unspent coin's notes, level, linked coins and origin (D40).
+//! - [`coins`] — each unspent coin's notes, level and origin (D40).
 //! - [`sources`] — which KYC sources are linked to a coin, and why (D67).
 //! - [`groups`] and [`advice`] — the Privacy tab's groups `A`, `B`… and what you can do, as data
 //!   ([`report_with`], `GET /api/privacy`, D41).

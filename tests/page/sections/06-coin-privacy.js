@@ -139,13 +139,28 @@
     const aloneHTML = BT.coinDetailHTML(portfolio.utxos.find(u => refOfC(u) === aloneRef), pvFx.coins[0]);
     check(aloneHTML.includes("Not linked with your other coins") && !aloneHTML.includes("data-pv-group"),
           "a coin alone says it is not linked and offers no group filter");
-    // A coin without an address (no group in the report) is safe: not linked, no filter button.
+    // A coin without an address is a group of its own in the report (one coin, no letter):
+    // it says it is not linked, has no filter button, and doesn't crash.
     const noAddr = { txid: "ef".repeat(32), vout: 0, level: null, notes: [], origin: "unknown", origin_default: false, kyc_linked: false, sources: [], key_visible: null };
     const noAddrRef = `${noAddr.txid}:0`;
+    const savedGroupsNoAddr = BT.S.privacy.groups;
+    const savedGroupOfNoAddr = BT.S.privacy.groupOf;
+    BT.S.privacy.groups = [{ letter: null, coins: [noAddrRef], links: [], kyc: false, non_kyc: false }];
+    BT.S.privacy.groupOf = new Map([[noAddrRef, 0]]);
     const noAddrHTML = BT.coinDetailHTML({ txid: noAddr.txid, vout: 0, address: null, chain: 0, index: 0, confirmations: 1, time: 1600000000 }, noAddr);
-    check(!BT.S.privacy.groupOf.has(noAddrRef) && noAddrHTML.includes("Not linked with your other coins") &&
+    const noAddrGrouped = BT.S.privacy.groupOf.get(noAddrRef) === 0;
+    BT.S.privacy.groups = savedGroupsNoAddr;
+    BT.S.privacy.groupOf = savedGroupOfNoAddr;
+    check(noAddrGrouped && noAddrHTML.includes("Not linked with your other coins") &&
           !noAddrHTML.includes("data-pv-group") && noAddrHTML.includes("cd-acts"),
-          "a coin without an address (no group) is alone and doesn't crash");
+          "a coin without an address (a one-coin group) is alone and doesn't crash");
+    // Fallback: a coin missing from the report's groups is alone and doesn't crash either.
+    const orphanCoin = { ...noAddr, txid: "ee".repeat(32) };
+    const orphanRef = `${orphanCoin.txid}:0`;
+    const orphanHTML = BT.coinDetailHTML({ txid: orphanCoin.txid, vout: 0, address: "x", chain: 0, index: 0, confirmations: 1, time: 1600000000 }, orphanCoin);
+    check(!BT.S.privacy.groupOf.has(orphanRef) && orphanHTML.includes("Not linked with your other coins") &&
+          !orphanHTML.includes("data-pv-group") && orphanHTML.includes("cd-acts"),
+          "fallback: a coin missing from the report's groups is alone and doesn't crash");
     // The Privacy filter.
     const pvCount = async v => { $("coins-pv").value = v; $("coins-pv").dispatch("change"); await settle();
       return ($("coins-table").innerHTML.match(/<tr data-coin="/g) || []).length; };

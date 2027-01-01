@@ -474,22 +474,6 @@ async fn coin_privacy_over_the_route() {
     // only two payments in a row remain (below `PEEL_CHAIN_MIN`).
     assert_eq!(kinds, ["change_identifiable", "kyc_link"]);
     assert_eq!(last["notes"][1]["kyc_coins"], 2);
-    // The coin itself no longer repeats its group; its group holds the two stored coins still
-    // shown (as spending) and the 18,000 change it was paid to, not a linked list.
-    let third_ref = format!("{third}:1");
-    assert!(last.get("linked").is_none(), "{last}");
-    assert!(
-        report["groups"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|g| g["coins"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|c| c == &third_ref)),
-        "{report}"
-    );
     assert!(
         coin_entry(&report, &merge, 1).is_none(),
         "spent by a pending tx"
@@ -509,6 +493,9 @@ async fn coin_privacy_over_the_route() {
         (&a["letter"], &a["kyc"], &a["non_kyc"]),
         (&json!("A"), &json!(true), &json!(true))
     );
+    // The group holds the two stored coins being spent (still shown, as spending) and the
+    // last payment's change; not the 18,000 change, which the last payment spends.
+    let third_ref = format!("{third}:1");
     let mut members: Vec<&str> = a["coins"]
         .as_array()
         .unwrap()
