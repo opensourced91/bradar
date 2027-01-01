@@ -41,8 +41,8 @@
     check($("lbl-import-error").textContent.includes("blocked") && !$("lbl-import-error").textContent.includes("doesn't open"),
           "Import: blocked, not 'this passphrase doesn't open the file'");
     // On the page: the confirm says what no longer matched; a 429 keeps the preview.
-    eq(BT.importedText({ imported: 12, dropped: 3 }), "Imported 12 labels · 3 no longer match your wallets", "toast: imported · dropped");
-    eq(BT.importedText({ imported: 1, dropped: 0 }), "Imported 1 label", "toast: nothing dropped, nothing said");
+    eq(BT.importedText({ imported: 12, dropped: 3 }), "Imported 12 labels · 3 no longer match your wallets", "imported · dropped");
+    eq(BT.importedText({ imported: 1, dropped: 0 }), "Imported 1 label", "nothing dropped, nothing said");
     routes.unshift(["/api/labels/import", [200, { ...preview, token: "u".repeat(64) }]]);
     $("lbl-file").dispatch("change"); await settle();
     routes.unshift(["/api/labels/import/confirm", [429, "busy — try again in a moment"]]);
@@ -50,7 +50,7 @@
     check(!$("lbl-preview").hidden && $("lbl-import-error").textContent.startsWith("Busy"), "a busy confirm keeps the preview");
     routes.unshift(["/api/labels/import/confirm", [200, { imported: 2, dropped: 3 }]]);
     $("lbl-preview").click(targetFor(tagsIn($("lbl-preview").innerHTML, (n, a) => n === "button" && a["data-import"] === "yes")[0])); await settle();
-    eq($("toast").textContent, "Imported 2 labels · 3 no longer match your wallets", "the confirm's toast counts the dropped records");
+    eq($("lbl-imported").textContent, "Imported 2 labels · 3 no longer match your wallets", "the confirm's result counts the dropped records");
     // A saved config drops a waiting import on the page too (the server already did).
     $("lbl-file").dispatch("change"); await settle();
     check(!$("lbl-preview").hidden, "(a preview is waiting)");

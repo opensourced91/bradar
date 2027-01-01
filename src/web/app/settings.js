@@ -753,6 +753,7 @@
   async function changePassphrase() {
     const err = $("pw-error");
     err.textContent = "";
+    $("pw-saved").textContent = "";
     const current = $("pw-current").value;
     const next = $("pw-new").value;
     if (!current) { err.textContent = "Enter your current passphrase."; $("pw-current").focus(); return; }
@@ -774,7 +775,7 @@
       });
       if (r.status === 200) {
         for (const id of ["pw-current", "pw-new", "pw-confirm"]) $(id).value = "";
-        toast("Passphrase changed — use the new one next time you unlock");
+        $("pw-saved").innerHTML = `<span aria-hidden="true">✓</span> Passphrase changed — use the new one next time you unlock.`;
       } else if (r.status === 401) {
         goHome();
       } else {

@@ -371,14 +371,15 @@ To revoke this app's access on the node itself, delete its macaroon's root key t
 - **Change passphrase** — your **Current passphrase**, a **New passphrase** (12+ characters)
   and **Confirm new passphrase**, then **Change passphrase**. The current passphrase is its
   confirmation, so nothing more is asked. Only the vault is re-encrypted (the history key lives
-  inside it), so it is quick and you stay signed in.
+  inside it), so it is quick and you stay signed in. The result — *✓ Passphrase changed — use
+  the new one next time you unlock.* — stays beside the button until the next try.
 
 <details>
 <summary><b>Change passphrase: every message</b></summary>
 
 | Message | Meaning |
 |---|---|
-| *Passphrase changed — use the new one next time you unlock* (a toast) | Done. Only the new passphrase unlocks from now on. |
+| *✓ Passphrase changed — use the new one next time you unlock.* (beside the button) | Done. Only the new passphrase unlocks from now on. |
 | **Current passphrase is wrong.** | After the usual pause. Nothing changed. |
 | *Enter your current passphrase.* · *Choose a new passphrase of at least 12 characters.* · *The new passphrase and its confirmation don't match.* | Fix the field; nothing changed. |
 | **Busy — another passphrase check is running. Try again in a moment.** | Wait a moment and retry. |
@@ -439,11 +440,12 @@ be yours: the app hasn't finished syncing, so import this file again once the ap
 
 **Import N labels** writes them all at once (or nothing, if something fails); **Cancel** drops
 the preview. Each record is checked against your wallets once more when you confirm: if you
-removed a wallet in between, its labels are not written, and the toast says so — *Imported 3
-labels · 2 no longer match your wallets*. If nothing would change, the page says *Nothing to import: these labels are already
-here, or not for your wallets.* A refused file leaves its reason beside the import; fix it and
-choose the same file again (the file field is emptied once the file is read, so choosing the
-same file works).
+removed a wallet in between, its labels are not written, and the result beside **Import
+labels…** says so — *Imported 3 labels · 2 no longer match your wallets*. It stays on the page
+until you choose a file again. If nothing would change, the page says *Nothing to import: these
+labels are already here, or not for your wallets.* A refused file leaves its reason beside the
+import; fix it and choose the same file again (the file field is emptied once the file is read,
+so choosing the same file works).
 
 <details>
 <summary><b>Export and import details and limits</b></summary>

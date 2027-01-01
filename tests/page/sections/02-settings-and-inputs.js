@@ -657,3 +657,28 @@
       $("w-list").click(targetFor(tagsIn(wHtml(), (n, a) => n === "button" && a["data-act"] === "w-remove")[0])); await settle();
       check(!$("w-unsaved").hidden && !wHtml().includes("not saved"), "a wallet removed from the list: the Save wallets line alone says not saved");
     }
+
+    // ---- change passphrase: the result stays beside the button ----
+    {
+      BT = boot({ hash: "#settings" }); await settle();
+      BT.showSection("security"); await settle();
+      const idxHtml = readFile(`${root}/src/web/index.html`);
+      check(idxHtml.includes('<span class="saved" id="pw-saved" role="status" aria-live="polite"></span>'),
+            "Change passphrase has its own status line beside the button");
+      routes.unshift(["/passphrase", [200, ""]]);
+      $("pw-current").value = "old passphrase words";
+      $("pw-new").value = "new passphrase words";
+      $("pw-confirm").value = "new passphrase words";
+      $("pw-change").click(); await settle();
+      check($("pw-saved").textContent === "✓ Passphrase changed — use the new one next time you unlock." &&
+            $("pw-saved").innerHTML.startsWith('<span aria-hidden="true">✓</span>') &&
+            $("toast").textContent !== "Passphrase changed — use the new one next time you unlock",
+            "Change passphrase: the confirmation stays beside the button, not in a toast");
+      eq([$("pw-current").value, $("pw-new").value, $("pw-confirm").value], ["", "", ""], "…the fields are emptied");
+      BT.renderAll(); await settle();
+      check($("pw-saved").textContent.includes("Passphrase changed"), "…and stays after a redraw");
+      $("pw-current").value = "old passphrase words"; $("pw-new").value = $("pw-confirm").value = "short";
+      $("pw-change").click(); await settle();
+      check($("pw-saved").textContent === "" && $("pw-error").textContent.includes("at least 12"),
+            "a new try clears the old confirmation");
+    }

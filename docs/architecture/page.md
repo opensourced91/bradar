@@ -95,8 +95,10 @@ asked when Save is pressed**: an inline confirm under the form (`openAsk`: one s
 what will be saved, the passphrase field, Save and Cancel), emptied after every attempt and
 never stored; the server checks it on every save as before. A save that forgets wallets says so
 inside that confirm (with the counts of `/api/labels/forget-preview`). The labels export asks
-the same way. The labels import file input is emptied once a file is read, so the same file can
-be chosen again after a refused import. Every Remove (a wallet, in its editor; the Lightning node) sits in a danger area
+the same way. A labels import's result stays in the Data section beside **Import labels…**
+until another file is chosen, and a passphrase change's confirmation stays beside its button; a
+refused import or confirm keeps its reason there, and the file input is emptied once a file is
+read so the same file can be chosen again. Every Remove (a wallet, in its editor; the Lightning node) sits in a danger area
 at the bottom and asks inline. The Node section shows each connection as a summary line once it
 is set up, its form behind *Change*.
 
