@@ -1006,6 +1006,29 @@ fn balance_history_aggregates_credits_and_spends_at_the_same_timestamp() {
     );
 }
 
+// The chart debits exactly the output that was spent, not its siblings of the same tx.
+#[test]
+fn balance_history_debits_only_the_output_that_was_spent() {
+    let path = temp_path("balance_siblings");
+    let mut conn = open(&path, &DbKey::test()).unwrap();
+    record_addresses(&mut conn, &[own("bc1qa", "W"), own("bc1qb", "W")]).unwrap();
+    let mut fund = record("fund", 100, "bc1qa", None);
+    fund.outputs.push(OutputRow {
+        vout: 1,
+        value: 5_000,
+        address: Some("bc1qb".into()),
+    });
+    let mut spend = record("spend", 101, "elsewhere", Some(("fund", "bc1qa")));
+    spend.block_time += 600;
+    for r in [&fund, &spend] {
+        insert_tx_atomic(&mut conn, r).unwrap();
+    }
+    assert_eq!(
+        balance_over_time(&conn).unwrap(),
+        [(1_700_000_000, 6_000), (1_700_000_600, 5_000)]
+    );
+}
+
 // "Touches" per address is the same definition as the purge: paying it, or spending from
 // it (by `inputs.address`, or, for an address-less row, through the stored parent output).
 #[test]
