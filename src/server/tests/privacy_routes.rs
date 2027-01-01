@@ -388,7 +388,7 @@ async fn coin_privacy_over_the_route() {
         json!({"txid": change_txid, "vout": change0.vout, "level": "caution",
                "notes": [{"kind": "change_identifiable", "reasons": ["round_payment"],
                           "level": "caution"}],
-               "linked": [], "origin": "unknown", "origin_default": false,
+               "origin": "unknown", "origin_default": false,
                "kyc_linked": false, "sources": [], "key_visible": null})
     );
     let plain = coin_entry(&report, &recv1_txid, recv1.vout).unwrap();
@@ -474,18 +474,6 @@ async fn coin_privacy_over_the_route() {
     // only two payments in a row remain (below `PEEL_CHAIN_MIN`).
     assert_eq!(kinds, ["change_identifiable", "kyc_link"]);
     assert_eq!(last["notes"][1]["kyc_coins"], 2);
-    // Linked: the two stored coins being spent (still shown, as spending) — not the 18,000
-    // change, which the last payment spends.
-    let mut linked: Vec<&str> = last["linked"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|l| l.as_str().unwrap())
-        .collect();
-    linked.sort_unstable();
-    let mut want = [recv1_ref.as_str(), change_ref.as_str()];
-    want.sort_unstable();
-    assert_eq!(linked, want);
     assert!(
         coin_entry(&report, &merge, 1).is_none(),
         "spent by a pending tx"
@@ -505,6 +493,9 @@ async fn coin_privacy_over_the_route() {
         (&a["letter"], &a["kyc"], &a["non_kyc"]),
         (&json!("A"), &json!(true), &json!(true))
     );
+    // The group holds the two stored coins being spent (still shown, as spending) and the
+    // last payment's change; not the 18,000 change, which the last payment spends.
+    let third_ref = format!("{third}:1");
     let mut members: Vec<&str> = a["coins"]
         .as_array()
         .unwrap()
@@ -513,7 +504,6 @@ async fn coin_privacy_over_the_route() {
         .collect();
     assert_eq!(members[0], recv1_ref, "the oldest coin first");
     members.sort_unstable();
-    let third_ref = format!("{third}:1");
     let mut want = [recv1_ref.as_str(), change_ref.as_str(), third_ref.as_str()];
     want.sort_unstable();
     assert_eq!(members, want);

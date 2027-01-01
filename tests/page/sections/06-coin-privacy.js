@@ -91,8 +91,8 @@
     check(unesc(BT.coinNotesHTML({ txid: "a", vout: 0, value: 1 }, pvFx.coins[2]).replace(/<[^>]*>/g, ""))
       .includes("This coin is linked to 1 coin known to a KYC source — an observer who knows those are yours could conclude this one is too."),
           "the KYC link, worded for a coin of unknown origin");
-    check(BT.coinNotesHTML({ txid: "a", vout: 0, value: 1 }, { notes: [], linked: [], origin: "constructor" }).includes("No privacy notes for this coin.") &&
-          BT.coinNotesHTML({ txid: "a", vout: 0, value: 1 }, { notes: [], linked: [], origin: "constructor" }).includes("Origin: <b>Unknown</b>"),
+    check(BT.coinNotesHTML({ txid: "a", vout: 0, value: 1 }, { notes: [], origin: "constructor" }).includes("No privacy notes for this coin.") &&
+          BT.coinNotesHTML({ txid: "a", vout: 0, value: 1 }, { notes: [], origin: "constructor" }).includes("Origin: <b>Unknown</b>"),
           "no notes: the empty state; an unknown origin value reads Unknown");
     // Where the origin came from, when it is the wallet's default.
     check(BT.coinNotesHTML({ txid: "a", vout: 0, value: 1 }, pvFx.coins[5]).includes("Origin: <b>KYC</b> (wallet default)"),
@@ -113,6 +113,54 @@
     $("coins-group-clear").click(); await settle();
     check($("coins-group").hidden && (($("coins-table").innerHTML.match(/<tr data-coin="/g) || []).length === portfolio.utxos.length),
           "Show all coins clears it");
+    // The count and the filter read the report's groups; no coin carries a linked list.
+    check(!("linked" in pvFx.coins[1]) &&
+          BT.coinDetailHTML(u1, pvFx.coins[1]).includes(">Group A · linked with 1 other coin<"),
+          "the linked count comes from the report's group");
+    $("coins-table").click(targetFor(tagsIn($("coins-table").innerHTML, (n, a) => n === "button" && a["data-pv-group"] === exposedRef)[0])); await settle();
+    const gIdx = BT.S.privacy.groupOf.get(exposedRef);
+    eq([...BT.S.coins.group.refs].sort(), pvFx.groups[gIdx].coins.slice().sort(),
+       "the linked filter holds the group's coins");
+    $("coins-group-clear").click(); await settle();
+    // A coin in a larger group counts the other coins of its group.
+    const trioRefs = ["aa", "bb", "cc"].map(h => `${h.repeat(32)}:0`);
+    const savedPvGroups = BT.S.privacy.groups;
+    const savedPvGroupOf = BT.S.privacy.groupOf;
+    BT.S.privacy.groups = [{ letter: "T", coins: trioRefs, links: [], kyc: false, non_kyc: false }];
+    BT.S.privacy.groupOf = new Map(trioRefs.map(r => [r, 0]));
+    const trioCoin = { txid: "aa".repeat(32), vout: 0, level: null, notes: [], origin: "unknown", origin_default: false, kyc_linked: false, sources: [], key_visible: null };
+    const trioHTML = BT.coinDetailHTML({ txid: "aa".repeat(32), vout: 0, address: "x", chain: 0, index: 0, confirmations: 1, time: 1600000000 }, trioCoin);
+    BT.S.privacy.groups = savedPvGroups;
+    BT.S.privacy.groupOf = savedPvGroupOf;
+    check(trioHTML.includes(">Group T · linked with 2 other coins<"),
+          "the count is the group's coins minus the coin itself");
+    // A coin alone (its own unnamed group) says it is not linked, and offers no group filter.
+    const aloneRef = refOfC(pvFx.coins[0]);
+    const aloneHTML = BT.coinDetailHTML(portfolio.utxos.find(u => refOfC(u) === aloneRef), pvFx.coins[0]);
+    check(aloneHTML.includes("Not linked with your other coins") && !aloneHTML.includes("data-pv-group"),
+          "a coin alone says it is not linked and offers no group filter");
+    // A coin without an address is a group of its own in the report (one coin, no letter):
+    // it says it is not linked, has no filter button, and doesn't crash.
+    const noAddr = { txid: "ef".repeat(32), vout: 0, level: null, notes: [], origin: "unknown", origin_default: false, kyc_linked: false, sources: [], key_visible: null };
+    const noAddrRef = `${noAddr.txid}:0`;
+    const savedGroupsNoAddr = BT.S.privacy.groups;
+    const savedGroupOfNoAddr = BT.S.privacy.groupOf;
+    BT.S.privacy.groups = [{ letter: null, coins: [noAddrRef], links: [], kyc: false, non_kyc: false }];
+    BT.S.privacy.groupOf = new Map([[noAddrRef, 0]]);
+    const noAddrHTML = BT.coinDetailHTML({ txid: noAddr.txid, vout: 0, address: null, chain: 0, index: 0, confirmations: 1, time: 1600000000 }, noAddr);
+    const noAddrGrouped = BT.S.privacy.groupOf.get(noAddrRef) === 0;
+    BT.S.privacy.groups = savedGroupsNoAddr;
+    BT.S.privacy.groupOf = savedGroupOfNoAddr;
+    check(noAddrGrouped && noAddrHTML.includes("Not linked with your other coins") &&
+          !noAddrHTML.includes("data-pv-group") && noAddrHTML.includes("cd-acts"),
+          "a coin without an address (a one-coin group) is alone and doesn't crash");
+    // Fallback: a coin missing from the report's groups is alone and doesn't crash either.
+    const orphanCoin = { ...noAddr, txid: "ee".repeat(32) };
+    const orphanRef = `${orphanCoin.txid}:0`;
+    const orphanHTML = BT.coinDetailHTML({ txid: orphanCoin.txid, vout: 0, address: "x", chain: 0, index: 0, confirmations: 1, time: 1600000000 }, orphanCoin);
+    check(!BT.S.privacy.groupOf.has(orphanRef) && orphanHTML.includes("Not linked with your other coins") &&
+          !orphanHTML.includes("data-pv-group") && orphanHTML.includes("cd-acts"),
+          "fallback: a coin missing from the report's groups is alone and doesn't crash");
     // The Privacy filter.
     const pvCount = async v => { $("coins-pv").value = v; $("coins-pv").dispatch("change"); await settle();
       return ($("coins-table").innerHTML.match(/<tr data-coin="/g) || []).length; };

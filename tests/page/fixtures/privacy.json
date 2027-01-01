@@ -24,7 +24,6 @@
      "level": "caution"
     }
    ],
-   "linked": [],
    "origin": "non_kyc",
    "origin_default": false,
    "kyc_linked": false,
@@ -41,9 +40,6 @@
      "kyc_coins": 1,
      "level": "exposed"
     }
-   ],
-   "linked": [
-    "a419074ae9f572b3d38ec03c244b0f6470e7db33ecae91da3d0fb8680fd12d6b:0"
    ],
    "origin": "non_kyc",
    "origin_default": false,
@@ -64,9 +60,6 @@
      "level": "caution"
     }
    ],
-   "linked": [
-    "47d916cdd2a5ce8feacc4baa7d147f234d879e7a49376606322893684b59027f:0"
-   ],
    "origin": "unknown",
    "origin_default": false,
    "kyc_linked": true,
@@ -80,9 +73,6 @@
    "vout": 0,
    "level": null,
    "notes": [],
-   "linked": [
-    "4415e2e000e586dde0bdc425c99d3930841a1e7c87a413ce8060fcde2789f186:0"
-   ],
    "origin": "unknown",
    "origin_default": false,
    "kyc_linked": false,
@@ -94,9 +84,6 @@
    "vout": 0,
    "level": null,
    "notes": [],
-   "linked": [
-    "4251cae03e163baddea07aca368a9f1f86eb4db22ca10d2c9dd79d7be7978ee2:0"
-   ],
    "origin": "unknown",
    "origin_default": false,
    "kyc_linked": false,
@@ -108,7 +95,6 @@
    "vout": 0,
    "level": null,
    "notes": [],
-   "linked": [],
    "origin": "kyc",
    "origin_default": true,
    "kyc_linked": true,
@@ -136,7 +122,6 @@
      "level": "caution"
     }
    ],
-   "linked": [],
    "origin": "unknown",
    "origin_default": false,
    "kyc_linked": false,

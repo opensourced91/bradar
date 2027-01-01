@@ -329,7 +329,6 @@ fn coin(r: &str, origin: Origin, notes: &[(FindingKind, Level)]) -> CoinPrivacy 
         vout: vout.parse().unwrap(),
         level: notes.iter().map(|n| n.level).max(),
         notes,
-        linked: vec![],
         origin,
         origin_default: false,
         origin_from: None,

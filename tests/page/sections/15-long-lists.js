@@ -85,7 +85,7 @@
             (PV.match(/<li id="txd-[^"]*-pv-\d" hidden class="pv-item">/g) || []).length === 2, "the 3 most serious shown, \"Show 2 more notes\" over the 2 others");
       check(!BT.privacyHTML({ ...base, privacy: notes.slice(0, 4) }).includes("fold-more"), "4 notes: all shown (folding one would save nothing)");
       // A coin's notes on Coins: the same rule.
-      const cn = BT.coinNotesHTML({ txid: "a", vout: 0, value: 1 }, { notes: notes.map(n => ({ ...n, outputs: undefined, inputs: undefined })), linked: [], origin: "unknown" });
+      const cn = BT.coinNotesHTML({ txid: "a", vout: 0, value: 1 }, { notes: notes.map(n => ({ ...n, outputs: undefined, inputs: undefined })), origin: "unknown" });
       check(cn.includes(">Show 2 more notes</button>") && cn.indexOf("pv-exposed") < cn.indexOf("pv-note"), "a coin's notes: top 3 by level, then Show 2 more notes");
 
       // Coins: 25 rows in the chosen order, then "Show N more coins" (client side).
@@ -113,7 +113,7 @@
 
       // The Privacy tab: 7 linked coins, 7 loose ones, 7 pieces of advice, a fingerprint.
       const refs = Array.from({ length: 14 }, (_, k) => `${txHex(k + 100)}:0`);
-      const coin = (r, level, k) => ({ txid: r.split(":")[0], vout: 0, level, notes: level ? [{ kind: "dust", value: 546, level }] : [], linked: [], origin: "unknown" });
+      const coin = (r, level, k) => ({ txid: r.split(":")[0], vout: 0, level, notes: level ? [{ kind: "dust", value: 546, level }] : [], origin: "unknown" });
       const levels = [null, null, "caution", null, null, null, "note", null, "exposed", null, null, null, "note", null];
       const pvp = { ...portfolio, utxos: refs.map((r, k) => ({ ...portfolio.utxos[0], txid: r.split(":")[0], vout: 0, value: 1000 * (k + 1), address: `bc1qcoin${k}` })) };
       const rep = {
