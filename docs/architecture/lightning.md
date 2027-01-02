@@ -550,14 +550,18 @@ group's parts in `ln_payment_parts` (primary key `(node_pubkey, payment_hash, gr
   `CLN_PARTS_PER_GROUP = 4_096` live part rows per open group (pending and complete; one failed
   part separate). A wider group becomes a `not_stored` tombstone head (`compacted = 1`, no
   parts), never partial totals, and ignores later parts even above the cursor.
-  `CLN_MAX_PART_ROWS = 100_000` rows across all open groups; at the cap the oldest open group is
-  tombstoned and its parts deleted. A `not_stored` head is filtered out of every list, count and
-  summary and is never selected by `next_unfinished`; a part-cap tombstone marks the history
-  capped. `MAX_ROWS` still bounds `ln_payments`: a new
-  CLN group beyond it evicts the oldest succeeded or failed-sealed head entire (succeeded heads
-  with a pending part are not evicted); while no head can be evicted (only open or tombstoned
-  heads) the new group is not stored and the round logs `history full` and marks the history
-  capped. Forward catch-up continues past the cap to a short page, so the newest groups remain.
+  `CLN_MAX_PART_ROWS = 100_000` rows across all open groups; at the cap the oldest all-failed
+  group other than the group being stored is deleted whole (head and parts) so a tombstone does
+  not take a `MAX_ROWS` place, and when there is none the oldest open group is tombstoned and its
+  parts deleted. A `not_stored`
+  head is filtered out of every list, count and summary and is never selected by
+  `next_unfinished`; a part-cap deletion or tombstone marks the history capped. `MAX_ROWS`
+  still bounds `ln_payments`: a new CLN group beyond it evicts the oldest head with no pending
+  part, whatever its provisional status (succeeded, failed-sealed or provisional all-failed),
+  entire; a group with a pending part is never evicted; while no head can be evicted (only
+  heads with a pending part or tombstoned heads) the new group is not stored and the round logs
+  `history full` and marks the history capped. Forward catch-up continues past the cap to a
+  short page, so the newest groups remain whatever their result.
   Cost: the caps allow at most ~111 MB (heads ~69.3 MB + parts ~41.3 MB in plain SQLite;
   SQLCipher a little more), the ordinary resting 100,000-payment history ~69 MB because parts are
   gone once final; a page is at most 500 entries (~125 KB) and adds no node request for grouping.

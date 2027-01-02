@@ -11,10 +11,14 @@
 //! MPP part. [`store_cln_payments`] groups the parts by `(node_pubkey, payment_hash, groupid)`
 //! into one `ln_payments` head per payment and keeps the live parts in `ln_payment_parts` while
 //! the group is open. The internal `not_stored` status marks a tombstone head (a group wider than
-//! [`CLN_PARTS_PER_GROUP`] or tombstoned at [`CLN_MAX_PART_ROWS`]): it is filtered out of every
-//! list, count and summary, ignores later parts, and a part-cap tombstone marks the history
-//! capped. [`CLN_PAYMENTS_SEEN_KEY`] is the persisted high-water cursor; entries at or below it
-//! with no stored head are never resurrected, and a skipped unamountable entry still advances it
+//! [`CLN_PARTS_PER_GROUP`] or an open group tombstoned at [`CLN_MAX_PART_ROWS`]): it is filtered
+//! out of every list, count and summary, ignores later parts, and a part-cap deletion or tombstone
+//! marks the history capped. At the part cap the oldest all-failed group other than the one being
+//! stored is deleted whole instead of tombstoned, so tombstones do not fill the head cap; above
+//! `MAX_ROWS` the oldest head with no pending part, whatever its provisional status, is evicted
+//! whole, so the newest groups are kept whatever their result. [`CLN_PAYMENTS_SEEN_KEY`] is the
+//! persisted high-water cursor; entries at or below it with no stored head are never resurrected,
+//! and a skipped unamountable entry still advances it
 //! through the node's raw page index. The skipped-amount note is stored in the same page's
 //! transaction under [`CLN_PAYMENTS_INEXACT_KEY`] and removed by the `ln_` purge, so the summary
 //! keeps reporting it after a restart. A stored in-flight part that turns failed while another
@@ -89,11 +93,13 @@ pub const CLN_PARTS_PER_GROUP: u64 = 4_096;
 
 /// Hard cap on `ln_payment_parts` rows across all open Core Lightning payment groups (D62
 /// choice 5). At rest it is zero: every succeeded or failed-sealed group has deleted its
-/// parts. At the cap the oldest open group is tombstoned and its parts deleted, so no group
-/// is ever shown with partial totals. Cost: 100,000 rows × ~413 bytes with the primary key ≈
-/// 41.3 MB, measured in plain SQLite (SQLCipher a little more); with `ln_payments`' 100,000
-/// rows (≈ 690 bytes each with its three indexes ≈ 69.3 MB) the two caps allow at most about
-/// 111 MB, while the ordinary resting history of 100,000 payments is about 69 MB.
+/// parts. At the cap the oldest all-failed group other than the one being stored is deleted
+/// whole (head and parts) so a tombstone does not occupy a `MAX_ROWS` place; when there is none,
+/// the oldest open group is tombstoned and its parts deleted, so no group is ever shown with
+/// partial totals. Cost: 100,000 rows × ~413 bytes with the primary key ≈ 41.3 MB, measured in
+/// plain SQLite (SQLCipher a little more); with `ln_payments`' 100,000 rows (≈ 690 bytes each
+/// with its three indexes ≈ 69.3 MB) the two caps allow at most about 111 MB, while the ordinary
+/// resting history of 100,000 payments is about 69 MB.
 pub const CLN_MAX_PART_ROWS: u64 = 100_000;
 
 /// Most open invoices listed as "waiting to be paid".
@@ -487,6 +493,25 @@ fn tombstone_group(
     Ok(())
 }
 
+/// Delete a stored group whole: its parts and its head (an eviction, never a tombstone).
+fn delete_group(
+    conn: &Connection,
+    pubkey: &str,
+    idx: u64,
+    hash: &str,
+    groupid: &str,
+) -> Result<(), Box<dyn Error>> {
+    conn.execute(
+        "DELETE FROM ln_payment_parts WHERE node_pubkey = ?1 AND payment_hash = ?2 AND groupid = ?3",
+        params![pubkey, hash, groupid],
+    )?;
+    conn.execute(
+        "DELETE FROM ln_payments WHERE node_pubkey = ?1 AND idx = ?2",
+        params![pubkey, idx],
+    )?;
+    Ok(())
+}
+
 fn push_unique(list: &mut Vec<(String, String)>, pair: (String, String)) {
     if !list.contains(&pair) {
         list.push(pair);
@@ -680,15 +705,16 @@ fn compact_group_if_final(
 /// amendment): group by `(payment_hash, groupid)` into one head per payment, cap live parts
 /// and failed parts, compact succeeded groups during catch-up when a newer page holds an entry
 /// created after their earliest completion, compact final groups when `end_reached` proves the
-/// newer pass reached the end of the node's list, evict the oldest succeeded or failed-sealed
-/// head at the head cap, and advance `ln_cln_payments_seen` to the higher of the page's kept
-/// rows and the node's raw highest page index `seen` (covering entries a backend skipped) in
-/// the same transaction. When the raw page count `raw_count` is above the kept rows, the page
-/// skipped an entry without an exact amount: [`CLN_PAYMENTS_INEXACT_KEY`] is set in that same
-/// transaction. An entry at or below the cursor whose group has no head is ignored; a
-/// compacted head ignores later entries except a retry above a failed seal's watermark. A
-/// stored in-flight part that turns failed while another failed part is kept is deleted; a
-/// part-cap tombstone marks the history capped.
+/// newer pass reached the end of the node's list, delete the oldest all-failed group whole at
+/// the part cap before tombstoning the oldest open group, evict the oldest head with no pending
+/// part at the head cap (whatever its provisional status), and advance `ln_cln_payments_seen`
+/// to the higher of the page's kept rows and the node's raw highest page index `seen` (covering
+/// entries a backend skipped) in the same transaction. When the raw page count `raw_count` is
+/// above the kept rows, the page skipped an entry without an exact amount:
+/// [`CLN_PAYMENTS_INEXACT_KEY`] is set in that same transaction. An entry at or below the cursor
+/// whose group has no head is ignored; a compacted head ignores later entries except a retry
+/// above a failed seal's watermark. A stored in-flight part that turns failed while another
+/// failed part is kept is deleted; a part-cap deletion or tombstone marks the history capped.
 #[allow(clippy::too_many_arguments)]
 pub fn store_cln_payments(
     conn: &mut Connection,
@@ -743,7 +769,7 @@ fn store_cln_payments_with_limits(
     let mut tombstoned: Vec<(String, String)> = Vec::new();
     let mut created_heads: Vec<u64> = Vec::new();
     let mut rejected: Option<u64> = None;
-    let mut part_cap_tombstoned = false;
+    let mut part_cap_dropped = false;
 
     for p in rows {
         let Some(groupid) = p.groupid else {
@@ -844,7 +870,7 @@ fn store_cln_payments_with_limits(
                 )?;
                 if live_parts >= parts_per_group {
                     tombstone_pair(&sql, pubkey, &pair, &mut touched, &mut tombstoned)?;
-                    part_cap_tombstoned = true;
+                    part_cap_dropped = true;
                     continue;
                 }
             }
@@ -854,6 +880,29 @@ fn store_cln_payments_with_limits(
                     sql.query_row("SELECT COUNT(*) FROM ln_payment_parts", [], |r| r.get(0))?;
                 if total < max_part_rows {
                     break;
+                }
+                // First delete the oldest all-failed group whole, like an eviction at the head
+                // cap: a tombstone head would keep occupying a head slot and fill the cap.
+                let failed: Option<(u64, String, String)> = sql
+                    .query_row(
+                        "SELECT idx, payment_hash, groupid FROM ln_payments p \
+                         WHERE p.node_pubkey = ?1 AND p.compacted = 0 AND p.groupid IS NOT NULL \
+                           AND NOT (p.payment_hash = ?2 AND p.groupid = ?3) \
+                           AND NOT EXISTS (SELECT 1 FROM ln_payment_parts x \
+                             WHERE x.node_pubkey = p.node_pubkey \
+                               AND x.payment_hash = p.payment_hash \
+                               AND x.groupid = p.groupid AND x.status != 'failed') \
+                         ORDER BY p.created ASC, p.idx ASC LIMIT 1",
+                        params![pubkey, pair.0, pair.1],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                if let Some((idx, hash, g)) = failed {
+                    delete_group(&sql, pubkey, idx, &hash, &g)?;
+                    created_heads.retain(|i| *i != idx);
+                    remove_pair(&mut touched, &(hash, g));
+                    part_cap_dropped = true;
+                    continue;
                 }
                 let oldest: Option<(String, String)> = sql
                     .query_row(
@@ -866,7 +915,7 @@ fn store_cln_payments_with_limits(
                     .optional()?;
                 let Some(oldest) = oldest else { break };
                 tombstone_pair(&sql, pubkey, &oldest, &mut touched, &mut tombstoned)?;
-                part_cap_tombstoned = true;
+                part_cap_dropped = true;
                 if oldest == pair {
                     current_tombstoned = true;
                     break;
@@ -887,7 +936,7 @@ fn store_cln_payments_with_limits(
                 } else {
                     tombstone_pair(&sql, pubkey, &pair, &mut touched, &mut tombstoned)?;
                 }
-                part_cap_tombstoned = true;
+                part_cap_dropped = true;
                 rejected.get_or_insert(p.index);
                 continue;
             }
@@ -936,8 +985,9 @@ fn store_cln_payments_with_limits(
         set_meta(&sql, CLN_PAYMENTS_SEEN_KEY, &new_seen.to_string())?;
     }
 
-    // The head cap (MAX_ROWS): evict the oldest succeeded or failed-sealed head whole; when no
-    // head can be evicted, a fresh group is not stored and the round reports history full.
+    // The head cap (MAX_ROWS): evict the oldest head with no pending part, whatever its
+    // provisional status, whole; when no head can be evicted, a fresh group is not stored and
+    // the round reports history full.
     let mut capped = false;
     loop {
         let total: u64 = sql.query_row(
@@ -952,12 +1002,11 @@ fn store_cln_payments_with_limits(
             .query_row(
                 "SELECT idx, payment_hash, groupid FROM ln_payments p \
                  WHERE p.node_pubkey = ?1 AND p.groupid IS NOT NULL \
-                   AND (p.status = 'failed' AND p.sealed_upto IS NOT NULL \
-                     OR (p.status = 'succeeded' \
-                       AND NOT EXISTS (SELECT 1 FROM ln_payment_parts x \
-                         WHERE x.node_pubkey = p.node_pubkey \
-                           AND x.payment_hash = p.payment_hash \
-                           AND x.groupid = p.groupid AND x.status = 'in_flight'))) \
+                   AND p.status != 'not_stored' \
+                   AND NOT EXISTS (SELECT 1 FROM ln_payment_parts x \
+                     WHERE x.node_pubkey = p.node_pubkey \
+                       AND x.payment_hash = p.payment_hash \
+                       AND x.groupid = p.groupid AND x.status = 'in_flight') \
                  ORDER BY p.created ASC, p.idx ASC LIMIT 1",
                 [pubkey],
                 |r| {
@@ -967,15 +1016,7 @@ fn store_cln_payments_with_limits(
             )
             .optional()?;
         if let Some((idx, hash, g)) = evict {
-            sql.execute(
-                "DELETE FROM ln_payment_parts WHERE node_pubkey = ?1 AND payment_hash = ?2 \
-                   AND groupid = ?3",
-                params![pubkey, hash, g],
-            )?;
-            sql.execute(
-                "DELETE FROM ln_payments WHERE node_pubkey = ?1 AND idx = ?2",
-                params![pubkey, idx],
-            )?;
+            delete_group(&sql, pubkey, idx, &hash, &g)?;
             created_heads.retain(|i| *i != idx);
             capped = true;
             continue;
@@ -994,15 +1035,7 @@ fn store_cln_payments_with_limits(
         let Some((hash, Some(g))) = head else {
             continue;
         };
-        sql.execute(
-            "DELETE FROM ln_payment_parts WHERE node_pubkey = ?1 AND payment_hash = ?2 \
-               AND groupid = ?3",
-            params![pubkey, hash, g],
-        )?;
-        sql.execute(
-            "DELETE FROM ln_payments WHERE node_pubkey = ?1 AND idx = ?2",
-            params![pubkey, new_idx],
-        )?;
+        delete_group(&sql, pubkey, new_idx, &hash, &g)?;
         capped = true;
         rejected.get_or_insert(new_idx);
     }
@@ -1017,7 +1050,7 @@ fn store_cln_payments_with_limits(
             }
         );
     }
-    if capped || rejected.is_some() || part_cap_tombstoned {
+    if capped || rejected.is_some() || part_cap_dropped {
         set_meta(&sql, &older_key(Kind::Payments), "capped")?;
     }
     let count: u64 = sql.query_row(

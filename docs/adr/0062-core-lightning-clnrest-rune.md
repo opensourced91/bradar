@@ -723,3 +723,23 @@ received, never as waiting to be paid, and is left out of the route-hint count (
 AMP receipts are still unavailable as §3 says; this replaces the earlier statements that
 spontaneous keysend receipts are unavailable. Stored keysend receipts change only after a rescan
 from scratch. No new request and no schema change.
+
+**2027-01-02 — failed Core Lightning payments share the stored places by age, not result; the
+part cap deletes all-failed groups.** For choice 5, the head cap (`MAX_ROWS`) now evicts the
+oldest head with no pending (`in_flight`) part, whatever its provisional status (succeeded,
+failed-sealed or provisional all-failed), whole and including its parts; a group with a pending
+part is never evicted, and tombstoned heads are not evicted. When only heads with a pending part
+or tombstoned heads remain, a new group is not stored and the round reports history full, as
+before. This replaces the earlier rule that evicted only succeeded or failed-sealed heads. The
+earlier statement that 100,000 open or tombstoned payments is "unreachable on an honest node" is
+not true: a node whose payment attempts each use a new payment hash, such as a rebalancer
+retrying failed routes while Core Lightning's failed-payment cleanup is unset, can exceed
+100,000 provisional all-failed groups, and the old rule kept those while evicting the successful
+ones. At the part-row cap (`CLN_MAX_PART_ROWS`), the oldest unsealed group whose stored parts are
+all failed — other than the group receiving the part — is now deleted whole (head and parts)
+instead of being tombstoned; when none exists the oldest open group is still tombstoned and its
+parts deleted. Deleting it frees a head place instead of leaving a tombstone that takes a
+`MAX_ROWS` place, and either outcome marks the history capped. An evicted group's old indexes are
+at or below the `ln_cln_payments_seen` cursor, so a reread cannot bring it back; a later retry
+above the cursor opens one new group with the right sums. No new request and no schema change;
+the caps are unchanged.
