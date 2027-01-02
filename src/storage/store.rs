@@ -426,33 +426,40 @@ fn insert_input(conn: &Connection, txid: &str, i: &InputRow) -> Result<(), Box<d
 }
 
 /// Balance of our controlled coins over time, as `(unix_time, cumulative_sats)` points.
-/// Credits = our outputs at their tx time; debits = those outputs when spent. "Ours" = the
-/// output's address is in `addresses` (D21). Deltas at one timestamp are netted into one point,
-/// without inventing an order within a block.
+/// Credits = our outputs; debits = those outputs when spent. "Ours" = the output's address is
+/// in `addresses` (D21). Deltas at one block height are netted into one point, and points
+/// follow height: a block's time need only pass the median of the previous eleven, so it can
+/// be earlier than its parent's. A point whose time is not later than the one before joins it,
+/// keeping the balance from dipping before the receipt that funds a spend.
 pub fn balance_over_time(conn: &Connection) -> Result<Vec<(i64, i64)>, Box<dyn Error>> {
     let mut stmt = conn.prepare(
-        "SELECT time, SUM(delta) FROM (
-            SELECT t.block_time AS time, o.value AS delta
+        "SELECT MAX(time), SUM(delta) FROM (
+            SELECT t.height AS height, t.block_time AS time, o.value AS delta
               FROM outputs o
               JOIN addresses a ON a.address = o.address
               JOIN txs t       ON t.txid = o.txid
              WHERE t.block_time IS NOT NULL
             UNION ALL
-            SELECT st.block_time AS time, -o.value AS delta
+            SELECT st.height AS height, st.block_time AS time, -o.value AS delta
               FROM outputs o
               JOIN addresses a ON a.address = o.address
               JOIN inputs i    ON i.prev_txid = o.txid AND i.prev_vout = o.vout
               JOIN txs   st    ON st.txid = i.txid
              WHERE st.block_time IS NOT NULL
-         ) GROUP BY time ORDER BY time",
+         ) GROUP BY height ORDER BY height",
     )?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
     let mut running = 0i64;
-    let mut out = Vec::new();
+    let mut out: Vec<(i64, i64)> = Vec::new();
     for row in rows {
         let (time, delta) = row?;
         running += delta;
-        out.push((time, running));
+        match out.last_mut() {
+            // A block whose time is earlier or equal joins the previous point, keeping its
+            // time: the balance after it still comes later, never back in time.
+            Some(last) if time <= last.0 => last.1 = running,
+            _ => out.push((time, running)),
+        }
     }
     Ok(out)
 }

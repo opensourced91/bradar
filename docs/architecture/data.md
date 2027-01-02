@@ -376,9 +376,10 @@ the queries JOIN on it:
 
 - **UTXOs** (`current_utxos`): owned outputs that no stored input spends, each with its
   `wallet_id`, `chain`, `addr_index`.
-- **Balance over time** (`balance_over_time`): +value at each owned output's tx time, −value at
-  the time of the tx that spends it. Deltas with the same timestamp are netted before the running
-  sum, giving one deterministic point per timestamp.
+- **Balance over time** (`balance_over_time`): +value at each owned output, −value when spent.
+  Deltas at one block height are netted; points follow height, and a block whose time is not
+  later than the previous point's joins it (a block's time can be earlier than its parent's),
+  so the balance never dips before the receipt that funds a spend.
 - **Store-first portfolio** (`portfolio::portfolio_from_stored`): maps `wallet_id` → the
   wallet's position in the **current** config at render time (positions are never stored), so
   renaming/reordering is harmless.
