@@ -102,8 +102,10 @@
 //! passes; a backend can also reuse its highest deleted index (LND's native-SQL invoice backend
 //! can). Fresh entries are stored while room remains. At [`MAX_ROWS`], known rows still update,
 //! but a fresh entry is ignored and logged as `history full` rather than replacing a stored row.
-//! For CLN, a new group beyond `MAX_ROWS` evicts the oldest succeeded or failed-sealed head and
-//! forward catch-up ends with the newest groups.
+//! For CLN, a new group beyond `MAX_ROWS` evicts the oldest head with no pending part (whatever
+//! its provisional status) and forward catch-up ends with the newest groups; at
+//! `CLN_MAX_PART_ROWS` the oldest all-failed group other than the one being stored is deleted
+//! whole before an open group is tombstoned.
 //!
 //! **Bounded.** ≤ [`PAGE_MAX`] entries a page (halved, down to [`PAGE_MIN`], while an answer is
 //! larger than the 2 MiB cap; a reread request already capped below the page size halves only

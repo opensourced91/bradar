@@ -686,6 +686,52 @@ fn cln_progress(
     .unwrap()
 }
 
+/// One Core Lightning group per char, oldest first: `F` failed, `S` succeeded, `P` pending;
+/// each group has one part at its 1-based position as index and hash tag, created 10 apart.
+fn cln_groups(kinds: &str) -> Vec<Payment> {
+    kinds
+        .chars()
+        .enumerate()
+        .map(|(i, k)| {
+            let i = i as u64 + 1;
+            let created = 1_000 + 10 * i as i64;
+            let (status, settled) = match k {
+                'S' => (PaymentStatus::Succeeded, Some(created + 1)),
+                'F' => (PaymentStatus::Failed, None),
+                _ => (PaymentStatus::InFlight, None),
+            };
+            cln_part(i, status, i, 0, 1_000, 1, created, settled, None)
+        })
+        .collect()
+}
+
+/// Store `kinds` in pages of `page` during catch-up: every full page continues the pass and a
+/// short page (or the empty page after a last full one) reaches the end, then seal.
+fn cln_catch_up(conn: &mut Connection, kinds: &str, page: usize, max_rows: u64) {
+    let parts = cln_groups(kinds);
+    let mut from = 0;
+    loop {
+        let slice = &parts[from..(from + page).min(parts.len())];
+        let end = slice.len() < page;
+        cln_progress(conn, slice, Mark::Newer, max_rows, end);
+        if end {
+            break;
+        }
+        from += page;
+    }
+    seal_cln_payments(conn, NODE).unwrap();
+}
+
+/// Every stored head in index order with its status, tombstones included.
+fn cln_heads(conn: &Connection) -> Vec<(u64, String)> {
+    conn.prepare("SELECT idx, status FROM ln_payments ORDER BY idx")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
 #[test]
 fn the_cln_history_bounds_are_the_documented_caps() {
     assert_eq!(CLN_PARTS_PER_GROUP, 4_096);
@@ -1181,9 +1227,10 @@ fn cln_part_row_cap_tombstones_the_oldest_open_group() {
     assert!(summary(&conn, NODE).unwrap().capped);
 }
 
-/// At the head cap the oldest succeeded or failed-sealed head is evicted whole; while no head
-/// can be evicted (only open or tombstoned heads) a new group is not stored and the history
-/// reports capped. The evicted group's old indexes are ignored on a later page.
+/// At the head cap the oldest head with no pending part is evicted whole, whatever its
+/// provisional status; while no head can be evicted (only heads with a pending part or
+/// tombstoned heads) a new group is not stored and the history reports capped. The evicted
+/// group's old indexes are ignored on a later page.
 #[test]
 fn cln_head_cap_evicts_the_oldest_terminal_head_and_reports_full_when_none_can_be() {
     let (_p, mut conn) = open("cln_head_cap");
@@ -1313,6 +1360,228 @@ fn cln_head_cap_evicts_the_oldest_terminal_head_and_reports_full_when_none_can_b
     assert_eq!(
         next_unfinished_cln_payments(&conn, NODE, 0).unwrap(),
         Some(1)
+    );
+}
+
+/// At the head cap exactly the newest groups are kept whatever their result: failed and
+/// succeeded groups interleaved in several orders keep the newest `max_rows` ones, and the
+/// evicted groups' parts are gone with them.
+#[test]
+fn cln_head_cap_keeps_the_newest_groups_whatever_their_result() {
+    let patterns = [
+        "FFFFFFFFSSS".to_string(),
+        "FFFS".repeat(6),
+        "SFFF".repeat(6),
+        "SSSF".repeat(6),
+        "S".repeat(12),
+    ];
+    for kinds in patterns {
+        let (_p, mut conn) = open("cln_newest");
+        cln_catch_up(&mut conn, &kinds, 4, 6);
+        let n = kinds.len() as u64;
+        let expected: Vec<(u64, String)> = kinds
+            .chars()
+            .enumerate()
+            .filter(|(i, _)| (i + 1) as u64 > n - 6)
+            .map(|(i, k)| {
+                let status = if k == 'S' { "succeeded" } else { "failed" };
+                (i as u64 + 1, status.to_string())
+            })
+            .collect();
+        assert_eq!(cln_heads(&conn), expected, "orders: {kinds}");
+        assert_eq!(
+            count(&conn, "ln_payment_parts"),
+            0,
+            "no part of a kept or evicted group is left behind: {kinds}"
+        );
+    }
+}
+
+/// A group with a pending part is never evicted, even the oldest at the cap: the oldest
+/// pending groups stay and the newest groups without one fill the rest; a pending part on a
+/// head that already says succeeded keeps that group too.
+#[test]
+fn cln_head_cap_never_evicts_a_group_with_a_pending_part() {
+    let (_p, mut conn) = open("cln_pending_oldest");
+    cln_catch_up(&mut conn, "PPFFFFFFFFFFSSSS", 4, 6);
+    assert_eq!(
+        cln_heads(&conn),
+        vec![
+            (1, "in_flight".to_string()),
+            (2, "in_flight".to_string()),
+            (13, "succeeded".to_string()),
+            (14, "succeeded".to_string()),
+            (15, "succeeded".to_string()),
+            (16, "succeeded".to_string()),
+        ],
+        "the oldest pending groups stay and the newest fill the rest"
+    );
+    let pending: u64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ln_payment_parts WHERE status = 'in_flight'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending, 2, "the pending parts of groups 1 and 2 stay");
+
+    let (_p2, mut conn) = open("cln_pending_succeeded");
+    let t = 1_700_000_000;
+    let mixed = [
+        cln_part(
+            1,
+            PaymentStatus::Succeeded,
+            7,
+            1,
+            100,
+            1,
+            t,
+            Some(t + 1),
+            None,
+        ),
+        cln_part(2, PaymentStatus::InFlight, 7, 1, 100, 0, t + 1, None, None),
+    ];
+    cln_progress(&mut conn, &mixed, Mark::Newer, 2, false);
+    let next = [cln_part(
+        3,
+        PaymentStatus::Succeeded,
+        8,
+        1,
+        200,
+        2,
+        t + 2,
+        Some(t + 3),
+        None,
+    )];
+    cln_progress(&mut conn, &next, Mark::Newer, 2, true);
+    let newest = [cln_part(
+        4,
+        PaymentStatus::Succeeded,
+        9,
+        1,
+        300,
+        3,
+        t + 4,
+        Some(t + 5),
+        None,
+    )];
+    cln_progress(&mut conn, &newest, Mark::Newer, 2, true);
+    assert_eq!(
+        cln_heads(&conn),
+        vec![(1, "succeeded".to_string()), (4, "succeeded".to_string())],
+        "the oldest group with a pending part stayed; group 2 was evicted"
+    );
+    let parts: Vec<u64> = conn
+        .prepare("SELECT idx FROM ln_payment_parts ORDER BY idx")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        parts,
+        [1, 2],
+        "the completed and the pending part of group 1 stay"
+    );
+}
+
+/// Evicted groups never come back when the whole list is read again, and a later retry of an
+/// evicted failed group above the cursor opens one new head with the right amount and fee.
+#[test]
+fn cln_evicted_groups_stay_evicted_on_a_reread_and_a_retry_opens_one_head() {
+    let (_p, mut conn) = open("cln_reread_retry");
+    let kinds = "FFFS".repeat(6);
+    cln_catch_up(&mut conn, &kinds, 4, 6);
+    let before = cln_heads(&conn);
+    assert_eq!(before.len(), 6, "the cap kept six heads");
+    assert_eq!(before.first().unwrap().0, 19, "the newest six");
+    assert_eq!(cln_payments_seen(&conn, NODE).unwrap(), 24);
+
+    // A second full read: every original entry is at or below the cursor, nothing returns.
+    let all = cln_groups(&kinds);
+    let progress = cln_progress(&mut conn, &all, Mark::Reread, 6, true);
+    assert_eq!(progress.seen, 24);
+    assert_eq!(
+        cln_heads(&conn),
+        before,
+        "no evicted payment came back on a full reread"
+    );
+
+    // A late retry of an evicted failed group (group 2, hash tag 2) above the cursor.
+    let retry = cln_part(
+        25,
+        PaymentStatus::Succeeded,
+        2,
+        0,
+        9_000,
+        2,
+        1_300,
+        Some(1_301),
+        None,
+    );
+    let progress = cln_progress(&mut conn, &[retry], Mark::Newer, 6, true);
+    assert_eq!(progress.seen, 25);
+    let (heads, idx, amount, fee, status): (u64, u64, u64, u64, String) = conn
+        .query_row(
+            "SELECT COUNT(*), MAX(idx), SUM(amount_msat), SUM(fee_msat), MAX(status) \
+             FROM ln_payments WHERE payment_hash = ?1 AND groupid = '0'",
+            [hash(2)],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (heads, idx, amount, fee, status.as_str()),
+        (1, 25, 9_000, 2, "succeeded"),
+        "the retry opens one new head with the right sum"
+    );
+}
+
+/// A tombstone is not evicted at the head cap: it keeps ignoring its group's later parts, which
+/// would otherwise open a head with partial totals.
+#[test]
+fn cln_head_cap_keeps_a_tombstone_so_later_parts_stay_ignored() {
+    let (_p, mut conn) = open("cln_head_cap_tombstone");
+    let part = |idx: u64, tag: u64| {
+        let t = 1_000 + idx as i64;
+        cln_part(
+            idx,
+            PaymentStatus::Succeeded,
+            tag,
+            0,
+            1_000,
+            1,
+            t,
+            Some(t + 20),
+            None,
+        )
+    };
+    // Group 1 has three parts with room for two; groups 2 and 3 then exceed a head cap of 2;
+    // index 6 is one more part of group 1.
+    for row in [
+        part(1, 1),
+        part(2, 1),
+        part(3, 1),
+        part(4, 2),
+        part(5, 3),
+        part(6, 1),
+    ] {
+        store_cln_payments_with_limits(
+            &mut conn,
+            NODE,
+            &[row],
+            1,
+            None,
+            Mark::Newer,
+            2,
+            false,
+            2,
+            100,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        cln_heads(&conn),
+        [(1, "not_stored".to_string()), (5, "succeeded".to_string())]
     );
 }
 
@@ -1495,6 +1764,170 @@ fn catch_up_part_cap_does_not_hide_succeeded_payments() {
     assert!(
         summary(&conn, NODE).unwrap().capped,
         "the part cap shows capped"
+    );
+}
+
+/// At the part-row cap the oldest all-failed group is deleted whole (head and parts), not
+/// tombstoned; tombstones would fill the head slots instead. A really pending group older
+/// than every failed group is never deleted: the oldest all-failed group above it goes.
+#[test]
+fn cln_part_row_cap_deletes_the_oldest_all_failed_group_whole() {
+    let (_p, mut conn) = open("cln_part_cap_failed");
+    let t = 1_700_000_000;
+    for g in 1..=15u64 {
+        let rows = [cln_part(
+            g,
+            PaymentStatus::Failed,
+            g,
+            0,
+            1_000,
+            0,
+            t + g as i64,
+            None,
+            None,
+        )];
+        store_cln_payments_with_limits(
+            &mut conn,
+            NODE,
+            &rows,
+            1,
+            None,
+            Mark::Newer,
+            100,
+            false,
+            4_096,
+            10,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        cln_heads(&conn),
+        (6..=15)
+            .map(|i| (i, "in_flight".to_string()))
+            .collect::<Vec<_>>(),
+        "the oldest five all-failed groups were deleted whole, leaving no tombstone"
+    );
+    assert_eq!(count(&conn, "ln_payments"), 10);
+    assert_eq!(count(&conn, "ln_payment_parts"), 10);
+    assert!(summary(&conn, NODE).unwrap().capped);
+
+    let (_p2, mut conn) = open("cln_part_cap_pending");
+    let pending = [cln_part(
+        1,
+        PaymentStatus::InFlight,
+        1,
+        0,
+        500,
+        0,
+        t,
+        None,
+        None,
+    )];
+    store_cln_payments_with_limits(
+        &mut conn,
+        NODE,
+        &pending,
+        1,
+        None,
+        Mark::Newer,
+        100,
+        false,
+        4_096,
+        10,
+    )
+    .unwrap();
+    for g in 2..=13u64 {
+        let rows = [cln_part(
+            g,
+            PaymentStatus::Failed,
+            g,
+            0,
+            1_000,
+            0,
+            t + g as i64,
+            None,
+            None,
+        )];
+        store_cln_payments_with_limits(
+            &mut conn,
+            NODE,
+            &rows,
+            1,
+            None,
+            Mark::Newer,
+            100,
+            false,
+            4_096,
+            10,
+        )
+        .unwrap();
+    }
+    let expected: Vec<(u64, String)> = std::iter::once((1, "in_flight".to_string()))
+        .chain((5..=13).map(|i| (i, "in_flight".to_string())))
+        .collect();
+    assert_eq!(
+        cln_heads(&conn),
+        expected,
+        "the pending group stays and the oldest failed groups went whole"
+    );
+    assert_eq!(count(&conn, "ln_payments"), 10);
+    assert_eq!(count(&conn, "ln_payment_parts"), 10);
+    let pending_left: u64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ln_payment_parts WHERE payment_hash = ?1",
+            [hash(1)],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending_left, 1, "the pending part is still stored");
+}
+
+/// At the part-row cap the group receiving the part is never the one deleted, even when it is
+/// the only all-failed group: its new part always has a head.
+#[test]
+fn cln_part_row_cap_never_deletes_the_group_being_stored() {
+    let (_p, mut conn) = open("cln_part_cap_current");
+    let mut rows = cln_groups("PFP");
+    // A successful retry of group 2, the only all-failed group, arrives at the cap.
+    rows.push(cln_part(
+        4,
+        PaymentStatus::Succeeded,
+        2,
+        0,
+        9_000,
+        2,
+        1_040,
+        Some(1_041),
+        None,
+    ));
+    for row in rows {
+        store_cln_payments_with_limits(
+            &mut conn,
+            NODE,
+            &[row],
+            1,
+            None,
+            Mark::Newer,
+            100,
+            false,
+            4_096,
+            3,
+        )
+        .unwrap();
+    }
+    let orphans: u64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ln_payment_parts x WHERE NOT EXISTS (SELECT 1 FROM ln_payments p \
+               WHERE p.payment_hash = x.payment_hash AND p.groupid = x.groupid)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphans, 0, "every stored part has its head");
+    assert!(
+        cln_heads(&conn).contains(&(2, "succeeded".to_string())),
+        "the retried group is stored: {:?}",
+        cln_heads(&conn)
     );
 }
 
