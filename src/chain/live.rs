@@ -757,6 +757,7 @@ impl Engine {
             fetches: VecDeque::new(),
             rechecks: VecDeque::new(),
             pending_raw: HashMap::new(),
+            mempool_seen: HashSet::new(),
             first_seen: HashMap::new(),
             spent: HashMap::new(),
             next_spends: NextSpendWork::default(),
@@ -1092,6 +1093,10 @@ struct Worker {
     /// The pending transactions tracked (D31), parsed: the memory source of the resolver.
     /// Kept across reconnects (with `first_seen`), pruned to the mempool at every update.
     pending_raw: HashMap<String, Transaction>,
+    /// The scripthashes with mempool entries at the last successful update, kept across
+    /// reconnects: their histories are read again by the next seed even if nothing else shows
+    /// they are active (a coin received and spent in the mempool leaves no balance change).
+    mempool_seen: HashSet<String>,
     /// When each tracked pending tx was first seen (unix time).
     first_seen: HashMap<String, u64>,
     /// The resolved coins the tracked pending txs spend.

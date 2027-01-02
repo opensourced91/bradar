@@ -292,11 +292,11 @@ fn pending_payments_spend_a_close_coin_by_ownership() {
 }
 
 // Depth: 1 with confirmed parents, +1 per pending parent, 2 for an untracked unconfirmed
-// parent, saturating just past the limit.
+// parent, saturating just past the limit (Bitcoin Core's default cluster limit, 64).
 #[test]
 fn depths_follow_unconfirmed_chains_and_saturate() {
     let mut chain = vec![tx(&[foreign()], &[(A, 100)], Sequence::MAX)];
-    for _ in 0..30 {
+    for _ in 0..69 {
         let parent = OutPoint::new(chain.last().unwrap().compute_txid(), 0);
         chain.push(tx(&[parent], &[(A, 100)], Sequence::MAX));
     }
@@ -318,8 +318,14 @@ fn depths_follow_unconfirmed_chains_and_saturate() {
     map.insert(orphan.compute_txid().to_string(), (&orphan, -1));
     let d = depths(&map);
     let of = |t: &Transaction| d[&t.compute_txid().to_string()];
-    assert_eq!((of(&chain[0]), of(&chain[1]), of(&chain[24])), (1, 2, 25));
-    assert_eq!((of(&chain[25]), of(&chain[30])), (26, 26)); // saturated
+    assert_eq!(
+        (of(&chain[0]), of(&chain[1]), of(&chain[24]), of(&chain[25])),
+        (1, 2, 25, 26)
+    );
+    assert_eq!(
+        (of(&chain[63]), of(&chain[64]), of(&chain[69])),
+        (64, 65, 65) // saturated past 64
+    );
     assert_eq!(of(&orphan), 2);
 }
 

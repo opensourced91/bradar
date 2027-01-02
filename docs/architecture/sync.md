@@ -126,9 +126,10 @@ chunk; leaving `CatchingUp` clears it.
    so one batched `get_balance` **and** one batched `listunspent` over every used address
    (≤ `MAX_SEED_OUTPUTS` = 100 000 entries) find those with **mempool activity** — a non-zero
    `unconfirmed` bucket, a height-0 coin, or a stored coin no longer listed (being spent) — and
-   only those, unless this catch-up already fetched them, get their history fetched (batched,
-   verified against the walk's status) for their mempool entries (D31); then the overlay and the
-   pending transactions are computed (below).
+   the addresses that had mempool entries at the last update in this session (`mempool_seen`,
+   kept across reconnects); those, unless this catch-up already fetched them, get their history
+   fetched (batched, verified against the walk's status) for their mempool entries (D31); then
+   the overlay and the pending transactions are computed (below).
 
 A second open with nothing changed therefore asks for **no history and no transaction** but
 those of the addresses with mempool activity (and their pending txs) — tested by request counts,
@@ -211,24 +212,26 @@ until the overlay update immediately after recomputes them.
 - **Detection.** The mempool map holds, per watched address whose last fetched history has
   entries at height ≤ 0, those entries (`0` = parents confirmed, `-1` = spends an unconfirmed
   tx). Live, every status change refetches the history (a status covers the mempool entries
-  too). At catch-up, the seed above refetches exactly the addresses with mempool activity. The
-  set of pending txids is the union, **minus any txid already stored** (an address whose
-  notification lags a block must not resurrect a mined tx).
+  too). At catch-up, the seed above refetches exactly the addresses with mempool activity,
+  including those that had mempool entries at the last update in this session. The set of
+  pending txids is the union, **minus any txid already stored** (an address whose notification
+  lags a block must not resurrect a mined tx).
 - **Assembly.** New txids are fetched in one batch (`sync::fetch_txs`, each **verified** to hash
   to its txid) and kept parsed in the worker (`pending_raw`, with `first_seen`) — across
   reconnects too, pruned to the current set at every update. Their spent coins go through the
   store pipeline's resolver: the store, then the tracked pending txs in memory (so a child
   resolves through its pending parent without a fetch), then one batch of distinct parents.
-  `pending_tx::depths` counts each tx's depth in an unconfirmed chain; past Bitcoin Core's
-  ancestor limit (`MAX_UNCONFIRMED_DEPTH` = 25) a tx's coins are not resolved (values, fee,
-  owners unknown) — no node may report such a chain. Each update re-tags every tx against the
-  engine's **full watched set** (`Watch::owners`: every subscribed address with its wallet and
-  chain, fresh gap-window addresses included, not only `addresses`) and classifies it with
-  `wallet/classify.rs`. An unresolved coin has neither a value nor an owner: a coin of yours always
-  resolves (a stored or pending tx of yours created it), so the classifier never meets an owned
-  input without a value. Fields: `txid, height, first_seen, replaceable
-  (tx.is_explicitly_rbf()), vsize, fee` (the tx's fee whoever paid it; `None` if any value is
-  unknown) and the tagged rows.
+  `pending_tx::depths` counts each tx's depth in an unconfirmed chain; up to Bitcoin Core's
+  default cluster limit (`MAX_UNCONFIRMED_DEPTH` = 64) a tx's spent coins resolve that way. Past
+  it, a coin whose parent is already one of the tracked pending txs still resolves from memory
+  with no request; any other unresolved coin stays unknown (value, fee, owner). Each update
+  re-tags every tx against the engine's **full watched set** (`Watch::owners`: every subscribed
+  address with its wallet and chain, fresh gap-window addresses included, not only `addresses`)
+  and classifies it with `wallet/classify.rs`. An unresolved input has neither a value nor an
+  owner, whether it is someone else's or one of yours the resolver could not reach; the
+  classifier treats it as not yours and never meets an owned input without a value. Fields:
+  `txid, height, first_seen, replaceable (tx.is_explicitly_rbf()), vsize, fee` (the tx's fee
+  whoever paid it; `None` if any value is unknown) and the tagged rows.
 - **Lifecycle.** Published with the overlay in one state update; `pending_version` moves only
   when the list changes (the page reloads on it). **Confirmation is atomic:**
   `sync::apply_histories` calls the engine's `Committed` hook right after its SQL commit,
@@ -238,13 +241,23 @@ until the overlay update immediately after recomputes them.
   read (DB lock first, state lock second — the engine's order), so they can never see a tx both
   stored and pending, nor in neither. Eviction and replace-by-fee change the addresses'
   statuses: the refetched histories no longer list the old txid (it goes), a replacement is a
-  new txid (it comes). Offline, Failed, or not Live: `pending_available: false` — never an empty
-  list pretending nothing is pending.
+  new txid (it comes). If the mempool drops or replaces a listed tx before it is fetched (the
+  server answers `ServerError`), the update reads the histories of the addresses with mempool
+  entries again and retries, up to `STATUS_RETRIES` times, without subscribing again (a new
+  subscribe reply would count the change as already announced); still failing — a tx listed but
+  never served — ends the session as before. Offline, Failed, or not Live: `pending_available:
+  false` — never an empty list pretending nothing is pending.
 - **Bounds** (a node exceeding them is misbehaving): `MAX_PENDING_TXS` = 1 000 pending txids,
   `MAX_PENDING_BYTES` = 8 MiB of tracked txs (serialized), `MAX_PENDING_INPUTS` = 10 000 inputs
   to resolve per update — on top of the client's 16 MiB per line.
-- *Known gap:* a stored tx a reorg sends back to the mempool is deleted at its commit and listed
-  pending at the overlay update right after — a moment "in neither" on that rare path only.
+- *Known gap (reorg):* a stored tx a reorg sends back to the mempool is deleted at its commit
+  and listed pending at the overlay update right after — a moment "in neither" on that rare path
+  only.
+- *Known gap (Lock and unlock):* a coin received and spent again in the mempool leaves no
+  balance change at its address; the seed still reads that address's history across reconnects
+  (`mempool_seen`), but a new session after Lock and unlock has no memory of it, so both rows
+  stay missing until either transaction confirms or a rescan. Remembering them across sessions
+  would need a stored mark (a schema change).
 
 ### Rescan
 

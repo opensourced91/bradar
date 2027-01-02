@@ -842,6 +842,108 @@ fn a_pending_tx_past_the_gap_is_seeded_again() {
     assert!(engine.stop(Duration::from_secs(5)));
 }
 
+// A coin received and spent again in the mempool leaves its address with no balance change;
+// after a reconnect both rows are still listed (with or without change paid to you).
+fn assert_received_and_spent_survive_reconnect(with_change: bool, tag: &str) {
+    let a = fake::address(&seg(), 0, 5);
+    let (node, _path, _db, engine) = start_demo(fake::demo_chain(), tag);
+    live(&engine);
+    let received = node.pay(&a, 40_000).to_string();
+    let spent = if with_change {
+        node.send_coin(&a, &fake::address(&seg(), 1, 0))
+            .unwrap()
+            .to_string()
+    } else {
+        node.spend_coin(&a).unwrap().to_string()
+    };
+    let p = wait_pending(&engine, "both rows", |p| p.len() == 3);
+    for txid in [&received, &spent] {
+        assert!(p.iter().any(|t| &t.txid == txid), "missing {txid}");
+    }
+    let headers = node.requests_of(HEADERS);
+    node.drop_clients();
+    engine.wait_for("live again", |v| {
+        v.phase == "live" && node.requests_of(HEADERS) > headers
+    });
+    let p = wait_pending(&engine, "both rows after reconnect", |p| p.len() == 3);
+    for txid in [&received, &spent] {
+        assert!(
+            p.iter().any(|t| &t.txid == txid),
+            "missing {txid} after reconnect"
+        );
+    }
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+#[test]
+fn received_and_spent_in_the_mempool_survives_reconnect() {
+    assert_received_and_spent_survive_reconnect(false, "live_pending_reconnect");
+}
+
+#[test]
+fn received_and_spent_with_change_survives_reconnect() {
+    assert_received_and_spent_survive_reconnect(true, "live_pending_reconnect_change");
+}
+
+// A tx evicted between the history that listed it and the request for it: the update reads the
+// histories again and retries on the same session, without going Offline.
+#[test]
+fn a_tx_evicted_between_two_requests_keeps_the_session() {
+    let (node, _path, db, engine) = start_demo(fake::demo_chain(), "live_pending_evict_on_get");
+    live(&engine);
+    let subscribes = node.requests_of(SUBSCRIBE);
+    let gone = node.pay_then_evict_on_get(&fake::address(&seg(), 0, 5), 4_000);
+    engine.wait_for("the tx was asked for", |_| {
+        node.requests_for(TX_GET, &gone.to_string()) >= 1
+    });
+    barrier(&node, &db);
+    assert_eq!(node.requests_of(HEADERS), 1, "the session was dropped");
+    assert_eq!(node.requests_of(SUBSCRIBE), subscribes, "subscribed again");
+    let p = wait_pending(&engine, "live", |_| true);
+    assert!(p.iter().all(|t| t.txid != gone.to_string()));
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// The same window with replace-by-fee: the retry reads the history again, lists the
+// replacement and stays on the same session.
+#[test]
+fn a_tx_replaced_between_two_requests_keeps_the_session() {
+    let (node, _path, _db, engine) = start_demo(fake::demo_chain(), "live_pending_replace_on_get");
+    live(&engine);
+    let subscribes = node.requests_of(SUBSCRIBE);
+    let demo = wait_pending(&engine, "the demo row", |p| p.len() == 1)[0]
+        .txid
+        .clone();
+    let old = node.pay_then_replace_on_get(&fake::address(&seg(), 0, 5), 4_000);
+    let p = wait_pending(&engine, "the replacement", |p| p.len() == 2);
+    assert!(p.iter().all(|t| t.txid != old.to_string()));
+    let new = p
+        .iter()
+        .find(|t| t.txid != demo)
+        .expect("the replacement row");
+    assert_eq!(row(new).net, 3_000);
+    assert_eq!(node.requests_of(HEADERS), 1, "the session was dropped");
+    assert_eq!(node.requests_of(SUBSCRIBE), subscribes, "subscribed again");
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// A tx the server lists but never serves still ends the session after the bounded retries.
+#[test]
+fn a_tx_listed_but_never_served_still_goes_offline() {
+    let mut chain = fake::demo_chain();
+    let t = chain.fund(&fake::address(&seg(), 0, 5), 4_000, 0).txid;
+    chain.withhold(t);
+    let (node, _path, _db, engine) = start_demo(chain, "live_pending_never_served");
+    let view = engine.wait_for("offline", |v| v.phase == "offline");
+    assert!(view.error.unwrap().contains("not serving"));
+    let asks = node.requests_for(TX_GET, &t.to_string());
+    assert!(
+        (1..=STATUS_RETRIES as usize + 1).contains(&asks),
+        "{asks} requests"
+    );
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
 // A tx that vanished past the gap while the app was closed is seen again (its recorded address
 // keeps its window) and leaves the balance and the address table.
 #[test]
@@ -2682,35 +2784,90 @@ fn eviction_and_replacement_follow_the_mempool() {
     assert!(engine.stop(Duration::from_secs(5)));
 }
 
-// Bitcoin Core's ancestor limit: a chain of 27 unconfirmed txs is listed whole, but past
-// depth 25 the spent coins stay unknown (no fee, no owner) — and nothing errors.
+// A chain of your own unconfirmed spends (change coming back to an address of yours) keeps
+// its sign, amount and fee at any depth: at depths 25, 26, 40, 64 and beyond it is still Sent
+// and every spent coin resolves through its tracked pending parent, with no extra request.
 #[test]
-fn past_the_depth_limit_spent_coins_stay_unknown() {
+fn own_unconfirmed_chain_resolves_at_any_depth() {
+    use crate::wallet::classify::TxType;
     let mut chain = fake::demo_chain();
     let r5 = fake::address(&seg(), 0, 5);
-    let mut coin = chain.fund(&r5, 100_000, 0);
+    let coin = chain.fund(&r5, 300_000, 0);
     let mut ids = vec![coin.txid.to_string()];
-    for i in 1..27u64 {
-        let txid = chain.spend(&[coin], &[(&r5, 100_000 - i * fake::FEE)], 0);
-        ids.push(txid.to_string());
-        coin = bitcoin::OutPoint::new(txid, 0);
-    }
-    let (_node, _path, _db, engine) = start_demo(chain, "live_pending_depth");
-    live(&engine);
-    let p = wait_pending(&engine, "the chain", |p| p.len() == 28);
-    assert_eq!(find(&p, &ids[24]).fee, Some(1_000)); // depth 25: resolved
-    assert_eq!(
-        find(&p, &ids[24]).inputs[0].owner.as_deref(),
-        Some(seg_id().as_str())
-    );
-    for deep in &ids[25..] {
-        let t = find(&p, deep);
-        assert_eq!(
-            (t.fee, t.inputs[0].value, t.inputs[0].owner.as_ref()),
-            (None, None, None)
+    let (mut coin, mut left) = (coin, 300_000u64);
+    for _ in 1..=70u32 {
+        left -= 2_000;
+        let txid = chain.spend(
+            &[coin],
+            &[(&fake::foreign_address(0xaa), 1_000), (&r5, left)],
+            0,
         );
-        assert_eq!(t.height, -1);
+        ids.push(txid.to_string());
+        coin = bitcoin::OutPoint::new(txid, 1);
     }
+    let (node, _path, _db, engine) = start_demo(chain, "live_pending_depth");
+    live(&engine);
+    let p = wait_pending(&engine, "the chain", |p| p.len() == 72);
+    for depth in [25, 26, 40, 64, 65, 70] {
+        let t = find(&p, &ids[depth - 1]);
+        assert_eq!(t.height, -1, "depth {depth}");
+        assert_eq!(t.fee, Some(1_000), "depth {depth}");
+        let r = row(t);
+        assert_eq!(
+            (r.tx_type, r.net, r.fee),
+            (TxType::Sent, -2_000, Some(1_000)),
+            "depth {depth}"
+        );
+    }
+    for id in &ids {
+        assert_eq!(node.requests_for(TX_GET, id), 1, "tx {id}");
+    }
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// Past the depth limit a tx still resolves a coin whose parent is a tracked pending tx; an
+// input whose parent is not tracked stays unknown and is not fetched past the limit.
+#[test]
+fn deep_tx_leaves_untracked_unconfirmed_parent_unknown() {
+    use crate::wallet::classify::TxType;
+    let mut chain = fake::demo_chain();
+    let r5 = fake::address(&seg(), 0, 5);
+    let mut left = 300_000u64;
+    let mut coin = chain.fund(&r5, left, 0);
+    for _ in 2..=64u32 {
+        left -= 2_000;
+        let txid = chain.spend(
+            &[coin],
+            &[(&fake::foreign_address(0xaa), 1_000), (&r5, left)],
+            0,
+        );
+        coin = bitcoin::OutPoint::new(txid, 1);
+    }
+    let foreign = chain.fund(&fake::foreign_address(0xbb), 5_000, 0);
+    let final_id = chain
+        .spend(
+            &[coin, foreign],
+            &[(&fake::foreign_address(0xcc), 10_000), (&r5, 168_000)],
+            0,
+        )
+        .to_string();
+    let (node, _path, _db, engine) = start_demo(chain, "live_pending_depth_foreign");
+    live(&engine);
+    let p = wait_pending(&engine, "the chain", |p| p.len() == 66);
+    let t = find(&p, &final_id);
+    assert_eq!(t.fee, None);
+    assert_eq!(t.inputs.len(), 2);
+    assert_eq!(
+        (t.inputs[0].value, t.inputs[0].owner.as_deref(),),
+        (Some(174_000), Some(seg_id().as_str()))
+    );
+    assert_eq!(
+        (t.inputs[1].value, t.inputs[1].owner.as_ref()),
+        (None, None)
+    );
+    let r = row(t);
+    assert_eq!((r.tx_type, r.net, r.fee), (TxType::Sent, -6_000, None));
+    assert_eq!(node.requests_for(TX_GET, &foreign.txid.to_string()), 0);
     assert!(engine.stop(Duration::from_secs(5)));
 }
 

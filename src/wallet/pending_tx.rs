@@ -7,9 +7,9 @@
 //! ([`summaries`], [`detail`]) with the same classifier as stored txs (D25).
 //!
 //! Pending txs live in memory only — never in the store (D18/D27). An input whose spent coin
-//! could not be resolved has an unknown value **and no owner**: a coin of yours is always
-//! resolvable (it was created by a stored or a pending tx of yours), so an unknown one is
-//! someone else's — and the classifier never errors on an unknown external value.
+//! could not be resolved has an unknown value **and no owner**: it may be someone else's coin or
+//! one of yours past the resolver's depth limit in an unconfirmed chain (or a parent the node
+//! did not serve). The classifier treats an unknown input as not yours and never errors on it.
 
 use crate::chain::sync::{self, Outpoint};
 use crate::labels::{self, LabelIndex, RowLabel};
@@ -23,10 +23,12 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 
-/// Bitcoin Core's default ancestor limit: a mempool tx has at most 25 unconfirmed txs in its
-/// chain, itself included. A pending tx deeper than this (only a misbehaving node can report
-/// one) is listed with its spent coins unresolved: values, fee and owners of its inputs unknown.
-pub const MAX_UNCONFIRMED_DEPTH: usize = 25;
+/// Bitcoin Core's default cluster limit (since Core 31): a mempool tx has at most 64
+/// unconfirmed txs in its chain, itself included. Up to this depth a pending tx's spent coins
+/// are resolved (store, tracked pending txs, then fetched parents). Deeper, a coin whose parent
+/// is already one of the tracked pending txs still resolves, without a request; any other spent
+/// coin stays unresolved (value, fee and owner unknown).
+pub const MAX_UNCONFIRMED_DEPTH: usize = 64;
 
 /// Who owns an address: (wallet id, chain, index).
 pub type OwnerTag = (String, u32, u32);
@@ -146,8 +148,8 @@ pub fn assemble(
 /// How deep each of `txs` (txid → (tx, mempool height)) sits in a chain of unconfirmed txs:
 /// `1` = every parent confirmed; a tx spending one of `txs` is one deeper than that parent; a tx
 /// at height `-1` whose unconfirmed parent is not among `txs` is at least `2`. Saturates at
-/// [`MAX_UNCONFIRMED_DEPTH`]` + 1`, so a chain longer than any node may report costs at most
-/// that many passes. Pure.
+/// [`MAX_UNCONFIRMED_DEPTH`]` + 1`, so a chain past the limit costs at most that many passes.
+/// Pure.
 pub fn depths(txs: &BTreeMap<String, (&Transaction, i64)>) -> BTreeMap<String, usize> {
     let cap = MAX_UNCONFIRMED_DEPTH + 1;
     let mut depth: BTreeMap<String, usize> = txs

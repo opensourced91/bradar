@@ -65,3 +65,23 @@ pending one update later. An unconfirmed tx is presented as the node reports it,
 
 - **2026-11-01 — D32 built the UI.** The backend came first with a placeholder; the Activity tab
   now shows a Pending group and the Overview a pending callout, so the placeholder is gone.
+- **2027-01-02 — unconfirmed chains resolve to Bitcoin Core's cluster limit.** Bitcoin Core 31
+  removed the 25-transaction ancestor limit and limits mempool clusters to 64 transactions by
+  default, so `MAX_UNCONFIRMED_DEPTH` is 64. Past that depth a pending tx still resolves every
+  coin whose parent is already one of the tracked pending txs, without a request; any other
+  unresolved input stays unknown. An unresolved input is not necessarily someone else's: it may
+  be one of yours past the limit or a parent the node did not serve.
+- **2027-01-02 — the seed remembers addresses that had mempool entries.** A coin received and
+  spent again in the mempool leaves its address with no unconfirmed balance and no listed coin,
+  so the catch-up seed skipped its history. The worker now keeps `mempool_seen` (the
+  scripthashes with mempool entries at its last successful update) across reconnects and always
+  seeds those addresses; both rows stay listed after a reconnect. The mark stays in memory, so
+  the same two rows are still missing after Lock and unlock until a confirmation or a rescan —
+  a known limit, since remembering it across sessions would need a schema change.
+- **2027-01-02 — a pending update retries when the mempool moves under it.** A tx that an
+  address history listed may be evicted or replaced before the transaction request; the server
+  then answers with an error, which used to end the session (Offline, a backoff and a full
+  catch-up). On `ServerError` only, the update now reads the histories of the addresses with
+  mempool entries again and redoes itself, up to `STATUS_RETRIES` times; a tx listed but never
+  served still fails as before. It does not subscribe again: a subscribe reply counts the
+  current status as announced, so a later confirmation might not be notified and stored.

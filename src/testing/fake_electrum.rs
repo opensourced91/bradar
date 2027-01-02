@@ -549,6 +549,17 @@ struct Node {
     drop_after: HashMap<String, usize>,
     /// Loss: cut the connection on the next `n` requests of a method, before answering.
     drop_on: HashMap<String, usize>,
+    /// The mempool moves on when a client first asks for one of these txs.
+    race_on_get: Option<(Txid, RaceOnGet)>,
+}
+
+/// What happens to a listed mempool tx when a client first asks for it.
+#[derive(Clone, Copy)]
+enum RaceOnGet {
+    /// It is evicted from the mempool.
+    Evict,
+    /// It is replaced by a higher-fee tx (the old and its descendants leave the mempool).
+    Replace,
 }
 
 /// Test support: hold the answer to one request of `method` until `release` is sent.
@@ -600,6 +611,7 @@ impl FakeElectrum {
                 version_error: None,
                 drop_after: HashMap::new(),
                 drop_on: HashMap::new(),
+                race_on_get: None,
             }),
             clients: Mutex::new(Vec::new()),
             stats: Stats::default(),
@@ -679,33 +691,9 @@ impl FakeElectrum {
             let mut node = lock(&self.shared.node);
             let out = edit(&mut node.chain);
             node.index = Index::build(&node.chain);
-            (out, self.pending_pushes(&node))
+            (out, pending_pushes(&self.shared, &node))
         };
         deliver(pushes);
-        out
-    }
-
-    /// Every notification a subscriber is owed after a change: a new tip, a changed status.
-    fn pending_pushes(&self, node: &Node) -> Vec<(Arc<Client>, String)> {
-        let mut out = Vec::new();
-        for client in lock(&self.shared.clients).iter() {
-            {
-                let mut told = lock(&client.headers);
-                if let Some(tip) = *told
-                    && tip != node.index.tip
-                {
-                    *told = Some(node.index.tip);
-                    out.push((Arc::clone(client), header_notification(node.index.tip)));
-                }
-            }
-            for (sh, told) in lock(&client.scripthashes).iter_mut() {
-                let now = node.index.status(sh, &node.lie);
-                if *told != now {
-                    told.clone_from(&now);
-                    out.push((Arc::clone(client), scripthash_notification(sh, &now)));
-                }
-            }
-        }
         out
     }
 
@@ -738,7 +726,7 @@ impl FakeElectrum {
                 *height = tip;
             }
             node.index = Index::build(&node.chain);
-            (tip, self.pending_pushes(&node))
+            (tip, pending_pushes(&self.shared, &node))
         };
         let (headers, statuses): (Vec<_>, Vec<_>) = pushes
             .into_iter()
@@ -770,17 +758,7 @@ impl FakeElectrum {
     /// descending from it leave the mempool. `None` if `txid` isn't in the mempool or its first
     /// output can't pay more.
     pub fn replace(&self, txid: Txid) -> Option<Txid> {
-        self.change(|chain| {
-            let (old, _) = chain
-                .txs
-                .iter()
-                .find(|(tx, h)| *h == 0 && tx.compute_txid() == txid)?;
-            let mut new = old.clone();
-            let first = new.output.first_mut()?;
-            first.value = first.value.checked_sub(Amount::from_sat(FEE))?;
-            remove_with_descendants(chain, &[txid]);
-            Some(chain.add(new, 0))
-        })
+        self.change(|chain| replace_mempool_tx(chain, txid))
     }
 
     /// Spend the first coin paying `from` that nothing spends yet, in a new **mempool** tx: its
@@ -920,7 +898,7 @@ impl FakeElectrum {
         let pushes = {
             let mut node = lock(&self.shared.node);
             node.lie.insert(sh.to_string());
-            self.pending_pushes(&node)
+            pending_pushes(&self.shared, &node)
         };
         deliver(pushes);
     }
@@ -967,6 +945,30 @@ impl FakeElectrum {
         release
     }
 
+    /// The race of a real mempool: pay `to`, and evict that tx when it is first asked for,
+    /// after its address's history listed it.
+    pub fn pay_then_evict_on_get(&self, to: &Address, sats: u64) -> Txid {
+        self.pay_then_race_on_get(to, sats, RaceOnGet::Evict)
+    }
+
+    /// The same race with replace-by-fee: pay `to`, and replace that tx with a higher-fee one
+    /// when it is first asked for.
+    pub fn pay_then_replace_on_get(&self, to: &Address, sats: u64) -> Txid {
+        self.pay_then_race_on_get(to, sats, RaceOnGet::Replace)
+    }
+
+    fn pay_then_race_on_get(&self, to: &Address, sats: u64, race: RaceOnGet) -> Txid {
+        let (txid, pushes) = {
+            let mut node = lock(&self.shared.node);
+            let txid = node.chain.fund(to, sats, 0).txid;
+            node.race_on_get = Some((txid, race));
+            node.index = Index::build(&node.chain);
+            (txid, pending_pushes(&self.shared, &node))
+        };
+        deliver(pushes);
+        txid
+    }
+
     /// Cut every client connection (as a node restart or a Tor circuit loss would).
     pub fn drop_clients(&self) {
         for client in lock(&self.shared.clients).drain(..) {
@@ -989,6 +991,46 @@ impl FakeElectrum {
             .drop_on
             .insert(method.to_string(), n);
     }
+}
+
+/// Every notification a subscriber is owed after a change: a new tip, a changed status.
+fn pending_pushes(shared: &Shared, node: &Node) -> Vec<(Arc<Client>, String)> {
+    let mut out = Vec::new();
+    for client in lock(&shared.clients).iter() {
+        {
+            let mut told = lock(&client.headers);
+            if let Some(tip) = *told
+                && tip != node.index.tip
+            {
+                *told = Some(node.index.tip);
+                out.push((Arc::clone(client), header_notification(node.index.tip)));
+            }
+        }
+        for (sh, told) in lock(&client.scripthashes).iter_mut() {
+            let now = node.index.status(sh, &node.lie);
+            if *told != now {
+                told.clone_from(&now);
+                out.push((Arc::clone(client), scripthash_notification(sh, &now)));
+            }
+        }
+    }
+    out
+}
+
+/// Replace mempool tx `txid` by one spending the same coins whose first output pays [`FEE`]
+/// less (a higher fee) — a new txid; the old tx and its descendants leave the mempool.
+fn replace_mempool_tx(chain: &mut FakeChain, txid: Txid) -> Option<Txid> {
+    let mut new = {
+        let (old, _) = chain
+            .txs
+            .iter()
+            .find(|(tx, h)| *h == 0 && tx.compute_txid() == txid)?;
+        old.clone()
+    };
+    let first = new.output.first_mut()?;
+    first.value = first.value.checked_sub(Amount::from_sat(FEE))?;
+    remove_with_descendants(chain, &[txid]);
+    Some(chain.add(new, 0))
 }
 
 /// Remove `roots` and, transitively, every tx spending one of their outputs.
@@ -1096,6 +1138,28 @@ fn serve(stream: TcpStream, shared: &Shared) -> io::Result<()> {
         *lock(&stats.calls)
             .entry((method.clone(), first))
             .or_default() += 1;
+
+        // The mempool moves on between the history that listed a tx and the request for it.
+        if method == "blockchain.transaction.get" {
+            let mut node = lock(&shared.node);
+            if let Some((txid, race)) = node.race_on_get
+                && request["params"][0].as_str() == Some(txid.to_string().as_str())
+            {
+                node.race_on_get = None;
+                match race {
+                    RaceOnGet::Evict => {
+                        remove_with_descendants(&mut node.chain, &[txid]);
+                    }
+                    RaceOnGet::Replace => {
+                        replace_mempool_tx(&mut node.chain, txid);
+                    }
+                }
+                node.index = Index::build(&node.chain);
+                let pushes = pending_pushes(shared, &node);
+                drop(node);
+                deliver(pushes);
+            }
+        }
 
         // Protocol 1.6 (ElectrumX 1.19 and later): the first message must be `server.version`;
         // protocol 1.4: only the first `server.version` on a connection is accepted.

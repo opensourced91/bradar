@@ -7,10 +7,11 @@ use super::*;
 impl Worker {
     /// At catch-up: an unchanged status doesn't say whether an address has mempool entries (its
     /// history wasn't fetched). So ask every used address's balance and unspent coins once
-    /// (batched); an address showing **mempool activity** — pending sats, a pending coin, or a
-    /// stored coin it no longer lists (being spent) — and not already known from a history
-    /// fetched in this catch-up gets its history fetched (batched, verified against its status):
-    /// those addresses and no other (D31). Then compute the overlay and the pending txs.
+    /// (batched); an address showing **mempool activity** — pending sats, a pending coin, a
+    /// stored coin it no longer lists (being spent) — or that had mempool entries at the last
+    /// update in this session, and not already known from a history fetched in this catch-up,
+    /// gets its history fetched (batched, verified against its status): those addresses and no
+    /// other (D31). Then compute the overlay and the pending txs.
     pub(super) fn seed_pending(
         &mut self,
         client: &mut ElectrumClient,
@@ -63,7 +64,12 @@ impl Worker {
                     .iter()
                     .any(|(txid, vout)| !listed.contains(&(txid.as_str(), *vout)))
             });
-            if balance.unconfirmed != 0 || unspent.iter().any(|u| u.height == 0) || spending {
+            let was_active = self.mempool_seen.contains(sh);
+            if was_active
+                || balance.unconfirmed != 0
+                || unspent.iter().any(|u| u.height == 0)
+                || spending
+            {
                 active.push((w.address.clone(), status.clone(), sh.clone()));
             }
         }
@@ -85,8 +91,43 @@ impl Worker {
     /// `get_balance` (pending sats, summed — checked — per wallet; Electrum's semantics) and one
     /// batched `listunspent` (each mempool coin becomes a pending row; what it lists per address
     /// tells which stored coins a mempool tx spends). At most [`MAX_OVERLAY_OUTPUTS`] outputs.
-    /// `budget` covers these replies, the pending transactions and every fetched parent together.
+    /// `budget` covers these replies, the pending transactions and every fetched parent together,
+    /// retries included.
+    ///
+    /// The mempool may drop or replace a listed tx before it is asked for: on the server's own
+    /// error ([`ServerError`]) only, the histories of the addresses with mempool entries are
+    /// read again and the update redone, up to [`STATUS_RETRIES`] times; then the error returns
+    /// as before. The statuses are not subscribed again: the node's notification of the change
+    /// still reaches the live loop and stores it (subscribing again would count it as told).
     pub(super) fn update_pending(
+        &mut self,
+        client: &mut ElectrumClient,
+        watch: &mut Watch,
+        budget: &mut ReplyBudget,
+    ) -> Result<(), Box<dyn Error>> {
+        for _ in 0..STATUS_RETRIES {
+            match self.try_update_pending(client, watch, budget) {
+                Err(e) if e.is::<ServerError>() => {}
+                outcome => return outcome,
+            }
+            let (shs, addresses): (Vec<String>, Vec<Address>) = watch
+                .mempool
+                .keys()
+                .filter_map(|sh| Some((sh.clone(), watch.by_scripthash.get(sh)?.address.clone())))
+                .unzip();
+            let histories = client.histories(&addresses, budget)?;
+            if histories.len() != addresses.len() {
+                return Err(misbehaving("it answered for the wrong number of addresses"));
+            }
+            for (sh, history) in shs.iter().zip(&histories) {
+                watch.note_mempool(sh, history);
+            }
+        }
+        self.try_update_pending(client, watch, budget)
+    }
+
+    /// One attempt of [`Worker::update_pending`].
+    fn try_update_pending(
         &mut self,
         client: &mut ElectrumClient,
         watch: &Watch,
@@ -156,6 +197,7 @@ impl Worker {
                 utxo.change = c.output_change.get(vout).copied().unwrap_or(false);
             }
         }
+        self.mempool_seen = watch.mempool.keys().cloned().collect();
         self.update(|s| {
             s.set_pending(pending);
             s.set_pending_txs(txs);
@@ -167,11 +209,13 @@ impl Worker {
     /// already stored (another address's history may lag a moment behind a block: never both).
     /// New ones are fetched in one batch (each verified against its txid); the coins they spend
     /// are resolved by the store pipeline's resolver — the store, then the tracked pending txs
-    /// in memory, then one batch of distinct parents — except for a tx deeper than
-    /// [`pending_tx::MAX_UNCONFIRMED_DEPTH`] in an unconfirmed chain, whose spent coins stay
-    /// unknown. Every new pending tx and fetched parent charges the refresh's `budget`. Every tx
-    /// is then tagged against the full watched set. Bounded:
-    /// [`MAX_PENDING_TXS`], [`MAX_PENDING_BYTES`], [`MAX_PENDING_INPUTS`] → misbehaving.
+    /// in memory, then one batch of distinct parents — for a tx up to
+    /// [`pending_tx::MAX_UNCONFIRMED_DEPTH`] deep in an unconfirmed chain. Past that depth a coin
+    /// whose parent is already one of the tracked pending txs still resolves from memory, with
+    /// no request; any other unresolved coin stays unknown. Every new pending tx and fetched
+    /// parent charges the refresh's `budget`. Every tx is then tagged against the full watched
+    /// set. Bounded: [`MAX_PENDING_TXS`], [`MAX_PENDING_BYTES`], [`MAX_PENDING_INPUTS`] →
+    /// misbehaving.
     fn pending_transactions(
         &mut self,
         client: &mut ElectrumClient,
@@ -220,7 +264,9 @@ impl Worker {
             )));
         }
 
-        // Resolve the spent coins still unknown, within the depth limit.
+        // Resolve the spent coins still unknown. Up to the depth limit, use the store, the
+        // tracked pending txs and one batch of fetched parents. Past it, resolve only coins
+        // whose parent is already one of the tracked pending txs — no request, however deep.
         let chains: BTreeMap<String, (&Transaction, i64)> = self
             .pending_raw
             .iter()
@@ -241,7 +287,26 @@ impl Worker {
             })
             .map(|(_, tx)| tx)
             .collect();
-        if todo.iter().map(|tx| tx.input.len()).sum::<usize>() > MAX_PENDING_INPUTS {
+        let missing_parent = |prev: &OutPoint| {
+            !prev.is_null()
+                && !self.spent.contains_key(&sync::outpoint_key(prev))
+                && self.pending_raw.contains_key(&prev.txid.to_string())
+        };
+        let deep: Vec<&Transaction> = self
+            .pending_raw
+            .iter()
+            .filter(|(txid, tx)| {
+                !shallow(txid) && tx.input.iter().any(|i| missing_parent(&i.previous_output))
+            })
+            .map(|(_, tx)| tx)
+            .collect();
+        if todo
+            .iter()
+            .chain(&deep)
+            .map(|tx| tx.input.len())
+            .sum::<usize>()
+            > MAX_PENDING_INPUTS
+        {
             return Err(misbehaving(&format!(
                 "pending transactions at your addresses spend more than {MAX_PENDING_INPUTS} coins"
             )));
@@ -250,6 +315,23 @@ impl Worker {
             let found =
                 sync::resolve_spent_outputs(client, &self.db, &todo, &self.pending_raw, budget)?;
             self.spent.extend(found);
+        }
+        for tx in deep {
+            for input in &tx.input {
+                let prev = input.previous_output;
+                if prev.is_null() {
+                    continue;
+                }
+                let key = sync::outpoint_key(&prev);
+                if self.spent.contains_key(&key) {
+                    continue;
+                }
+                if let Some(parent) = self.pending_raw.get(&prev.txid.to_string())
+                    && let Some(found) = sync::output_of(parent, prev.vout)?
+                {
+                    self.spent.insert(key, found);
+                }
+            }
         }
         let spends: HashSet<sync::Outpoint> = self
             .pending_raw
@@ -268,17 +350,15 @@ impl Worker {
                 .get(address)
                 .map(|(wallet, chain, index)| ((*wallet).to_string(), *chain, *index))
         };
-        let unknown = HashMap::new();
         let mut txs = Vec::with_capacity(self.pending_raw.len());
         for (txid, height) in &heights {
             let tx = &self.pending_raw[txid];
-            let resolved = if shallow(txid) { &self.spent } else { &unknown };
             txs.push(pending_tx::assemble(
                 tx,
                 *height,
                 self.first_seen[txid],
                 watch.tip,
-                resolved,
+                &self.spent,
                 &owner_of,
             )?);
         }
