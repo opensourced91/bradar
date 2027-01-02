@@ -25,7 +25,7 @@
   --origin-unk-line:  #6f6250;
   --gain:    #7cc6c0;   /* teal: privacy gained — not amber, not red, not --ok */
   --lv-caution: #a8823a;
-  --lv-note:    #807057;   /* >= 3:1 on --bg and --panel, like every bar shade */
+  --lv-note:    #807057;   /* >= 3:1 on --bg and --panel: note bar and text-field borders */
   --sans: system-ui, -apple-system, "Helvetica Neue", sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
   --target: 2.75rem;    /* 44 px: the minimum size of anything clickable */
@@ -75,7 +75,7 @@ select { font-size: .9rem; background: var(--panel); border: 1px solid var(--lin
          background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23a5967d' stroke-width='1.5'/%3E%3C/svg%3E");
          background-repeat: no-repeat; background-position: right .75rem center; background-size: .7rem; }
 input[type="text"], input[type="number"], input[type="password"], input[type="search"] {
-  font-size: .9rem; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+  font-size: .9rem; background: var(--bg); border: 1px solid var(--lv-note); border-radius: 8px;
   padding: .55rem .7rem; width: 100%; min-height: var(--target); }
 input.mono { font-family: var(--mono); font-size: .84rem; }
 a { color: var(--btc); }
@@ -95,6 +95,11 @@ button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible
   background: var(--btc-dim); color: var(--ink); font-weight: 600; }
 .seg-wide { flex-wrap: wrap; margin-bottom: 1.2rem; }
 .subnav { margin-bottom: 1.2rem; flex-wrap: wrap; }
+
+/* What the browser scrolls to (a focused control) stops under the sticky bar: the page's script
+   keeps this padding at the bar's real height while it is sticky; this is the value before it
+   runs. */
+html { scroll-padding-top: 5rem; }
 
 /* ---- top bar ---- */
 .topbar { display: flex; align-items: center; gap: .8rem 1.4rem; flex-wrap: wrap;
@@ -880,7 +885,7 @@ pre.cmd { font-family: var(--mono); font-size: .8rem; background: var(--bg); bor
 .ln-warn { margin: 1rem 0 0; font-size: .88rem; }
 .ln-link-note:empty { display: none; }
 .ln-link-note { margin: .6rem 0 0; }
-textarea { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+textarea { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--lv-note); border-radius: 8px;
            padding: .55rem .7rem; width: 100%; resize: vertical; }
 textarea.mono { font-family: var(--mono); font-size: .78rem; }
 
@@ -927,6 +932,9 @@ textarea.mono { font-family: var(--mono); font-size: .78rem; }
   .ln-totals { grid-template-columns: 1fr; }
   .ln-cap { margin-left: 0; }
 }
+
+/* A sticky bar that takes several lines, or most of a low window, scrolls away with the page. */
+@media (max-width: 760px), (max-height: 500px) { .topbar { position: static; } html { scroll-padding-top: 1rem; } }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

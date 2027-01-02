@@ -463,3 +463,106 @@
             storage["bradar.key"] === NEW_KEY && G.location.href === "/",
             "Lock in the old tab leaves the newer tab's key in place");
     }
+
+    // ---- 21. small windows: bar scrolls away, field borders show, footer names the node ----
+    {
+      const CSS = readFile(`${root}/src/web/app.css`);
+      const AUTH = readFile(`${root}/src/web/auth.css`);
+      const INDEX = readFile(`${root}/src/web/index.html`);
+      const bare = text => text.replace(/\/\*[\s\S]*?\*\//g, "");
+      // The rules of a stylesheet (or of a block), top-level @media blocks skipped.
+      const rules = text => {
+        const css = bare(text);
+        const out = [];
+        for (let i = 0; i < css.length;) {
+          const open = css.indexOf("{", i);
+          if (open < 0) break;
+          const prelude = css.slice(i, open).trim();
+          let depth = 0, j = open;
+          for (; j < css.length; j++) {
+            if (css[j] === "{") depth++;
+            else if (css[j] === "}" && --depth === 0) break;
+          }
+          if (!prelude.startsWith("@")) out.push({ sel: prelude.split(",").map(s => s.trim()), decls: css.slice(open + 1, j) });
+          i = j + 1;
+        }
+        return out;
+      };
+      const declsOf = (list, selector) => list.filter(r => r.sel.includes(selector)).map(r => r.decls).join(";");
+      const mediaBlock = (css, at) => {
+        const s = bare(css);
+        const start = s.indexOf(at);
+        if (start < 0) return "";
+        const open = s.indexOf("{", start);
+        let depth = 0;
+        for (let j = open; j >= 0 && j < s.length; j++) {
+          if (s[j] === "{") depth++;
+          else if (s[j] === "}" && --depth === 0) return s.slice(open + 1, j);
+        }
+        return "";
+      };
+      const appRules = rules(CSS);
+      check(/position:\s*sticky/.test(declsOf(appRules, ".topbar")) && /top:\s*0/.test(declsOf(appRules, ".topbar")),
+            "larger windows: the top bar stays at the top");
+      check(/scroll-padding-top:\s*5rem/.test(declsOf(appRules, "html")),
+            "…with an initial scroll padding before the script runs");
+      // The padding follows the bar's real height while it is sticky (its status text can make
+      // it wrap) and goes when the bar is static (the stylesheet's 1rem applies then).
+      BT = boot({ hash: "#overview" }); await settle();
+      const bar = $("topbar");
+      bar.offsetHeight = 63; barPosition = "sticky"; fireResize();
+      const pad63 = document.documentElement.style.scrollPaddingTop;
+      check(parseFloat(pad63) >= 63, "the sticky bar's height sets the scroll padding (at least 63 px)");
+      bar.offsetHeight = 142; fireResize();
+      const pad142 = document.documentElement.style.scrollPaddingTop;
+      check(parseFloat(pad142) >= 142 && parseFloat(pad142) > parseFloat(pad63),
+            "…it grows with the bar when the status text wraps it (63 → 142 px)");
+      barPosition = "static"; fire("resize");
+      check(document.documentElement.style.scrollPaddingTop === "",
+            "…and is cleared when the bar is static on a small window");
+      barPosition = "sticky"; fire("resize");
+      check(parseFloat(document.documentElement.style.scrollPaddingTop) >= 142,
+            "…and comes back at the bar's height when a window resize makes it sticky again");
+      const small = mediaBlock(CSS, "@media (max-width: 760px), (max-height: 500px)");
+      const smallRules = rules(small);
+      check(small !== "" && /position:\s*static/.test(declsOf(smallRules, ".topbar")) &&
+            /scroll-padding-top:\s*1rem/.test(declsOf(smallRules, "html")),
+            "at most 760 px wide or 500 px high: the bar scrolls away with the page");
+
+      const colorOf = (text, name) => {
+        const m = new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})`).exec(bare(text));
+        return m ? m[1] : null;
+      };
+      const luminance = hex => {
+        const n = parseInt(hex.slice(1), 16);
+        const c = v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+        return 0.2126 * c((n >> 16) & 255) + 0.7152 * c((n >> 8) & 255) + 0.0722 * c(n & 255);
+      };
+      const contrast = (a, b) => {
+        const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+        return (hi + 0.05) / (lo + 0.05);
+      };
+      const borderContrast = (text, list, selector) => {
+        const m = /border:\s*1px solid var\((--[a-z0-9-]+)\)/.exec(declsOf(list, selector));
+        if (!m) return null;
+        const col = colorOf(text, m[1]);
+        const bg = colorOf(text, "--bg"), panel = colorOf(text, "--panel");
+        return col && bg && panel ? [contrast(col, bg), contrast(col, panel)] : null;
+      };
+      const visibleBorder = pair => !!pair && pair.every(r => r >= 3);
+      const inputSel = 'input[type="text"]';
+      check(visibleBorder(borderContrast(CSS, appRules, inputSel)), "an empty text field's border has at least 3:1 on the page and on cards");
+      check(visibleBorder(borderContrast(CSS, appRules, "textarea")), "…and so does a text area's border");
+      const authRules = rules(AUTH);
+      check(colorOf(AUTH, "--lv-note") && visibleBorder(borderContrast(AUTH, authRules, "input")),
+            "…on the setup and unlock pages too");
+      check(/border:\s*1px solid var\(--line\)/.test(declsOf(appRules, "button")) &&
+            /border:\s*1px solid var\(--line\)/.test(declsOf(appRules, "select")) &&
+            /outline:\s*2px solid var\(--btc\)/.test(declsOf(appRules, ":focus-visible")),
+            "buttons, selects and the orange focus ring stay as they are");
+
+      const footer = ((INDEX.match(/<footer[^>]*>([\s\S]*?)<\/footer>/) || [])[1] || "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+      check(/queried from your own node over Tor/.test(footer) && /Nothing is sent anywhere else\./.test(footer),
+            "the footer says your node is asked over Tor and nothing else is sent");
+      check(!/Nothing leaves this machine/.test(footer), "…not that nothing leaves this machine");
+    }

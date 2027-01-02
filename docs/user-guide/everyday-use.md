@@ -25,7 +25,9 @@ and stays where it is while offline, reconnecting to the app, paused or stopped.
 stops the sweep.
 
 Receive and Settings have their own addresses too (`…/#receive`, `…/#settings`). On a phone
-the tabs sit in a strip under the bar: swipe it sideways to reach them all.
+the tabs sit in a strip under the bar: swipe it sideways to reach them all. In a small window
+(at most 760 px wide or 500 px high) the top bar scrolls away with the page: scroll back to the
+top to reach the tabs and the status pill.
 
 <img src="../images/overview-phone.png" width="390" alt="The Overview at phone width: the brand, then the status pill, Receive, BTC / sats, the eye, the gear and Lock on two rows, the tabs in a strip under them, then the total balance">
 
