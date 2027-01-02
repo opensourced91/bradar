@@ -1016,6 +1016,39 @@ fn balance_history_aggregates_credits_and_spends_at_the_same_timestamp() {
     );
 }
 
+// A block may carry an earlier time than its parent. The balance follows height and block
+// times never go back on the chart: a backward or equal time joins the point before it, while
+// a later time starts a new one.
+#[test]
+fn balance_history_follows_height_when_block_times_go_back() {
+    let path = temp_path("balance_going_back");
+    let mut conn = open(&path, &DbKey::test()).unwrap();
+    record_addresses(&mut conn, &[own("mine", "W")]).unwrap();
+    let mut fund = record("fund", 100, "mine", None);
+    fund.block_time = 1_000;
+    fund.outputs[0].value = 100_000_000;
+    let mut spend = record("spend", 101, "mine", Some(("fund", "mine")));
+    spend.block_time = 990; // earlier than its parent block
+    spend.outputs[0].value = 39_999_700;
+    spend.inputs[0].spent = Some((100_000_000, Some("mine".into())));
+    let mut equal = record("equal", 102, "mine", None);
+    equal.block_time = 1_000; // equal to the point before it
+    equal.outputs[0].value = 5_000;
+    let mut forward = record("forward", 103, "mine", None);
+    forward.block_time = 1_010; // later: its own point
+    forward.outputs[0].value = 2_000;
+    let changes = Changes {
+        inserts: vec![fund, spend, equal, forward],
+        ..Changes::default()
+    };
+    apply_changes(&mut conn, &changes).unwrap();
+
+    assert_eq!(
+        balance_over_time(&conn).unwrap(),
+        [(1_000, 40_004_700), (1_010, 40_006_700)]
+    );
+}
+
 // D21/D34: forgetting finds a removed tx's outpoint labels by their `ref` range, not by
 // reading every coin label for every removed tx under the database lock. 10,000 removed
 // transactions with 20,000 coin labels kept took about 18 s before the range.
