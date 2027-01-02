@@ -842,6 +842,49 @@ fn a_pending_tx_past_the_gap_is_seeded_again() {
     assert!(engine.stop(Duration::from_secs(5)));
 }
 
+// A coin received and spent again in the mempool leaves its address with no balance change;
+// after a reconnect both rows are still listed (with or without change paid to you).
+fn assert_received_and_spent_survive_reconnect(with_change: bool, tag: &str) {
+    let a = fake::address(&seg(), 0, 5);
+    let (node, _path, _db, engine) = start_demo(fake::demo_chain(), tag);
+    live(&engine);
+    let received = node.pay(&a, 40_000).to_string();
+    let spent = if with_change {
+        node.send_coin(&a, &fake::address(&seg(), 1, 0))
+            .unwrap()
+            .to_string()
+    } else {
+        node.spend_coin(&a).unwrap().to_string()
+    };
+    let p = wait_pending(&engine, "both rows", |p| p.len() == 3);
+    for txid in [&received, &spent] {
+        assert!(p.iter().any(|t| &t.txid == txid), "missing {txid}");
+    }
+    let headers = node.requests_of(HEADERS);
+    node.drop_clients();
+    engine.wait_for("live again", |v| {
+        v.phase == "live" && node.requests_of(HEADERS) > headers
+    });
+    let p = wait_pending(&engine, "both rows after reconnect", |p| p.len() == 3);
+    for txid in [&received, &spent] {
+        assert!(
+            p.iter().any(|t| &t.txid == txid),
+            "missing {txid} after reconnect"
+        );
+    }
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+#[test]
+fn received_and_spent_in_the_mempool_survives_reconnect() {
+    assert_received_and_spent_survive_reconnect(false, "live_pending_reconnect");
+}
+
+#[test]
+fn received_and_spent_with_change_survives_reconnect() {
+    assert_received_and_spent_survive_reconnect(true, "live_pending_reconnect_change");
+}
+
 // A tx that vanished past the gap while the app was closed is seen again (its recorded address
 // keeps its window) and leaves the balance and the address table.
 #[test]

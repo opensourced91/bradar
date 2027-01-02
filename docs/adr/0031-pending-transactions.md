@@ -71,3 +71,10 @@ pending one update later. An unconfirmed tx is presented as the node reports it,
   coin whose parent is already one of the tracked pending txs, without a request; any other
   unresolved input stays unknown. An unresolved input is not necessarily someone else's: it may
   be one of yours past the limit or a parent the node did not serve.
+- **2027-01-02 — the seed remembers addresses that had mempool entries.** A coin received and
+  spent again in the mempool leaves its address with no unconfirmed balance and no listed coin,
+  so the catch-up seed skipped its history. The worker now keeps `mempool_seen` (the
+  scripthashes with mempool entries at its last successful update) across reconnects and always
+  seeds those addresses; both rows stay listed after a reconnect. The mark stays in memory, so
+  the same two rows are still missing after Lock and unlock until a confirmation or a rescan —
+  a known limit, since remembering it across sessions would need a schema change.

@@ -7,10 +7,11 @@ use super::*;
 impl Worker {
     /// At catch-up: an unchanged status doesn't say whether an address has mempool entries (its
     /// history wasn't fetched). So ask every used address's balance and unspent coins once
-    /// (batched); an address showing **mempool activity** — pending sats, a pending coin, or a
-    /// stored coin it no longer lists (being spent) — and not already known from a history
-    /// fetched in this catch-up gets its history fetched (batched, verified against its status):
-    /// those addresses and no other (D31). Then compute the overlay and the pending txs.
+    /// (batched); an address showing **mempool activity** — pending sats, a pending coin, a
+    /// stored coin it no longer lists (being spent) — or that had mempool entries at the last
+    /// update in this session, and not already known from a history fetched in this catch-up,
+    /// gets its history fetched (batched, verified against its status): those addresses and no
+    /// other (D31). Then compute the overlay and the pending txs.
     pub(super) fn seed_pending(
         &mut self,
         client: &mut ElectrumClient,
@@ -63,7 +64,12 @@ impl Worker {
                     .iter()
                     .any(|(txid, vout)| !listed.contains(&(txid.as_str(), *vout)))
             });
-            if balance.unconfirmed != 0 || unspent.iter().any(|u| u.height == 0) || spending {
+            let was_active = self.mempool_seen.contains(sh);
+            if was_active
+                || balance.unconfirmed != 0
+                || unspent.iter().any(|u| u.height == 0)
+                || spending
+            {
                 active.push((w.address.clone(), status.clone(), sh.clone()));
             }
         }
@@ -156,6 +162,7 @@ impl Worker {
                 utxo.change = c.output_change.get(vout).copied().unwrap_or(false);
             }
         }
+        self.mempool_seen = watch.mempool.keys().cloned().collect();
         self.update(|s| {
             s.set_pending(pending);
             s.set_pending_txs(txs);
