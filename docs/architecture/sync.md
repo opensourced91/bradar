@@ -241,8 +241,12 @@ until the overlay update immediately after recomputes them.
   read (DB lock first, state lock second — the engine's order), so they can never see a tx both
   stored and pending, nor in neither. Eviction and replace-by-fee change the addresses'
   statuses: the refetched histories no longer list the old txid (it goes), a replacement is a
-  new txid (it comes). Offline, Failed, or not Live: `pending_available: false` — never an empty
-  list pretending nothing is pending.
+  new txid (it comes). If the mempool drops or replaces a listed tx before it is fetched (the
+  server answers `ServerError`), the update reads the histories of the addresses with mempool
+  entries again and retries, up to `STATUS_RETRIES` times, without subscribing again (a new
+  subscribe reply would count the change as already announced); still failing — a tx listed but
+  never served — ends the session as before. Offline, Failed, or not Live: `pending_available:
+  false` — never an empty list pretending nothing is pending.
 - **Bounds** (a node exceeding them is misbehaving): `MAX_PENDING_TXS` = 1 000 pending txids,
   `MAX_PENDING_BYTES` = 8 MiB of tracked txs (serialized), `MAX_PENDING_INPUTS` = 10 000 inputs
   to resolve per update — on top of the client's 16 MiB per line.

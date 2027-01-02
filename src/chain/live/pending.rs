@@ -91,8 +91,43 @@ impl Worker {
     /// `get_balance` (pending sats, summed — checked — per wallet; Electrum's semantics) and one
     /// batched `listunspent` (each mempool coin becomes a pending row; what it lists per address
     /// tells which stored coins a mempool tx spends). At most [`MAX_OVERLAY_OUTPUTS`] outputs.
-    /// `budget` covers these replies, the pending transactions and every fetched parent together.
+    /// `budget` covers these replies, the pending transactions and every fetched parent together,
+    /// retries included.
+    ///
+    /// The mempool may drop or replace a listed tx before it is asked for: on the server's own
+    /// error ([`ServerError`]) only, the histories of the addresses with mempool entries are
+    /// read again and the update redone, up to [`STATUS_RETRIES`] times; then the error returns
+    /// as before. The statuses are not subscribed again: the node's notification of the change
+    /// still reaches the live loop and stores it (subscribing again would count it as told).
     pub(super) fn update_pending(
+        &mut self,
+        client: &mut ElectrumClient,
+        watch: &mut Watch,
+        budget: &mut ReplyBudget,
+    ) -> Result<(), Box<dyn Error>> {
+        for _ in 0..STATUS_RETRIES {
+            match self.try_update_pending(client, watch, budget) {
+                Err(e) if e.is::<ServerError>() => {}
+                outcome => return outcome,
+            }
+            let (shs, addresses): (Vec<String>, Vec<Address>) = watch
+                .mempool
+                .keys()
+                .filter_map(|sh| Some((sh.clone(), watch.by_scripthash.get(sh)?.address.clone())))
+                .unzip();
+            let histories = client.histories(&addresses, budget)?;
+            if histories.len() != addresses.len() {
+                return Err(misbehaving("it answered for the wrong number of addresses"));
+            }
+            for (sh, history) in shs.iter().zip(&histories) {
+                watch.note_mempool(sh, history);
+            }
+        }
+        self.try_update_pending(client, watch, budget)
+    }
+
+    /// One attempt of [`Worker::update_pending`].
+    fn try_update_pending(
         &mut self,
         client: &mut ElectrumClient,
         watch: &Watch,

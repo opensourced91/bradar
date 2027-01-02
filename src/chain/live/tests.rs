@@ -885,6 +885,65 @@ fn received_and_spent_with_change_survives_reconnect() {
     assert_received_and_spent_survive_reconnect(true, "live_pending_reconnect_change");
 }
 
+// A tx evicted between the history that listed it and the request for it: the update reads the
+// histories again and retries on the same session, without going Offline.
+#[test]
+fn a_tx_evicted_between_two_requests_keeps_the_session() {
+    let (node, _path, db, engine) = start_demo(fake::demo_chain(), "live_pending_evict_on_get");
+    live(&engine);
+    let subscribes = node.requests_of(SUBSCRIBE);
+    let gone = node.pay_then_evict_on_get(&fake::address(&seg(), 0, 5), 4_000);
+    engine.wait_for("the tx was asked for", |_| {
+        node.requests_for(TX_GET, &gone.to_string()) >= 1
+    });
+    barrier(&node, &db);
+    assert_eq!(node.requests_of(HEADERS), 1, "the session was dropped");
+    assert_eq!(node.requests_of(SUBSCRIBE), subscribes, "subscribed again");
+    let p = wait_pending(&engine, "live", |_| true);
+    assert!(p.iter().all(|t| t.txid != gone.to_string()));
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// The same window with replace-by-fee: the retry reads the history again, lists the
+// replacement and stays on the same session.
+#[test]
+fn a_tx_replaced_between_two_requests_keeps_the_session() {
+    let (node, _path, _db, engine) = start_demo(fake::demo_chain(), "live_pending_replace_on_get");
+    live(&engine);
+    let subscribes = node.requests_of(SUBSCRIBE);
+    let demo = wait_pending(&engine, "the demo row", |p| p.len() == 1)[0]
+        .txid
+        .clone();
+    let old = node.pay_then_replace_on_get(&fake::address(&seg(), 0, 5), 4_000);
+    let p = wait_pending(&engine, "the replacement", |p| p.len() == 2);
+    assert!(p.iter().all(|t| t.txid != old.to_string()));
+    let new = p
+        .iter()
+        .find(|t| t.txid != demo)
+        .expect("the replacement row");
+    assert_eq!(row(new).net, 3_000);
+    assert_eq!(node.requests_of(HEADERS), 1, "the session was dropped");
+    assert_eq!(node.requests_of(SUBSCRIBE), subscribes, "subscribed again");
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// A tx the server lists but never serves still ends the session after the bounded retries.
+#[test]
+fn a_tx_listed_but_never_served_still_goes_offline() {
+    let mut chain = fake::demo_chain();
+    let t = chain.fund(&fake::address(&seg(), 0, 5), 4_000, 0).txid;
+    chain.withhold(t);
+    let (node, _path, _db, engine) = start_demo(chain, "live_pending_never_served");
+    let view = engine.wait_for("offline", |v| v.phase == "offline");
+    assert!(view.error.unwrap().contains("not serving"));
+    let asks = node.requests_for(TX_GET, &t.to_string());
+    assert!(
+        (1..=STATUS_RETRIES as usize + 1).contains(&asks),
+        "{asks} requests"
+    );
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
 // A tx that vanished past the gap while the app was closed is seen again (its recorded address
 // keeps its window) and leaves the balance and the address table.
 #[test]

@@ -78,3 +78,10 @@ pending one update later. An unconfirmed tx is presented as the node reports it,
   seeds those addresses; both rows stay listed after a reconnect. The mark stays in memory, so
   the same two rows are still missing after Lock and unlock until a confirmation or a rescan —
   a known limit, since remembering it across sessions would need a schema change.
+- **2027-01-02 — a pending update retries when the mempool moves under it.** A tx that an
+  address history listed may be evicted or replaced before the transaction request; the server
+  then answers with an error, which used to end the session (Offline, a backoff and a full
+  catch-up). On `ServerError` only, the update now reads the histories of the addresses with
+  mempool entries again and redoes itself, up to `STATUS_RETRIES` times; a tx listed but never
+  served still fails as before. It does not subscribe again: a subscribe reply counts the
+  current status as announced, so a later confirmation might not be notified and stored.
