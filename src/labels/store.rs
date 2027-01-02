@@ -312,6 +312,13 @@ pub struct LabelPurge {
     deleted: usize,
 }
 
+/// SQL condition matching one stored transaction's own label (`ref` = its txid) and its
+/// coin and input labels (`ref` = `txid:vout`). The byte range from `txid:` (included) to
+/// `txid;` (excluded) is exactly that prefix (the byte after `:`), so SQLite searches the
+/// `(type, ref)` primary key instead of reading every label of both types per removed tx.
+const TX_AND_OUTPOINT_LABELS: &str = "(type = 'tx' AND ref = ?1) \
+    OR (type IN ('output', 'input') AND ref >= ?1 || ':' AND ref < ?1 || ';')";
+
 impl LabelPurge {
     /// Step 1 for `wallet_id`.
     pub fn before_addresses_go(
@@ -353,15 +360,13 @@ impl LabelPurge {
     ) -> Result<usize, Box<dyn Error>> {
         let mut deleted = self.deleted;
         let mut stored = sql.prepare_cached("SELECT 1 FROM txs WHERE txid = ?1")?;
+        let delete = format!("DELETE FROM labels WHERE {TX_AND_OUTPOINT_LABELS}");
+        let mut delete_labels = sql.prepare_cached(&delete)?;
         for txid in &self.touched {
             if stored.exists([txid])? {
                 continue;
             }
-            deleted += sql.execute(
-                "DELETE FROM labels WHERE (type = 'tx' AND ref = ?1)
-                    OR (type IN ('output', 'input') AND substr(ref, 1, 65) = ?1 || ':')",
-                [txid],
-            )?;
+            deleted += delete_labels.execute([txid])?;
         }
         let xpub_refs: Vec<String> = sql
             .prepare("SELECT ref FROM labels WHERE type = 'xpub'")?
