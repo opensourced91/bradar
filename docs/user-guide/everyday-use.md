@@ -358,8 +358,10 @@ minus the fee.
   block confirms it, it moves to the confirmed list in one step — never twice, never missing.
 - **Waiting on an unconfirmed parent:** it spends a coin that is itself pending (your node
   reports height `-1`, the others `0`). It can only be mined with or after its parent; if the
-  parent is dropped, so is it. Past **25** unconfirmed ancestors the app stops resolving the
-  coins it spends: those inputs read *Unknown while pending* and the fee isn't shown.
+  parent is dropped, so is it. The app resolves a chain up to **64** unconfirmed transactions
+  deep (Bitcoin Core's default cluster limit), and any coin whose parent is already in the
+  pending list at any depth. Past **64**, an input whose parent isn't already in the pending list
+  reads *Unknown while pending* and the fee isn't shown.
 - **Replaceable:** a *replace-by-fee* transaction can be replaced by its sender with one paying
   more. The old one leaves the list and the replacement appears as a new transaction. A
   transaction can also simply be evicted from the mempool and leave the list.

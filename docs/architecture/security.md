@@ -219,7 +219,7 @@ goes Offline and backs off.
 | `MAX_SEED_OUTPUTS` | 100 000 | `chain/live.rs` | `listunspent` entries over every used address, the catch-up's seed (D31). |
 | `MAX_PENDING_TXS` / `MAX_PENDING_BYTES` / `MAX_PENDING_INPUTS` | 1 000 / 8 MiB / 10 000 | `chain/live.rs` | Pending txs tracked; their serialized size; inputs to resolve per update (D31). |
 | `Timing::default()` | poll 1 s · coalesce 1 s · block settle 30 s · ping after 60 s · backoff 5 s → 300 s (±20 % jitter) | `chain/live.rs` | Stop seen within ~1 s idle; notification bursts become one round; a new block is named checked only once 30 s have passed since its header and a quiet moment has no notification queued (a node may send the changed statuses after the header, ElectrumX within 30 s); reconnects back off. |
-| `MAX_UNCONFIRMED_DEPTH` | 25 | `wallet/pending_tx.rs` | Bitcoin Core's ancestor limit: deeper coins stay unresolved. |
+| `MAX_UNCONFIRMED_DEPTH` | 64 | `wallet/pending_tx.rs` | Bitcoin Core's default cluster limit: at most this deep, spent coins resolve through fetched parents too; deeper, only a coin whose parent is already a tracked pending tx resolves. |
 | `BLOCK_TIME_RETRIES` | 3 | `chain/sync.rs` | The whole block-time batch is retried, then the round fails (D18). |
 | `MAX_NEW_TXS` | 100 000 | `chain/sync.rs` | New txs one round takes on. |
 | `DEFAULT_LIMIT` / `MAX_LIMIT` | 50 / 200 | `wallet/transactions.rs` | The Activity feed's page size (each source reads at most this many, D58). |

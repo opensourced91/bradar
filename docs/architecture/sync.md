@@ -219,16 +219,17 @@ until the overlay update immediately after recomputes them.
   reconnects too, pruned to the current set at every update. Their spent coins go through the
   store pipeline's resolver: the store, then the tracked pending txs in memory (so a child
   resolves through its pending parent without a fetch), then one batch of distinct parents.
-  `pending_tx::depths` counts each tx's depth in an unconfirmed chain; past Bitcoin Core's
-  ancestor limit (`MAX_UNCONFIRMED_DEPTH` = 25) a tx's coins are not resolved (values, fee,
-  owners unknown) — no node may report such a chain. Each update re-tags every tx against the
-  engine's **full watched set** (`Watch::owners`: every subscribed address with its wallet and
-  chain, fresh gap-window addresses included, not only `addresses`) and classifies it with
-  `wallet/classify.rs`. An unresolved coin has neither a value nor an owner: a coin of yours always
-  resolves (a stored or pending tx of yours created it), so the classifier never meets an owned
-  input without a value. Fields: `txid, height, first_seen, replaceable
-  (tx.is_explicitly_rbf()), vsize, fee` (the tx's fee whoever paid it; `None` if any value is
-  unknown) and the tagged rows.
+  `pending_tx::depths` counts each tx's depth in an unconfirmed chain; up to Bitcoin Core's
+  default cluster limit (`MAX_UNCONFIRMED_DEPTH` = 64) a tx's spent coins resolve that way. Past
+  it, a coin whose parent is already one of the tracked pending txs still resolves from memory
+  with no request; any other unresolved coin stays unknown (value, fee, owner). Each update
+  re-tags every tx against the engine's **full watched set** (`Watch::owners`: every subscribed
+  address with its wallet and chain, fresh gap-window addresses included, not only `addresses`)
+  and classifies it with `wallet/classify.rs`. An unresolved input has neither a value nor an
+  owner, whether it is someone else's or one of yours the resolver could not reach; the
+  classifier treats it as not yours and never meets an owned input without a value. Fields:
+  `txid, height, first_seen, replaceable (tx.is_explicitly_rbf()), vsize, fee` (the tx's fee
+  whoever paid it; `None` if any value is unknown) and the tagged rows.
 - **Lifecycle.** Published with the overlay in one state update; `pending_version` moves only
   when the list changes (the page reloads on it). **Confirmation is atomic:**
   `sync::apply_histories` calls the engine's `Committed` hook right after its SQL commit,

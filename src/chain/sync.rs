@@ -110,7 +110,9 @@ pub fn fetch_txs(
 }
 
 /// The `(value, address)` of output `vout` of `parent`, or `None` if the index is out of range.
-fn output_of(
+/// Also used by the live engine to resolve a coin spent by a deep pending tx from a parent it
+/// already tracks (no request).
+pub(crate) fn output_of(
     parent: &bitcoin::Transaction,
     vout: u32,
 ) -> Result<Option<store::SpentOutput>, Box<dyn std::error::Error>> {

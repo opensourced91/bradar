@@ -2682,35 +2682,90 @@ fn eviction_and_replacement_follow_the_mempool() {
     assert!(engine.stop(Duration::from_secs(5)));
 }
 
-// Bitcoin Core's ancestor limit: a chain of 27 unconfirmed txs is listed whole, but past
-// depth 25 the spent coins stay unknown (no fee, no owner) — and nothing errors.
+// A chain of your own unconfirmed spends (change coming back to an address of yours) keeps
+// its sign, amount and fee at any depth: at depths 25, 26, 40, 64 and beyond it is still Sent
+// and every spent coin resolves through its tracked pending parent, with no extra request.
 #[test]
-fn past_the_depth_limit_spent_coins_stay_unknown() {
+fn own_unconfirmed_chain_resolves_at_any_depth() {
+    use crate::wallet::classify::TxType;
     let mut chain = fake::demo_chain();
     let r5 = fake::address(&seg(), 0, 5);
-    let mut coin = chain.fund(&r5, 100_000, 0);
+    let coin = chain.fund(&r5, 300_000, 0);
     let mut ids = vec![coin.txid.to_string()];
-    for i in 1..27u64 {
-        let txid = chain.spend(&[coin], &[(&r5, 100_000 - i * fake::FEE)], 0);
-        ids.push(txid.to_string());
-        coin = bitcoin::OutPoint::new(txid, 0);
-    }
-    let (_node, _path, _db, engine) = start_demo(chain, "live_pending_depth");
-    live(&engine);
-    let p = wait_pending(&engine, "the chain", |p| p.len() == 28);
-    assert_eq!(find(&p, &ids[24]).fee, Some(1_000)); // depth 25: resolved
-    assert_eq!(
-        find(&p, &ids[24]).inputs[0].owner.as_deref(),
-        Some(seg_id().as_str())
-    );
-    for deep in &ids[25..] {
-        let t = find(&p, deep);
-        assert_eq!(
-            (t.fee, t.inputs[0].value, t.inputs[0].owner.as_ref()),
-            (None, None, None)
+    let (mut coin, mut left) = (coin, 300_000u64);
+    for _ in 1..=70u32 {
+        left -= 2_000;
+        let txid = chain.spend(
+            &[coin],
+            &[(&fake::foreign_address(0xaa), 1_000), (&r5, left)],
+            0,
         );
-        assert_eq!(t.height, -1);
+        ids.push(txid.to_string());
+        coin = bitcoin::OutPoint::new(txid, 1);
     }
+    let (node, _path, _db, engine) = start_demo(chain, "live_pending_depth");
+    live(&engine);
+    let p = wait_pending(&engine, "the chain", |p| p.len() == 72);
+    for depth in [25, 26, 40, 64, 65, 70] {
+        let t = find(&p, &ids[depth - 1]);
+        assert_eq!(t.height, -1, "depth {depth}");
+        assert_eq!(t.fee, Some(1_000), "depth {depth}");
+        let r = row(t);
+        assert_eq!(
+            (r.tx_type, r.net, r.fee),
+            (TxType::Sent, -2_000, Some(1_000)),
+            "depth {depth}"
+        );
+    }
+    for id in &ids {
+        assert_eq!(node.requests_for(TX_GET, id), 1, "tx {id}");
+    }
+    assert!(engine.stop(Duration::from_secs(5)));
+}
+
+// Past the depth limit a tx still resolves a coin whose parent is a tracked pending tx; an
+// input whose parent is not tracked stays unknown and is not fetched past the limit.
+#[test]
+fn deep_tx_leaves_untracked_unconfirmed_parent_unknown() {
+    use crate::wallet::classify::TxType;
+    let mut chain = fake::demo_chain();
+    let r5 = fake::address(&seg(), 0, 5);
+    let mut left = 300_000u64;
+    let mut coin = chain.fund(&r5, left, 0);
+    for _ in 2..=64u32 {
+        left -= 2_000;
+        let txid = chain.spend(
+            &[coin],
+            &[(&fake::foreign_address(0xaa), 1_000), (&r5, left)],
+            0,
+        );
+        coin = bitcoin::OutPoint::new(txid, 1);
+    }
+    let foreign = chain.fund(&fake::foreign_address(0xbb), 5_000, 0);
+    let final_id = chain
+        .spend(
+            &[coin, foreign],
+            &[(&fake::foreign_address(0xcc), 10_000), (&r5, 168_000)],
+            0,
+        )
+        .to_string();
+    let (node, _path, _db, engine) = start_demo(chain, "live_pending_depth_foreign");
+    live(&engine);
+    let p = wait_pending(&engine, "the chain", |p| p.len() == 66);
+    let t = find(&p, &final_id);
+    assert_eq!(t.fee, None);
+    assert_eq!(t.inputs.len(), 2);
+    assert_eq!(
+        (t.inputs[0].value, t.inputs[0].owner.as_deref(),),
+        (Some(174_000), Some(seg_id().as_str()))
+    );
+    assert_eq!(
+        (t.inputs[1].value, t.inputs[1].owner.as_ref()),
+        (None, None)
+    );
+    let r = row(t);
+    assert_eq!((r.tx_type, r.net, r.fee), (TxType::Sent, -6_000, None));
+    assert_eq!(node.requests_for(TX_GET, &foreign.txid.to_string()), 0);
     assert!(engine.stop(Duration::from_secs(5)));
 }
 

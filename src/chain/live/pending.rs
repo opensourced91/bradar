@@ -167,11 +167,13 @@ impl Worker {
     /// already stored (another address's history may lag a moment behind a block: never both).
     /// New ones are fetched in one batch (each verified against its txid); the coins they spend
     /// are resolved by the store pipeline's resolver — the store, then the tracked pending txs
-    /// in memory, then one batch of distinct parents — except for a tx deeper than
-    /// [`pending_tx::MAX_UNCONFIRMED_DEPTH`] in an unconfirmed chain, whose spent coins stay
-    /// unknown. Every new pending tx and fetched parent charges the refresh's `budget`. Every tx
-    /// is then tagged against the full watched set. Bounded:
-    /// [`MAX_PENDING_TXS`], [`MAX_PENDING_BYTES`], [`MAX_PENDING_INPUTS`] → misbehaving.
+    /// in memory, then one batch of distinct parents — for a tx up to
+    /// [`pending_tx::MAX_UNCONFIRMED_DEPTH`] deep in an unconfirmed chain. Past that depth a coin
+    /// whose parent is already one of the tracked pending txs still resolves from memory, with
+    /// no request; any other unresolved coin stays unknown. Every new pending tx and fetched
+    /// parent charges the refresh's `budget`. Every tx is then tagged against the full watched
+    /// set. Bounded: [`MAX_PENDING_TXS`], [`MAX_PENDING_BYTES`], [`MAX_PENDING_INPUTS`] →
+    /// misbehaving.
     fn pending_transactions(
         &mut self,
         client: &mut ElectrumClient,
@@ -220,7 +222,9 @@ impl Worker {
             )));
         }
 
-        // Resolve the spent coins still unknown, within the depth limit.
+        // Resolve the spent coins still unknown. Up to the depth limit, use the store, the
+        // tracked pending txs and one batch of fetched parents. Past it, resolve only coins
+        // whose parent is already one of the tracked pending txs — no request, however deep.
         let chains: BTreeMap<String, (&Transaction, i64)> = self
             .pending_raw
             .iter()
@@ -241,7 +245,26 @@ impl Worker {
             })
             .map(|(_, tx)| tx)
             .collect();
-        if todo.iter().map(|tx| tx.input.len()).sum::<usize>() > MAX_PENDING_INPUTS {
+        let missing_parent = |prev: &OutPoint| {
+            !prev.is_null()
+                && !self.spent.contains_key(&sync::outpoint_key(prev))
+                && self.pending_raw.contains_key(&prev.txid.to_string())
+        };
+        let deep: Vec<&Transaction> = self
+            .pending_raw
+            .iter()
+            .filter(|(txid, tx)| {
+                !shallow(txid) && tx.input.iter().any(|i| missing_parent(&i.previous_output))
+            })
+            .map(|(_, tx)| tx)
+            .collect();
+        if todo
+            .iter()
+            .chain(&deep)
+            .map(|tx| tx.input.len())
+            .sum::<usize>()
+            > MAX_PENDING_INPUTS
+        {
             return Err(misbehaving(&format!(
                 "pending transactions at your addresses spend more than {MAX_PENDING_INPUTS} coins"
             )));
@@ -250,6 +273,23 @@ impl Worker {
             let found =
                 sync::resolve_spent_outputs(client, &self.db, &todo, &self.pending_raw, budget)?;
             self.spent.extend(found);
+        }
+        for tx in deep {
+            for input in &tx.input {
+                let prev = input.previous_output;
+                if prev.is_null() {
+                    continue;
+                }
+                let key = sync::outpoint_key(&prev);
+                if self.spent.contains_key(&key) {
+                    continue;
+                }
+                if let Some(parent) = self.pending_raw.get(&prev.txid.to_string())
+                    && let Some(found) = sync::output_of(parent, prev.vout)?
+                {
+                    self.spent.insert(key, found);
+                }
+            }
         }
         let spends: HashSet<sync::Outpoint> = self
             .pending_raw
@@ -268,17 +308,15 @@ impl Worker {
                 .get(address)
                 .map(|(wallet, chain, index)| ((*wallet).to_string(), *chain, *index))
         };
-        let unknown = HashMap::new();
         let mut txs = Vec::with_capacity(self.pending_raw.len());
         for (txid, height) in &heights {
             let tx = &self.pending_raw[txid];
-            let resolved = if shallow(txid) { &self.spent } else { &unknown };
             txs.push(pending_tx::assemble(
                 tx,
                 *height,
                 self.first_seen[txid],
                 watch.tip,
-                resolved,
+                &self.spent,
                 &owner_of,
             )?);
         }

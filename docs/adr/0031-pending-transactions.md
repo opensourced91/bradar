@@ -65,3 +65,9 @@ pending one update later. An unconfirmed tx is presented as the node reports it,
 
 - **2026-11-01 — D32 built the UI.** The backend came first with a placeholder; the Activity tab
   now shows a Pending group and the Overview a pending callout, so the placeholder is gone.
+- **2027-01-02 — unconfirmed chains resolve to Bitcoin Core's cluster limit.** Bitcoin Core 31
+  removed the 25-transaction ancestor limit and limits mempool clusters to 64 transactions by
+  default, so `MAX_UNCONFIRMED_DEPTH` is 64. Past that depth a pending tx still resolves every
+  coin whose parent is already one of the tracked pending txs, without a request; any other
+  unresolved input stays unknown. An unresolved input is not necessarily someone else's: it may
+  be one of yours past the limit or a parent the node did not serve.
