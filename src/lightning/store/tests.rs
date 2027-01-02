@@ -1536,6 +1536,55 @@ fn cln_evicted_groups_stay_evicted_on_a_reread_and_a_retry_opens_one_head() {
     );
 }
 
+/// A tombstone is not evicted at the head cap: it keeps ignoring its group's later parts, which
+/// would otherwise open a head with partial totals.
+#[test]
+fn cln_head_cap_keeps_a_tombstone_so_later_parts_stay_ignored() {
+    let (_p, mut conn) = open("cln_head_cap_tombstone");
+    let part = |idx: u64, tag: u64| {
+        let t = 1_000 + idx as i64;
+        cln_part(
+            idx,
+            PaymentStatus::Succeeded,
+            tag,
+            0,
+            1_000,
+            1,
+            t,
+            Some(t + 20),
+            None,
+        )
+    };
+    // Group 1 has three parts with room for two; groups 2 and 3 then exceed a head cap of 2;
+    // index 6 is one more part of group 1.
+    for row in [
+        part(1, 1),
+        part(2, 1),
+        part(3, 1),
+        part(4, 2),
+        part(5, 3),
+        part(6, 1),
+    ] {
+        store_cln_payments_with_limits(
+            &mut conn,
+            NODE,
+            &[row],
+            1,
+            None,
+            Mark::Newer,
+            2,
+            false,
+            2,
+            100,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        cln_heads(&conn),
+        [(1, "not_stored".to_string()), (5, "succeeded".to_string())]
+    );
+}
+
 /// A Core Lightning open invoice a checked reread proves absent is stored `deleted_unknown`
 /// (never `canceled`), leaves `waiting` and `next_unfinished` at once, and shows in the history
 /// as a neutral deleted invoice at its creation time.
@@ -1831,6 +1880,55 @@ fn cln_part_row_cap_deletes_the_oldest_all_failed_group_whole() {
         )
         .unwrap();
     assert_eq!(pending_left, 1, "the pending part is still stored");
+}
+
+/// At the part-row cap the group receiving the part is never the one deleted, even when it is
+/// the only all-failed group: its new part always has a head.
+#[test]
+fn cln_part_row_cap_never_deletes_the_group_being_stored() {
+    let (_p, mut conn) = open("cln_part_cap_current");
+    let mut rows = cln_groups("PFP");
+    // A successful retry of group 2, the only all-failed group, arrives at the cap.
+    rows.push(cln_part(
+        4,
+        PaymentStatus::Succeeded,
+        2,
+        0,
+        9_000,
+        2,
+        1_040,
+        Some(1_041),
+        None,
+    ));
+    for row in rows {
+        store_cln_payments_with_limits(
+            &mut conn,
+            NODE,
+            &[row],
+            1,
+            None,
+            Mark::Newer,
+            100,
+            false,
+            4_096,
+            3,
+        )
+        .unwrap();
+    }
+    let orphans: u64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ln_payment_parts x WHERE NOT EXISTS (SELECT 1 FROM ln_payments p \
+               WHERE p.payment_hash = x.payment_hash AND p.groupid = x.groupid)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphans, 0, "every stored part has its head");
+    assert!(
+        cln_heads(&conn).contains(&(2, "succeeded".to_string())),
+        "the retried group is stored: {:?}",
+        cln_heads(&conn)
+    );
 }
 
 /// The node purge (`bind_node` for another node, `forget` for removal or rescan) deletes
