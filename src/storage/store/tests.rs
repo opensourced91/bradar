@@ -1016,6 +1016,87 @@ fn balance_history_aggregates_credits_and_spends_at_the_same_timestamp() {
     );
 }
 
+// D21/D34: forgetting finds a removed tx's outpoint labels by their `ref` range, not by
+// reading every coin label for every removed tx under the database lock. 10,000 removed
+// transactions with 20,000 coin labels kept took about 18 s before the range.
+#[test]
+fn forgetting_is_fast_with_many_kept_coin_labels() {
+    let path = temp_path("forget_many_labels");
+    let mut conn = open(&path, &DbKey::test()).unwrap();
+    record_addresses(
+        &mut conn,
+        &[own("gone_address", "gone"), own("kept_address", "kept")],
+    )
+    .unwrap();
+    // Spread txids like real ones, so insertion order is not the primary key's order.
+    let tid = |n: usize| {
+        format!(
+            "{:016x}{:048x}",
+            (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            n
+        )
+    };
+    let sql = conn.transaction().unwrap();
+    {
+        let mut tx = sql
+            .prepare_cached(
+                "INSERT INTO txs (txid, height, block_time, fee, vsize, version, locktime) \
+                 VALUES (?1, ?2, ?3, 400, 141, 2, 0)",
+            )
+            .unwrap();
+        let mut out = sql
+            .prepare_cached(
+                "INSERT INTO outputs (txid, vout, value, address) VALUES (?1, 0, 50000, ?2)",
+            )
+            .unwrap();
+        for n in 0..10_000 {
+            tx.execute(params![
+                tid(n),
+                1 + n as i64,
+                1_500_000_000 + n as i64 * 600
+            ])
+            .unwrap();
+            out.execute(params![tid(n), "gone_address"]).unwrap();
+        }
+        for n in 0..10_000 {
+            let txid = tid(1_000_000 + n);
+            tx.execute(params![
+                txid,
+                1_000_001 + n as i64,
+                1_600_000_000 + n as i64 * 600
+            ])
+            .unwrap();
+            out.execute(params![txid, "kept_address"]).unwrap();
+        }
+        let mut label = sql
+            .prepare_cached("INSERT INTO labels (type, ref, label) VALUES (?1, ?2, 'Invoice 12')")
+            .unwrap();
+        for i in 0..20_000 {
+            let kind = if i % 2 == 0 { "output" } else { "input" };
+            label
+                .execute(params![kind, format!("{}:0", tid(1_000_000 + i / 2))])
+                .unwrap();
+        }
+    }
+    sql.commit().unwrap();
+
+    let started = std::time::Instant::now();
+    let would = forget_preview(&mut conn, &["gone".to_string()], &Default::default()).unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(
+        would,
+        Forgotten {
+            txs: 10_000,
+            labels: 0
+        }
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "forget_preview took {elapsed:?}"
+    );
+    drop(conn);
+}
+
 // The chart debits exactly the output that was spent, not its siblings of the same tx.
 #[test]
 fn balance_history_debits_only_the_output_that_was_spent() {

@@ -473,6 +473,93 @@ fn forgetting_a_wallet_purges_only_labels_no_remaining_wallet_is_tied_to() {
     assert_eq!(left, [id(7)], "only the pending tx's label is left");
 }
 
+// The removal's outpoint-label range (`txid:` inclusive to `txid;` exclusive) matches the
+// same rows as the old 65-character prefix test, over odd refs and all label types.
+#[test]
+fn outpoint_label_purge_range_matches_the_prefix_over_unusual_refs() {
+    let path = TempPath::db("labels_purge_range");
+    let conn = store::open(&path, &DbKey::test()).unwrap();
+    let old = "(type = 'tx' AND ref = ?1) OR \
+        (type IN ('output', 'input') AND substr(ref, 1, 65) = ?1 || ':')";
+    let ids = [id(1), id(2), "f".repeat(64), "0".repeat(64)];
+    let tails = [
+        "",
+        ":",
+        ":0",
+        ":1",
+        ":4294967295",
+        ":0:0",
+        ";",
+        ";0",
+        "/0",
+        "9:0",
+        ":é",
+        ":\u{10FFFF}",
+        " :0",
+        ":;",
+    ];
+    for kind in ["tx", "output", "input", "addr", "xpub"] {
+        for txid in &ids {
+            for tail in tails {
+                for reference in [
+                    format!("{txid}{tail}"),
+                    format!("{}{tail}", txid.to_uppercase()),
+                    format!("{}{tail}", &txid[..63]),
+                ] {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO labels (type, ref, label) VALUES (?1, ?2, 'x')",
+                        params![kind, reference],
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+    let matches = |condition: &str, txid: &str| -> Vec<i64> {
+        conn.prepare(&format!(
+            "SELECT rowid FROM labels WHERE {condition} ORDER BY rowid"
+        ))
+        .unwrap()
+        .query_map([txid], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    };
+    let mut hits = 0;
+    for txid in &ids {
+        let before = matches(old, txid);
+        let now = matches(TX_AND_OUTPOINT_LABELS, txid);
+        assert_eq!(now, before, "{txid}");
+        hits += now.len();
+    }
+    assert!(hits > 0, "the grid must match some labels");
+}
+
+// The purge of a removed tx's labels searches the `(type, ref)` primary key over the
+// `txid:`..`txid;` range instead of reading every `output`/`input` row for every removed tx.
+#[test]
+fn outpoint_label_purge_searches_the_label_key_range() {
+    let path = TempPath::db("labels_purge_plan");
+    let conn = store::open(&path, &DbKey::test()).unwrap();
+    let sql = format!("DELETE FROM labels WHERE {TX_AND_OUTPOINT_LABELS}");
+    let steps: Vec<String> = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .unwrap()
+        .query_map(["x"], |r| r.get(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let plan = steps.join(" | ");
+    assert!(
+        plan.contains(
+            "SEARCH labels USING COVERING INDEX sqlite_autoindex_labels_1 \
+             (type=? AND ref>? AND ref<?)"
+        ),
+        "the purge should search the label key range: {plan}"
+    );
+    assert!(!plan.contains("SCAN labels"), "{plan}");
+}
+
 // An import previewed while a wallet was configured, confirmed after that wallet was
 // removed, must not bring its labels back — the purge already ran, so nothing would ever
 // remove them. The confirm re-checks ownership against the DB and config of the moment.
