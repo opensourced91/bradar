@@ -1051,7 +1051,10 @@ fn balance_history_follows_height_when_block_times_go_back() {
 
 // D21/D34: forgetting finds a removed tx's outpoint labels by their `ref` range, not by
 // reading every coin label for every removed tx under the database lock. 10,000 removed
-// transactions with 20,000 coin labels kept took about 18 s before the range.
+// transactions with 20,000 coin labels kept took 11-17 s with the old prefix scan and well
+// under a second with the range alone. The 5 s limit is wide on purpose: it only has to
+// separate the two conditions on a slow, busy runner;
+// `outpoint_label_purge_searches_the_label_key_range` pins the query plan itself.
 #[test]
 fn forgetting_is_fast_with_many_kept_coin_labels() {
     let path = temp_path("forget_many_labels");
@@ -1124,7 +1127,7 @@ fn forgetting_is_fast_with_many_kept_coin_labels() {
         }
     );
     assert!(
-        elapsed < std::time::Duration::from_secs(1),
+        elapsed < std::time::Duration::from_secs(5),
         "forget_preview took {elapsed:?}"
     );
     drop(conn);
